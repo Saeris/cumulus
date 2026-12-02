@@ -908,6 +908,50 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** Makes a space, as `Group.createSpace` has it: a space made again after it was deleted is no deleted space. Its URI. */
+  async createSpace(
+    member: string,
+    scope: string,
+    asked: { spaceType: string; skey?: string | undefined; policy: unknown }
+  ): Promise<Answer<string>> {
+    return this.#changing(async () => {
+      const uri = await this.#group.createSpace(member, scope, asked);
+
+      this.#credentials.made(uri);
+
+      return uri;
+    });
+  }
+
+  /** Changes a space's policy, as `Group.updateSpace` has it; a grant whose member reads it no more ends what it bought. */
+  async updateSpace(
+    member: string,
+    scope: string,
+    space: string,
+    policy: unknown
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.updateSpace(member, scope, space, policy);
+      this.#endGrantReads();
+
+      return undefined;
+    });
+  }
+
+  /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone. */
+  async deleteSpace(
+    member: string,
+    scope: string,
+    space: string
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.deleteSpace(member, scope, space);
+      this.#credentials.deleted(space, Date.now());
+
+      return undefined;
+    });
+  }
+
   async requestJoin(
     me: string,
     asked: { message?: string | undefined; invite?: string | undefined }
@@ -990,6 +1034,18 @@ export class GroupDO extends DurableObject<Env> {
     after: string
   ): Promise<Answer<Array<{ did: string; roles: string[] }>>> {
     return answer(() => this.#group.members(viewer, after));
+  }
+
+  /** The group's index of its spaces, each entry with its key, in key order. */
+  indexEntries(): Array<[string, JsonValue]> {
+    const did = this.#repo.account()?.did;
+
+    return did === undefined
+      ? []
+      : this.#group.records(
+          `at:space/${did}/org.atgrp.members/self`,
+          "org.atgrp.space"
+        );
   }
 
   /** The group's own record at `collection/rkey` in `space`, as JSON: what the credentialed read routes will serve. */

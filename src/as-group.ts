@@ -10,7 +10,7 @@ import { checkInput } from "./lexicons";
 import { spaceAt } from "./rbac";
 import { acting, proved, tokenAnswered } from "./resource";
 import { serviceCaller } from "./service-auth";
-import { invalid, XrpcError } from "./xrpc";
+import { answered, invalid, XrpcError } from "./xrpc";
 
 /** The method itself. */
 export const GET_GROUP_AUTH = "org.atgrp.internal.getGroupAuth";
@@ -122,4 +122,50 @@ export const revoke = async (
   if (group !== undefined) {
     await groupObject(env, group).revokeToken(await sha256(token));
   }
+};
+
+/** `com.atproto.space.createSpace`, `updateSpace` or `deleteSpace`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */
+export const manageSpace = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  nsid:
+    | "com.atproto.space.createSpace"
+    | "com.atproto.space.updateSpace"
+    | "com.atproto.space.deleteSpace",
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  checkInput(nsid, body);
+
+  const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
+  const group = groupObject(env, token.group);
+  const { member, scope } = token.grant;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+  const asked = body as {
+    space: string;
+    spaceType: string;
+    skey?: string;
+    policy: unknown;
+  };
+
+  if (nsid === "com.atproto.space.createSpace") {
+    return {
+      space: await answered(
+        group.createSpace(member, scope, {
+          spaceType: asked.spaceType,
+          skey: asked.skey,
+          policy: asked.policy
+        })
+      )
+    };
+  }
+
+  await answered(
+    nsid === "com.atproto.space.updateSpace"
+      ? group.updateSpace(member, scope, asked.space, asked.policy)
+      : group.deleteSpace(member, scope, asked.space)
+  );
+
+  // No output is declared: an empty object, as the reference answers.
+  return {};
 };

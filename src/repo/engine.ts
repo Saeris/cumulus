@@ -123,6 +123,8 @@ export interface WriteOptions {
 export interface BlobKeeper {
   /** Refuses a record whose blobs were not uploaded to `did`. */
   check(did: string, value: unknown): void;
+  /** Forgets what every record of `space` held, the space gone. */
+  forgetSpace(space: string): void;
   /** The blob `cid`, if it was uploaded. */
   uploaded(
     cid: string

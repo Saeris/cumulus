@@ -225,6 +225,30 @@ export class Spaces {
     );
   }
 
+  /** Puts the space at `uri` under `policy`. */
+  setPolicy(uri: string, policy: unknown): void {
+    this.#sql.exec(
+      "UPDATE space SET policy = ? WHERE uri = ?",
+      JSON.stringify(policy),
+      uri
+    );
+  }
+
+  /** Ends the space at `uri`: its policy, the group's repo there with its ops, its writer set, and what its records held of blobs. */
+  delete(uri: string): void {
+    for (const table of [
+      "space_repo",
+      "space_record",
+      "space_op",
+      "space_writer"
+    ]) {
+      this.#sql.exec(`DELETE FROM ${table} WHERE space = ?`, uri);
+    }
+
+    this.#sql.exec("DELETE FROM space WHERE uri = ?", uri);
+    this.#blobs.forgetSpace(uri);
+  }
+
   /** The policy of the space at `uri`, as kept, if it is one here. */
   policy(uri: string): unknown {
     const [row] = this.#sql

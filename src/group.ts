@@ -5,6 +5,7 @@
  */
 import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
+import { SpacePermission } from "@atproto/oauth-scopes";
 import type { BlobRow } from "./blobs";
 import { memberEntry } from "./events";
 import { checkRecord } from "./lexicons";
@@ -15,6 +16,7 @@ import {
   membersRules,
   membersWrites,
   rkeyDid,
+  canAssign,
   held as heldBy
 } from "./member-writes";
 import {
@@ -24,6 +26,8 @@ import {
   POLICY,
   Policy,
   actionsFor,
+  assigns,
+  spaceUri,
   actionsOf,
   grants,
   labelWrites,
@@ -43,7 +47,7 @@ import {
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
 import { manageScope, ownScopes, scopesFor } from "./group-tokens";
-import { covers, expanded, Permissions } from "./scopes";
+import { covers, expanded, Permissions, type SpaceAt } from "./scopes";
 import {
   holdsAnything,
   type JoinRequest,
@@ -387,6 +391,74 @@ const guard = (
 
     if (allowed !== undefined) {
       face(write, uploaded);
+    }
+  }
+};
+
+const notAuthorized = (message: string): XrpcError =>
+  new XrpcError(403, "NotAuthorized", message);
+
+/** The grant `role` has in `policy`, as compared: none at all when it has none. */
+const grantIn = (
+  policy: Policy,
+  role: string
+): { read: boolean; write: boolean; permissions: readonly string[] } => {
+  const grant = policy.grants.find((one) => one.role === role);
+
+  return {
+    read: grant?.read ?? false,
+    write: grant?.write ?? false,
+    permissions: grant?.permissions ?? []
+  };
+};
+
+/**
+ * Refuses a policy `next`, in place of `now`, by a holder of `roles` under `granted`, that changes the grant of a role they may not assign, adds a permission they do not hold, or grants reading or writing the space (to a role, or reading to anyone) that they do not have there: as the spec has it, nobody grants more than they hold.
+ */
+const escalates = (
+  group: string,
+  roles: readonly string[],
+  granted: readonly Grant[],
+  now: Policy,
+  next: Policy
+): void => {
+  const union = canAssign(granted, roles);
+  const mine = [...heldBy(granted, roles), ...now.permissions(roles)];
+
+  if (next.publicRead && !now.publicRead && !now.canRead(roles)) {
+    throw notAuthorized("you do not read this space, to let anyone");
+  }
+
+  const named = new Set(
+    [...now.grants, ...next.grants].map((grant) => grant.role)
+  );
+
+  for (const role of named) {
+    const before = grantIn(now, role);
+    const after = grantIn(next, role);
+
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      continue;
+    }
+
+    if (!assigns(union, role)) {
+      throw notAuthorized(`not yours to change: ${role}'s grant`);
+    }
+
+    if (after.read && !before.read && !now.canRead(roles)) {
+      throw notAuthorized("you do not read this space, to let others");
+    }
+
+    if (after.write && !before.write && !now.writesOwn(roles)) {
+      throw notAuthorized("you do not write in this space, to let others");
+    }
+
+    for (const scope of after.permissions.filter(
+      (one) => !before.permissions.includes(one)
+    )) {
+      if (!covers(mine, scope, group)) {
+        throw notAuthorized(`your roles do not hold ${scope}, to give it`);
+      }
     }
   }
 };
@@ -1015,6 +1087,294 @@ export class Group {
     }
   }
 
+  // ── Making, changing and ending spaces ─────────────────────────────
+
+  /** The key of `uri`'s entry in the group's index, if it has one. */
+  #entryOf(group: string, uri: string): string | undefined {
+    return this.records(membersSpace(group), collection("space")).find(
+      ([, entry]) => field(entry, "space") === uri
+    )?.[0];
+  }
+
+  /**
+   * Publishes `policy`, the policy of the group's space at `uri`, as the group's `com.atproto.space.policy/self` there, unless it is so already, and lists the space in the group's index, or takes it out, as the policy says: but for the meta and members spaces, which are never listed. The index is written by the host alone.
+   */
+  async #publish(group: string, uri: string, policy: unknown): Promise<void> {
+    await this.#write(group, uri, [
+      {
+        action: "put",
+        collection: PUBLISHED,
+        rkey: "self",
+        value: { $type: PUBLISHED, policy }
+      }
+    ]);
+
+    if (uri === metaSpace(group) || uri === membersSpace(group)) {
+      return;
+    }
+
+    const entry = this.#entryOf(group, uri);
+    const unlisted = field(policy, "unlisted") === true;
+
+    if (unlisted && entry !== undefined) {
+      await this.#write(group, membersSpace(group), [
+        { action: "delete", collection: collection("space"), rkey: entry }
+      ]);
+    }
+
+    if (!unlisted && entry === undefined) {
+      await this.#write(group, membersSpace(group), [
+        {
+          action: "create",
+          collection: collection("space"),
+          rkey: TID.now(),
+          value: {
+            $type: collection("space"),
+            space: uri,
+            createdAt: new Date().toISOString()
+          }
+        }
+      ]);
+    }
+  }
+
+  /** `policy`, as kept: of this host's kind (`UnsupportedPolicy`), as its lexicon describes it, one grant a role, each of a role the group has, and each permission a space permission. */
+  #checkedPolicy(group: string, policy: unknown): Record<string, JsonValue> {
+    if (field(policy, "$type") !== POLICY) {
+      throw bad(
+        "UnsupportedPolicy",
+        `a group's spaces are kept under ${POLICY}`
+      );
+    }
+
+    checkRecord(POLICY, policy);
+
+    const roles = new Set(
+      this.records(membersSpace(group), collection("role")).map(([key]) => key)
+    );
+    const seen = new Set<string>();
+    const asked = field(policy, "grants");
+
+    for (const grant of Array.isArray(asked) ? asked : []) {
+      const role = String(field(grant, "role"));
+
+      if (seen.has(role)) {
+        throw invalid(`${role} has more than one grant`);
+      }
+
+      seen.add(role);
+
+      if (!roles.has(role)) {
+        throw invalid(`the group has no role ${role}`);
+      }
+
+      const permissions = field(grant, "permissions");
+
+      for (const scope of Array.isArray(permissions) ? permissions : []) {
+        if (SpacePermission.fromString(String(scope)) === null) {
+          throw invalid(`${String(scope)} is no space permission`);
+        }
+      }
+    }
+
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is a record
+    return policy as Record<string, JsonValue>;
+  }
+
+  /**
+   * Makes a space of `spaceType` at `skey` (a new TID unless named) under `policy`, as `member` with a token whose `scope` holds `manage=create` there and roles that hold `space.create`: kept, its policy published in it, and listed in the group's index unless it is unlisted. Made whole or not at all. Its URI.
+   */
+  async createSpace(
+    member: string,
+    scope: string,
+    asked: { spaceType: string; skey?: string | undefined; policy: unknown }
+  ): Promise<string> {
+    const group = this.#active();
+
+    if (
+      asked.spaceType === `${NS}.meta` ||
+      asked.spaceType === `${NS}.members`
+    ) {
+      throw invalid("the meta and members spaces come with the group");
+    }
+
+    const uri = spaceUri(group, asked.spaceType, asked.skey ?? TID.now());
+    const at = spaceAt(uri);
+
+    if (at === undefined) {
+      throw invalid(`not a space: ${uri}`);
+    }
+
+    if (!new Permissions(scope.split(" "), group).manages(at, "create")) {
+      throw scopeMissing(`space:${at.spaceType}?manage=create`);
+    }
+
+    if (
+      !actionsFor(this.grants(group), this.roles(group, member)).includes(
+        "space.create"
+      )
+    ) {
+      throw new XrpcError(
+        403,
+        "NotAuthorized",
+        "no role of yours may make spaces"
+      );
+    }
+
+    const policy = this.#checkedPolicy(group, asked.policy);
+
+    this.#transaction(() => {
+      this.#spaces.create(uri, policy);
+    });
+
+    try {
+      await this.#publish(group, uri, policy);
+    } catch (cause) {
+      this.#end(uri);
+      throw cause;
+    }
+
+    return uri;
+  }
+
+  /** The group's space at `uri` and its policy, or `SpaceNotFound`. */
+  #own(group: string, uri: string): { at: SpaceAt; policy: Policy } {
+    const at = spaceAt(uri);
+    const policy = this.policy(uri);
+
+    if (at?.authority !== group || policy === undefined) {
+      throw bad("SpaceNotFound", "the group has no such space");
+    }
+
+    return { at, policy };
+  }
+
+  /**
+   * Puts the group's space at `uri` under `policy`, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, granting no more than they hold: published, listed or unlisted as it says, the group declared while anyone may read its meta space, and whoever may write there no more out of its writer set.
+   */
+  async updateSpace(
+    member: string,
+    scope: string,
+    uri: string,
+    asked: unknown
+  ): Promise<void> {
+    const group = this.#active();
+    const { at, policy: now } = this.#own(group, uri);
+
+    if (!new Permissions(scope.split(" "), group).manages(at, "update")) {
+      throw scopeMissing(`space:${at.spaceType}?manage=update`);
+    }
+
+    if (!this.mayManage(uri, member, "update")) {
+      throw new XrpcError(
+        403,
+        "NotAuthorized",
+        "no role of yours may change this space"
+      );
+    }
+
+    const policy = this.#checkedPolicy(group, asked);
+    const next = new Policy(policy, at);
+    const kept = next.grants.find((grant) => grant.role === "member");
+
+    // Every member holds `member`, which reads the members space and writes there in its own name; nobody else reads it.
+    if (
+      uri === membersSpace(group) &&
+      !(kept?.read === true && kept.write && !next.publicRead)
+    ) {
+      throw bad(
+        "MembersSpaceFixed",
+        "member reads and writes in the members space, and nobody else reads it"
+      );
+    }
+
+    escalates(group, this.roles(group, member), this.grants(group), now, next);
+    this.#transaction(() => {
+      this.#spaces.setPolicy(uri, policy);
+    });
+    await this.#publish(group, uri, policy);
+
+    // The group is declared while anyone may read its face.
+    if (uri === metaSpace(group)) {
+      const declared =
+        this.#repo.getRecord(collection("declaration"), "self") !== undefined;
+
+      if (next.publicRead !== declared) {
+        await this.#repo.write([
+          next.publicRead
+            ? {
+                action: "create",
+                collection: collection("declaration"),
+                rkey: "self",
+                value: { $type: collection("declaration") }
+              }
+            : {
+                action: "delete",
+                collection: collection("declaration"),
+                rkey: "self"
+              }
+        ]);
+      }
+    }
+
+    this.#transaction(() => {
+      for (const writer of this.#spaces.writers(uri)) {
+        if (
+          !writer.removed &&
+          writer.did !== group &&
+          !next.writesOwn(this.roles(group, writer.did))
+        ) {
+          this.#spaces.removeWriter(uri, writer.did);
+        }
+      }
+    });
+  }
+
+  /** Ends the group's space at `uri`: its state and the group's repo in it. */
+  #end(uri: string): void {
+    this.#transaction(() => {
+      this.#spaces.delete(uri);
+    });
+  }
+
+  /**
+   * Ends the group's space at `uri`, as `member` with a token whose `scope` holds `manage=delete` there and roles that may: out of the index, and its state and the group's repo in it gone. The meta and members spaces are never ended. What members wrote there is theirs, at their own PDSes.
+   */
+  async deleteSpace(member: string, scope: string, uri: string): Promise<void> {
+    const group = this.#active();
+    const { at } = this.#own(group, uri);
+
+    if (uri === metaSpace(group) || uri === membersSpace(group)) {
+      throw new XrpcError(
+        403,
+        "NotAuthorized",
+        "the meta and members spaces come and go with the group"
+      );
+    }
+
+    if (!new Permissions(scope.split(" "), group).manages(at, "delete")) {
+      throw scopeMissing(`space:${at.spaceType}?manage=delete`);
+    }
+
+    if (!this.mayManage(uri, member, "delete")) {
+      throw new XrpcError(
+        403,
+        "NotAuthorized",
+        "no role of yours may end this space"
+      );
+    }
+
+    const entry = this.#entryOf(group, uri);
+
+    if (entry !== undefined) {
+      await this.#write(group, membersSpace(group), [
+        { action: "delete", collection: collection("space"), rkey: entry }
+      ]);
+    }
+
+    this.#end(uri);
+  }
+
   // ── Joining and leaving ────────────────────────────────────────────
 
   /** `did`'s membership, as a strong reference names it, if they are a member. */
@@ -1403,9 +1763,20 @@ export class Group {
           }))
         };
       }),
-      // The meta and members spaces; the rest, in its index, come with the space methods.
-      spaces: [meta, members, ...this.#spaces.uris()]
+      // The meta and members spaces, then the index's in its order, then the group's others: an unlisted one only for whoever reads it.
+      spaces: [
+        meta,
+        members,
+        ...this.records(members, collection("space")).map(([, entry]) =>
+          String(field(entry, "space"))
+        ),
+        ...this.#spaces.uris()
+      ]
         .filter((uri, index, all) => all.indexOf(uri) === index)
+        .filter(
+          (uri) =>
+            this.policy(uri)?.unlisted !== true || this.#reads(uri, roles)
+        )
         .flatMap((uri) => {
           const at = spaceAt(uri);
           const kept = this.#spaces.policy(uri);

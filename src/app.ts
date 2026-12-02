@@ -5,7 +5,7 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import { Hono, type Context } from "hono";
 import manifest from "../package.json";
-import { getGroupAuth, getSession, revoke } from "./as-group";
+import { getGroupAuth, getSession, manageSpace, revoke } from "./as-group";
 import { configFrom, type Config, type Env } from "./config";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import { hostName, isGroupAddress } from "./handles";
@@ -561,6 +561,39 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.repo.uploadBlob": async (c, config) =>
     c.json(await uploadBlob(c.env, config, c.req.raw)),
+
+  "com.atproto.space.createSpace": async (c, config) =>
+    c.json(
+      await manageSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.space.createSpace",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.space.updateSpace": async (c, config) =>
+    c.json(
+      await manageSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.space.updateSpace",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.space.deleteSpace": async (c, config) =>
+    c.json(
+      await manageSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.space.deleteSpace",
+        await input(c)
+      )
+    ),
 
   "com.atproto.space.authorizeSpaceSync": async (c, config) =>
     c.json(await authorizeSpaceSync(c.env, config, await input(c))),
