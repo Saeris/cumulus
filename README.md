@@ -108,14 +108,43 @@ cumulus is held to the [Atmosphere Groups spec](https://tangled.org/atmospheregr
 **What the guards catch**, in `src/__tests__/spec`:
 
 1. The lock (`vendored.spec.ts`): any edit to `spec/upstream`, or a file added or removed there, fails until the lock is rewritten by `spec:sync`, so nobody changes the standard by accident.
-2. The registers (`coverage.spec.ts`, `claims.spec.ts`, `flows.spec.ts`): a lexicon added upstream fails until it has an entry, and an entry without a lexicon fails; a method marked implemented must be routed by the app and one marked not yet must not be (asked of the app itself), as must each step of the examples the register says cumulus answers already; a claim's quote must still be in `spec.md` under its heading, so a reworded claim fails until it is read again; a verified claim must name a test that exists and runs, and a pending one can't have a test.
+2. The registers (`coverage.spec.ts`, `claims.spec.ts`, `flows.spec.ts`): a lexicon added upstream fails until it has an entry, and an entry without a lexicon fails; a method marked implemented must be routed by the app and one marked not yet must not be (asked of the app itself), as must each step of the examples the register says cumulus answers already; a record, space type or the policy the register says the host has must name the verified claims whose tests show it, and a record so marked must be one the host checks against its lexicon (refusing what isn't one, and taking the spec's own examples); a permission set may be marked implemented only if the host expands it exactly as the spec lists it; a claim's quote must still be in `spec.md` under its heading, so a reworded claim fails until it is read again; a verified claim must name a test that exists and runs, a pending one can't have a test, and a claim the host fails can't be verified.
 3. The drift check (`drift.spec.ts`): cumulus's working copy of each lexicon in `lexicons/` must keep everything the spec's defines. Removing or retyping anything, making an optional thing required (or the reverse), dropping a known value, an error, a ref, a collection or a permission, or changing any constraint either way fails. The additions it allows are listed in `compatible.ts`, and each one the copies make today is named in the test, so a new one is decided, not slipped in. The spec's own example records must be valid under both the spec's lexicons and cumulus's, by Valicon.
+4. The README (`readme.spec.ts`): the numbers below are written from the registers by `standing.ts`, so this section fails the suite once it no longer says them.
 
-Conformance tests are titled by the claim they verify (`spec.one-to-one: There is a one-to-one mapping between groups and DIDs.`), one file per section of the spec, against the host in its sandbox. `conforms.ts` checks an answer or a record against the spec's lexicon rather than cumulus's copy, for the slices to come.
+Conformance tests are titled by the claim they verify (`spec.one-to-one: There is a one-to-one mapping between groups and DIDs.`), one file per section of the spec, against the host in its sandbox: groups made, joined and written in as their members' apps do, and read as any reader does, with `@atproto/lex-space`'s `SpaceReader` and a delegation from the reader's own PDS (`groups.ts`). `conforms.ts` checks an answer, a record or a published policy against the spec's lexicon rather than cumulus's copy. The spec's writer is an OAuth session for the group account, which cumulus doesn't have yet: a test writes as the group with a group token, the reference's own grant, which takes the same write path, and verifies only what is written and how it is checked; every claim about sessions stays pending until OAuth.
 
-**Reading the registers.** `spec/coverage.ts` has each of the 32 lexicons: its kind, and whether cumulus implements it (and how) or what it needs first. `spec/claims.ts` has each sentence of `spec.md` that binds a host, an app or a member's PDS, quoted exactly; a host's is verified (naming its test) or pending (naming what has to exist first), and `differs` marks where the reference host does otherwise. `spec/flows.ts` has the calls the reference's two example apps make, in order, with what each expects back: the acceptance list for OAuth and spaces.
+**Reading the registers.** `spec/coverage.ts` has each of the 32 lexicons: its kind, and whether cumulus implements it (and how) or what it needs first. `spec/claims.ts` has each sentence of `spec.md` that binds a host, an app or a member's PDS, quoted exactly; a host's is verified (naming its test) or pending (naming what has to exist first); `fails` marks a pending claim where the host has what it is about but does otherwise, saying what it does and the evidence; and `differs` marks where the reference host does otherwise. `spec/flows.ts` has the calls the reference's two example apps make, in order, with what each expects back: the acceptance list for OAuth and spaces.
 
-**Where it stands.** Of the 32 lexicons, 6 are implemented (`org.atgrp.declaration`, and the five membership methods, `requestJoin`, `cancelJoinRequest`, `leaveGroup`, `listJoinRequests` and `denyJoinRequest`), 7 are partly (the role, membership and policy records and four permission sets) and 19 not yet, as the register has them; it has yet to be brought up to date with the spaces, records and writes this host now answers. Of 169 claims, 154 bind the host: 11 are verified and 143 pending; 9 bind apps and 6 members' PDSes; at 9 the reference host differs from the spec. Of the examples' 25 calls, the 3 the host answers today (`resolveHandle`, `describeServer`, its `did.json`) work; the rest wait on OAuth, spaces, joining and invites.
+**Where it stands.** These numbers are the registers', written by `src/__tests__/spec/standing.ts`; `readme.spec.ts` fails when this section no longer says them.
+
+Of the 32 lexicons, as `spec/coverage.ts` has them:
+
+- 3 space types: 2 partly, 1 not yet
+- 10 records: 5 implemented, 4 partly, 1 not yet
+- 1 space policy: 1 implemented
+- 5 permission sets: 4 partly, 1 not yet
+- 11 methods: 5 implemented, 6 not yet
+- 2 files of shared definitions: 1 implemented, 1 not yet
+
+Of 178 claims, 163 bind the host, 9 apps and 6 members' PDSes. Of the host's, 88 are verified and 75 pending, 9 of which the host fails: it has what the claim is about but does otherwise, and `fails` says what it does instead and the evidence. At 9 the reference host differs from the spec. By section:
+
+- Atmosphere Groups specification: 5 of 6 verified
+- Group hosts: 7 of 15 verified, 1 failed
+- Group configuration spaces: 12 of 12 verified
+- Roles & Access: 24 of 29 verified, 3 failed
+- Writing as the Group Account: 8 of 22 verified, 1 failed
+- Creating a group: 8 of 10 verified
+- Presence & Discoverability: 6 of 6 verified
+- Moderation: 0 of 16 verified
+- Invites: 0 of 5 verified
+- Migration: 0 of 4 verified
+- Space types: 2 of 2 verified
+- Record types: 10 of 14 verified, 1 failed
+- Permission sets: 3 of 10 verified, 3 failed
+- Methods: 3 of 12 verified
+
+Of the examples' 25 calls, 8 are ones the register says cumulus answers already; the rest wait on what each step's `needs` names.
 
 ## Credits
 
