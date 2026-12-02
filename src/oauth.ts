@@ -392,7 +392,8 @@ export const authorize = async (
 
   to.searchParams.set("request_uri", uri);
 
-  return Response.redirect(to.href, 302);
+  // See Other, as the reference answers it.
+  return Response.redirect(to.href, 303);
 };
 
 /** The S256 challenge of `verifier`: none for one RFC 7636 wouldn't take. */

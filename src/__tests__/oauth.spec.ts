@@ -210,7 +210,7 @@ describe("the host as its groups' authorization server", () => {
       { redirect: "manual" }
     );
 
-    expect(sent.status).toBe(302);
+    expect(sent.status).toBe(303);
     expect(sent.headers.get("location")).toBe(
       `https://console.internal/authorize?${new URLSearchParams({ request_uri: requestUri }).toString()}`
     );
