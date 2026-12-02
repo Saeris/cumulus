@@ -21,12 +21,15 @@
     "@atcute/lexicons": "^2.1.1",
     "@atcute/mst": "^1.1.1",
     "@atcute/tid": "^1.1.4",
+    "@atproto/oauth-scopes": "^0.6.0",
+    "@atproto/space": "^0.1.0",
     "@saeris/valicon": "^0.4.0",
     "hono": "^4.13.23",
     "valibot": "^1.5.0"
   },
   "devDependencies": {
     "@atcute/repo": "^1.1.1",
+    "@atproto/repo": "^0.12.0",
     "@cloudflare/workers-types": "^5.20261119.1",
     "@saeris/configs": "^1.7.0",
     "@saeris/terrarium": "0.7.0",
