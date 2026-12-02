@@ -1,0 +1,14 @@
+Atmosphere Groups License
+
+Copyright (c) 2026 Atmosphere Groups contributors
+
+This repository is licensed under two licenses, depending on the file:
+
+- The specification text, meaning the Markdown documents (including
+  README.md and spec.md), is licensed under the Creative Commons
+  Attribution 4.0 International License (CC BY 4.0). See
+  LICENSE-CC-BY-4.0.txt or https://creativecommons.org/licenses/by/4.0/
+
+- All other files, including the Lexicon schemas in lexicons/, the
+  examples in examples/, and the scripts in scripts/, are licensed under
+  the MIT License. See LICENSE-MIT.txt or https://opensource.org/licenses/MIT
