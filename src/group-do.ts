@@ -1,7 +1,7 @@
 /**
  * One group's Durable Object, keyed by its DID: its keys, its repo's blocks and records, and the events its commits make until the host's Durable Object has sequenced them.
  *
- * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox and an alarm hands them over again, so none is lost; a second hand-over of one it holds already changes nothing, so none is sent twice.
+ * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./config";
@@ -53,7 +53,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Hands the outbox to the host, oldest first, until it is empty; on a failure, leaves the rest to the alarm. Two hand-overs at once (a commit's and the alarm's) are safe: the host holds each event once, by its id, and answers the last it holds.
+   * Hands the outbox to the host, oldest first, until it is empty; on a failure, sets the alarm to try again. Two hand-overs at once (a commit's and the alarm's) are safe: the host holds each event once, by its id, and answers the last it holds.
    */
   async #deliver(): Promise<void> {
     const did = this.#repo.account()?.did;
@@ -71,9 +71,6 @@ export class GroupDO extends DurableObject<Env> {
         this.#repo.delivered(await host.ingest(did, pending));
         pending = this.#repo.pending(BATCH);
       }
-
-      // Asked as the outbox is seen empty, so before any later commit's alarm is set.
-      await this.ctx.storage.deleteAlarm();
     } catch (cause) {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("handing events to the host failed", cause);
@@ -81,14 +78,12 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Commits `run` makes, then hands their events over before answering, with an alarm set in case that fails. */
+  /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. */
   async #committing<T>(run: () => Promise<T>): Promise<T> {
     const done = await this.#serially(async () => {
-      const made = await run();
-
       await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
 
-      return made;
+      return run();
     });
 
     await this.#deliver();

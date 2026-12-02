@@ -1,4 +1,5 @@
 import { fromUint8Array as readCar } from "@atcute/car";
+import { fromUint8Array as readRepo } from "@atcute/repo";
 import {
   encode,
   fromBytes,
@@ -62,7 +63,10 @@ const write = async (writes: Write[]): Promise<Committed> =>
 /**
  * Checks a `#commit` as a sync 1.1 reader does, with its blocks alone: its commit signed by the group's key, and its ops undone, in reverse, from its tree back to `prevData`. A block missing from the CAR fails the undoing.
  */
-const check = async (body: CommitBody): Promise<{ data: string }> => {
+const check = async (
+  body: CommitBody,
+  document = doc
+): Promise<{ data: string }> => {
   const blocks = new Map<string, Uint8Array<ArrayBuffer>>();
   const car = readCar(fromBytes(body.blocks));
 
@@ -79,7 +83,7 @@ const check = async (body: CommitBody): Promise<{ data: string }> => {
     did: string;
   };
   const key = getPublicKeyFromDidController(
-    getAtprotoVerificationMaterial(doc)!
+    getAtprotoVerificationMaterial(document)!
   );
 
   expect(unsigned).toMatchObject({ did: body.repo, rev: body.rev, version: 3 });
@@ -546,6 +550,56 @@ describe("the host's commits", () => {
       subscription.close();
       expect(carried.map(({ body }) => body["time"])).toEqual(
         [1, 2, 3].map((id) => new Date(id).toISOString())
+      );
+    });
+  });
+
+  describe("a repo emptied again", () => {
+    it("is whole, and its commits checkable, with no record left", async () => {
+      const response = await createGroup(sandbox, sandbox.accounts["alice"]!, {
+        handle: `emptied${HANDLE_DOMAIN}`,
+        displayName: "Emptied",
+        metaPublicRead: false
+      });
+      const { did: emptied } = await response.json<{ did: string }>();
+      const emptiedDoc = await (
+        await sandbox.terrarium.fetch(
+          new Request(`https://plc.directory/${emptied}`)
+        )
+      ).json<DidDocument>();
+      const subscription = await subscribe(sandbox);
+
+      await sandbox.call("GROUP", emptied, "write", [
+        {
+          action: "create",
+          collection: "org.atgrp.rule",
+          rkey: "a",
+          value: rule("Once")
+        }
+      ]);
+      await sandbox.call("GROUP", emptied, "write", [
+        { action: "delete", collection: "org.atgrp.rule", rkey: "a" }
+      ]);
+
+      const [made, unmade] = (await frames(subscription, 2)) as [Frame, Frame];
+
+      subscription.close();
+      await check(made.body as unknown as CommitBody, emptiedDoc);
+
+      const { data } = await check(
+        unmade.body as unknown as CommitBody,
+        emptiedDoc
+      );
+      const repo = await sandbox.fetch(
+        `/xrpc/com.atproto.sync.getRepo?did=${emptied}`
+      );
+      const car = new Uint8Array(await repo.arrayBuffer());
+
+      // The empty tree is its root again, and the CAR holds it: a reader finds a whole repo with nothing in it.
+      expect(repo.status).toBe(200);
+      expect([...readRepo(car)]).toEqual([]);
+      expect([...readCar(car)].map(({ cid }) => CID.toString(cid))).toContain(
+        data
       );
     });
   });
