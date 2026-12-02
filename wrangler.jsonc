@@ -3,7 +3,6 @@
   "name": "flock",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
-  "compatibility_flags": ["nodejs_compat"],
   "durable_objects": {
     "bindings": [
       { "name": "GROUP", "class_name": "GroupDO" },

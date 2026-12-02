@@ -1,0 +1,147 @@
+import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
+import { toBase64Url } from "@atcute/multibase";
+import { encodeUtf8 } from "@atcute/uint8array";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from "vite-plus/test";
+import { serviceCaller } from "../service-auth";
+
+/**
+ * Service auth is the only proof of who calls the host's own methods: a token one PDS signed for one host and one method. Anything less than the issuer's own key, this host as its audience and this method as its `lxm` would let a token minted for another purpose start a group as someone, so each is checked, and each refusal is named as the reference host names it.
+ */
+
+const SERVICE = "did:web:host.test";
+const LXM = "org.atgrp.internal.createGroup";
+const ALICE = "did:plc:aliceaaaaaaaaaaaaaaaaaaa";
+
+const b64 = (value: unknown): string =>
+  toBase64Url(encodeUtf8(JSON.stringify(value)));
+
+const jwt = async (
+  key: Secp256k1PrivateKeyExportable,
+  claims: Record<string, unknown>
+): Promise<string> => {
+  const signed = `${b64({ typ: "JWT", alg: "ES256K" })}.${b64(claims)}`;
+
+  return `${signed}.${toBase64Url(await key.sign(encodeUtf8(signed)))}`;
+};
+
+const claims = (
+  over: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  iss: ALICE,
+  aud: SERVICE,
+  lxm: LXM,
+  exp: Math.floor(Date.now() / 1000) + 60,
+  ...over
+});
+
+const caller = async (authorization: string | undefined): Promise<string> =>
+  serviceCaller(authorization, {
+    lxm: LXM,
+    serviceDid: SERVICE,
+    plcUrl: "https://plc.test"
+  });
+
+describe("service auth", () => {
+  let alice: Secp256k1PrivateKeyExportable;
+
+  /** The PLC directory, knowing alice's key alone. */
+  beforeEach(async () => {
+    alice = await Secp256k1PrivateKeyExportable.createKeypair();
+
+    const publicKeyMultibase = await alice.exportPublicKey("multikey");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input)
+        );
+
+        return url.host === "plc.test" &&
+          decodeURIComponent(url.pathname) === `/${ALICE}`
+          ? Response.json({
+              "@context": ["https://www.w3.org/ns/did/v1"],
+              id: ALICE,
+              alsoKnownAs: ["at://alice.test"],
+              verificationMethod: [
+                {
+                  id: `${ALICE}#atproto`,
+                  type: "Multikey",
+                  controller: ALICE,
+                  publicKeyMultibase
+                }
+              ],
+              service: []
+            })
+          : new Response("not found", { status: 404 });
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("names the account whose own key signed it", async () => {
+    await expect(caller(`Bearer ${await jwt(alice, claims())}`)).resolves.toBe(
+      ALICE
+    );
+  });
+
+  it("is for this host as a PDS proxying to its #atgrp service names it", async () => {
+    const token = await jwt(alice, claims({ aud: `${SERVICE}#atgrp` }));
+
+    await expect(caller(`Bearer ${token}`)).resolves.toBe(ALICE);
+  });
+
+  it.each([
+    [
+      "is missing",
+      async (): Promise<string | undefined> => undefined,
+      "AuthMissing"
+    ],
+    ["is no JWT", async (): Promise<string> => "Bearer nonsense", "BadJwt"],
+    [
+      "was signed for another method",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ lxm: "org.atgrp.internal.deleteGroup" }))}`,
+      "BadJwtLexiconMethod"
+    ],
+    [
+      "was signed for another host",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ aud: "did:web:elsewhere.test" }))}`,
+      "BadJwtAudience"
+    ],
+    [
+      "has expired",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ exp: Math.floor(Date.now() / 1000) - 60 }))}`,
+      "BadJwt"
+    ],
+    [
+      "names an issuer whose key can't be found",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ iss: "did:plc:nobodyaaaaaaaaaaaaaaaaa" }))}`,
+      "BadJwtIss"
+    ],
+    [
+      "was signed by another key than the issuer's",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(await Secp256k1PrivateKeyExportable.createKeypair(), claims())}`,
+      "BadJwt"
+    ]
+  ])("is refused when it %s", async (_why, authorization, error) => {
+    await expect(caller(await authorization())).rejects.toMatchObject({
+      status: 401,
+      error
+    });
+  });
+});

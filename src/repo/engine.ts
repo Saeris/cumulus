@@ -93,12 +93,12 @@ export interface Head {
   readonly block: Uint8Array;
 }
 
-/** A commit made, and its ops. */
+/** A commit made, and its ops: none, and the head as it was, when the writes changed nothing. */
 export interface Committed {
   readonly cid: string;
   readonly rev: string;
   readonly ops: ReadonlyArray<{
-    readonly action: Write["action"];
+    readonly action: RepoOp["action"];
     readonly path: string;
     readonly cid?: string;
   }>;
@@ -360,6 +360,8 @@ export class Repo {
       (Encoded & { collection: string; rkey: string }) | undefined
     >();
     const ops: RepoOp[] = [];
+    // Every record the batch puts, even one a later write in it takes back: a reader of its create looks for it.
+    const put: Encoded[] = [];
     const at = (path: string): string | undefined =>
       changed.has(path) ? changed.get(path)?.cid : this.#cidAt(path);
 
@@ -371,7 +373,10 @@ export class Repo {
         throw invalid(`there is a record already at ${path}`);
       }
 
-      if (write.action !== "create" && prev === undefined) {
+      if (
+        (write.action === "update" || write.action === "delete") &&
+        prev === undefined
+      ) {
         throw invalid(`there is no record at ${path}`);
       }
 
@@ -396,17 +401,27 @@ export class Repo {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each record is hashed in turn, in the batch's order
       const encoded = await encodeRecord(write.collection, write.value);
 
+      // A put of the record there already changes nothing, and is left out.
+      if (write.action === "put" && prev === encoded.cid) {
+        continue;
+      }
+
+      put.push(encoded);
       changed.set(path, {
         ...encoded,
         collection: write.collection,
         rkey: write.rkey
       });
       ops.push({
-        action: write.action,
+        action: prev === undefined ? "create" : "update",
         path,
         cid: link(encoded.cid),
         ...(prev !== undefined && { prev: link(prev) })
       });
+    }
+
+    if (ops.length === 0) {
+      return { cid: head.cid, rev: head.rev, ops: [] };
     }
 
     // The new tree, built over the kept one: new nodes held in memory until the commit is kept.
@@ -451,9 +466,6 @@ export class Repo {
       data: root,
       rev
     });
-    const records = [...changed.values()].filter(
-      (record) => record !== undefined
-    );
     const event = commitEvent({
       repo: account.did,
       commit: link(commit.cid),
@@ -463,7 +475,7 @@ export class Repo {
         await writeCar(commit.cid, [
           [commit.cid, commit.block],
           ...nodes,
-          ...records.map(({ cid, bytes }) => [cid, bytes] as const)
+          ...put.map(({ cid, bytes }) => [cid, bytes] as const)
         ])
       ),
       ops,

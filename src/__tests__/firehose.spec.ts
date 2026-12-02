@@ -1,0 +1,552 @@
+import { fromUint8Array as readCar } from "@atcute/car";
+import {
+  encode,
+  fromBytes,
+  type Bytes,
+  type CidLink,
+  decode
+} from "@atcute/cbor";
+import * as CID from "@atcute/cid";
+import { getPublicKeyFromDidController, verifySig } from "@atcute/crypto";
+import {
+  getAtprotoVerificationMaterial,
+  type DidDocument
+} from "@atcute/identity";
+import {
+  MemoryBlockStore,
+  NodeStore,
+  NodeWrangler,
+  OverlayBlockStore,
+  ReadonlyMemoryBlockStore
+} from "@atcute/mst";
+import * as TID from "@atcute/tid";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import type { Committed } from "../repo/engine";
+import type { Write } from "../repo/records";
+import {
+  createGroup,
+  HANDLE_DOMAIN,
+  startSandbox,
+  subscribe,
+  type Frame,
+  type Sandbox
+} from "./sandbox";
+
+/**
+ * The firehose is how relays and every app following the network learn what a group did, so it must carry each event once, in order, resumable from any cursor, and each `#commit` must be checkable on its own (sync 1.1): signed by the group's key, holding every block a reader needs to undo it and arrive at the repo before it. A reader that can't check one marks the host desynchronised and stops trusting it. Every commit, `createGroup`'s and the write path's, goes through the same commit and hand-over, so the write path is checked here through what the firehose carries of it.
+ */
+
+interface CommitBody {
+  repo: string;
+  commit: CidLink;
+  rev: string;
+  since: string | null;
+  blocks: Bytes;
+  ops: {
+    action: string;
+    path: string;
+    cid: CidLink | null;
+    prev?: CidLink;
+  }[];
+  prevData?: CidLink;
+}
+
+let sandbox: Sandbox;
+let did: string;
+let doc: DidDocument;
+
+/** The write path, as the host's own methods reach it: the group's object. */
+const write = async (writes: Write[]): Promise<Committed> =>
+  sandbox.call<Committed>("GROUP", did, "write", writes);
+
+/**
+ * Checks a `#commit` as a sync 1.1 reader does, with its blocks alone: its commit signed by the group's key, and its ops undone, in reverse, from its tree back to `prevData`. A block missing from the CAR fails the undoing.
+ */
+const check = async (body: CommitBody): Promise<{ data: string }> => {
+  const blocks = new Map<string, Uint8Array<ArrayBuffer>>();
+  const car = readCar(fromBytes(body.blocks));
+
+  for (const { cid, bytes } of car) {
+    blocks.set(CID.toString(cid), new Uint8Array(bytes));
+  }
+
+  expect(car.roots.map(({ $link }) => $link)).toEqual([body.commit.$link]);
+
+  const { sig, ...unsigned } = decode(blocks.get(body.commit.$link)!) as {
+    sig: Bytes;
+    data: CidLink;
+    rev: string;
+    did: string;
+  };
+  const key = getPublicKeyFromDidController(
+    getAtprotoVerificationMaterial(doc)!
+  );
+
+  expect(unsigned).toMatchObject({ did: body.repo, rev: body.rev, version: 3 });
+  await expect(
+    verifySig(key, new Uint8Array(fromBytes(sig)), encode(unsigned))
+  ).resolves.toBe(true);
+
+  const wrangler = new NodeWrangler(
+    new NodeStore(
+      new OverlayBlockStore(
+        new MemoryBlockStore(),
+        new ReadonlyMemoryBlockStore(blocks)
+      )
+    )
+  );
+  let root = unsigned.data.$link;
+
+  for (const op of body.ops.toReversed()) {
+    const undoing =
+      op.action === "create"
+        ? wrangler.deleteRecord(root, op.path)
+        : wrangler.putRecord(root, op.path, op.prev!);
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each op is undone on the tree the one after it left
+    root = await undoing;
+  }
+
+  if (body.prevData !== undefined) {
+    expect(root).toBe(body.prevData.$link);
+  }
+
+  // Each record put is in the CAR, as a reader takes it from there.
+  for (const op of body.ops) {
+    if (op.cid !== null) {
+      expect(blocks.has(op.cid.$link)).toBe(true);
+    }
+  }
+
+  return { data: unsigned.data.$link };
+};
+
+/** The next `count` frames. */
+const frames = async (
+  subscription: Awaited<ReturnType<typeof subscribe>>,
+  count: number
+): Promise<Frame[]> => {
+  const read: Frame[] = [];
+
+  while (read.length < count) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- frames are read in the order they come
+    read.push(await subscription.next());
+  }
+
+  return read;
+};
+
+/** A rule record, as a group's repo might hold one. */
+const rule = (title: string): Record<string, unknown> => ({
+  $type: "org.atgrp.rule",
+  title,
+  createdAt: "2026-11-03T00:00:00.000Z"
+});
+
+/** A page of the group's rules, one at a time. */
+const page = async (
+  query: string
+): Promise<{ records: { uri: string }[]; cursor?: string }> =>
+  (
+    await sandbox.fetch(
+      `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=org.atgrp.rule&limit=1${query}`
+    )
+  ).json<{ records: { uri: string }[]; cursor?: string }>();
+
+/** An event as a group's outbox holds it. */
+const pending = (
+  id: number
+): { id: number; kind: "#identity"; body: Uint8Array } => ({
+  id,
+  kind: "#identity",
+  body: encode({
+    did: "did:plc:handedoveraaaaaaaaaaaaa",
+    time: new Date(id).toISOString()
+  })
+});
+
+describe("the host's commits", () => {
+  beforeAll(async () => {
+    sandbox = await startSandbox({ accounts: ["alice", "bob"] });
+
+    const response = await createGroup(sandbox, sandbox.accounts["alice"]!, {
+      handle: `riders${HANDLE_DOMAIN}`,
+      displayName: "Riders"
+    });
+
+    ({ did } = await response.json<{ did: string }>());
+    doc = await (
+      await sandbox.terrarium.fetch(new Request(`https://plc.directory/${did}`))
+    ).json<DidDocument>();
+  }, 120_000);
+
+  afterAll(async () => {
+    await sandbox.dispose();
+  });
+
+  describe("the firehose", () => {
+    it("carries a group's making, in order: its identity, its account, its first commit, its declaration", async () => {
+      const subscription = await subscribe(sandbox, "?cursor=0");
+      const read = await frames(subscription, 4);
+      const [identity, account, first, declared] = read as [
+        Frame,
+        Frame,
+        Frame,
+        Frame
+      ];
+
+      subscription.close();
+      expect(read.map(({ header, body }) => [header, body["seq"]])).toEqual([
+        [{ op: 1, t: "#identity" }, 1],
+        [{ op: 1, t: "#account" }, 2],
+        [{ op: 1, t: "#commit" }, 3],
+        [{ op: 1, t: "#commit" }, 4]
+      ]);
+      expect(identity.body).toMatchObject({
+        did,
+        handle: `riders${HANDLE_DOMAIN}`
+      });
+      expect(account.body).toMatchObject({ did, active: true });
+
+      // Its first commit: an empty repo, nothing before it.
+      const genesis = first.body as unknown as CommitBody;
+
+      expect(genesis).toMatchObject({
+        repo: did,
+        since: null,
+        ops: [],
+        rebase: false,
+        tooBig: false
+      });
+      expect(genesis.prevData).toBeUndefined();
+
+      const { data } = await check(genesis);
+      const declaration = declared.body as unknown as CommitBody;
+
+      expect(declaration.since).toBe(genesis.rev);
+      expect(declaration.prevData?.$link).toBe(data);
+      expect(declaration.ops).toEqual([
+        expect.objectContaining({
+          action: "create",
+          path: "org.atgrp.declaration/self"
+        })
+      ]);
+      await check(declaration);
+    });
+
+    it("resumes after any cursor, with what came after it", async () => {
+      const subscription = await subscribe(sandbox, "?cursor=2");
+      const [next] = await frames(subscription, 1);
+
+      subscription.close();
+      expect(next).toMatchObject({
+        header: { t: "#commit" },
+        body: { seq: 3, repo: did }
+      });
+    });
+
+    it("refuses a cursor past its last event", async () => {
+      const subscription = await subscribe(sandbox, "?cursor=999999");
+      const [refused] = await frames(subscription, 1);
+
+      subscription.close();
+      expect(refused).toEqual({
+        header: { op: -1 },
+        body: { error: "FutureCursor", message: "Cursor in the future." }
+      });
+    });
+
+    it("sends a reader with no cursor each event from now as it is made, and nothing before", async () => {
+      const subscription = await subscribe(sandbox);
+
+      await expect(subscription.quiet(300)).resolves.toBe(true);
+
+      const response = await createGroup(sandbox, sandbox.accounts["bob"]!, {
+        handle: `cyclists${HANDLE_DOMAIN}`,
+        displayName: "Cyclists"
+      });
+      const { did: cyclists } = await response.json<{ did: string }>();
+      const made = await frames(subscription, 4);
+
+      subscription.close();
+      expect(
+        made.map(({ header, body }) => [
+          header.t,
+          body["seq"],
+          body["did"] ?? body["repo"]
+        ])
+      ).toEqual([
+        ["#identity", 5, cyclists],
+        ["#account", 6, cyclists],
+        ["#commit", 7, cyclists],
+        ["#commit", 8, cyclists]
+      ]);
+    });
+  });
+
+  describe("the write path", () => {
+    it("makes each batch one signed commit, its ops on the firehose, each undoable to the repo before it", async () => {
+      const subscription = await subscribe(sandbox);
+      const first = await write([
+        {
+          action: "create",
+          collection: "org.atgrp.rule",
+          rkey: "a",
+          value: rule("Ride safe")
+        },
+        {
+          action: "create",
+          collection: "org.atgrp.rule",
+          rkey: "b",
+          value: rule("Be kind")
+        },
+        {
+          action: "put",
+          collection: "org.atgrp.rule",
+          rkey: "c",
+          value: rule("No spam")
+        }
+      ]);
+      const second = await write([
+        {
+          action: "put",
+          collection: "org.atgrp.rule",
+          rkey: "b",
+          value: rule("Be kinder")
+        },
+        { action: "delete", collection: "org.atgrp.rule", rkey: "c" },
+        // Made and taken back in one batch: the record never shows, but its op does.
+        {
+          action: "create",
+          collection: "org.atgrp.rule",
+          rkey: "d",
+          value: rule("Brief")
+        },
+        { action: "delete", collection: "org.atgrp.rule", rkey: "d" }
+      ]);
+      const [one, two] = await frames(subscription, 2);
+
+      subscription.close();
+      // Each commit's revision after the one before.
+      expect(TID.parse(second.rev).timestamp).toBeGreaterThan(
+        TID.parse(first.rev).timestamp
+      );
+      expect(first.ops.map(({ action, path }) => `${action} ${path}`)).toEqual([
+        "create org.atgrp.rule/a",
+        "create org.atgrp.rule/b",
+        // A put where there is none is a create.
+        "create org.atgrp.rule/c"
+      ]);
+
+      const before = one!.body as unknown as CommitBody;
+      const after = two!.body as unknown as CommitBody;
+
+      expect(before.commit.$link).toBe(first.cid);
+      expect(after).toMatchObject({
+        commit: { $link: second.cid },
+        since: first.rev
+      });
+      expect(
+        after.ops.map(({ action, path, prev }) => [
+          action,
+          path,
+          prev !== undefined
+        ])
+      ).toEqual([
+        // A put where there is one is an update, and an update or a delete names what it replaced.
+        ["update", "org.atgrp.rule/b", true],
+        ["delete", "org.atgrp.rule/c", true],
+        ["create", "org.atgrp.rule/d", false],
+        ["delete", "org.atgrp.rule/d", true]
+      ]);
+
+      const { data } = await check(before);
+
+      expect(after.prevData?.$link).toBe(data);
+      await check(after);
+
+      const listed = await (
+        await sandbox.fetch(
+          `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=org.atgrp.rule`
+        )
+      ).json<{ records: { uri: string; value: { title: string } }[] }>();
+
+      // Newest first, as a PDS lists them.
+      expect(
+        listed.records.map(({ uri, value }) => [
+          uri.split("/").at(-1),
+          value.title
+        ])
+      ).toEqual([
+        ["b", "Be kinder"],
+        ["a", "Ride safe"]
+      ]);
+    });
+
+    it("pages a collection by its cursor, either way", async () => {
+      const newest = await page("");
+      const older = await page(`&cursor=${newest.cursor!}`);
+      const oldest = await page("&reverse=true");
+
+      expect(newest.records[0]?.uri).toMatch(/\/b$/u);
+      expect(older.records[0]?.uri).toMatch(/\/a$/u);
+      expect(oldest.records[0]?.uri).toMatch(/\/a$/u);
+    });
+
+    it("makes no commit for a put of the record already there", async () => {
+      const subscription = await subscribe(sandbox);
+      const before = await (
+        await sandbox.fetch(`/xrpc/com.atproto.sync.getLatestCommit?did=${did}`)
+      ).json<{
+        cid: string;
+      }>();
+      const unchanged = await write([
+        {
+          action: "put",
+          collection: "org.atgrp.rule",
+          rkey: "a",
+          value: rule("Ride safe")
+        }
+      ]);
+
+      expect(unchanged).toEqual({
+        cid: before.cid,
+        rev: expect.any(String),
+        ops: []
+      });
+      await expect(subscription.quiet(300)).resolves.toBe(true);
+      subscription.close();
+    });
+
+    it.each([
+      [
+        "a create where there is a record",
+        [
+          {
+            action: "create",
+            collection: "org.atgrp.rule",
+            rkey: "a",
+            value: rule("Twice")
+          }
+        ],
+        "there is a record already at org.atgrp.rule/a"
+      ],
+      [
+        "an update where there is none",
+        [
+          {
+            action: "update",
+            collection: "org.atgrp.rule",
+            rkey: "zz",
+            value: rule("Nowhere")
+          }
+        ],
+        "there is no record at org.atgrp.rule/zz"
+      ],
+      [
+        "a delete where there is none",
+        [{ action: "delete", collection: "org.atgrp.rule", rkey: "zz" }],
+        "there is no record at org.atgrp.rule/zz"
+      ],
+      [
+        "a record of another collection's $type",
+        [
+          {
+            action: "create",
+            collection: "org.atgrp.rule",
+            rkey: "e",
+            value: { $type: "org.atgrp.about" }
+          }
+        ],
+        "a record in org.atgrp.rule has $type org.atgrp.rule"
+      ],
+      [
+        "a number atproto's data model doesn't hold",
+        [
+          {
+            action: "create",
+            collection: "org.atgrp.rule",
+            rkey: "e",
+            value: { ...rule("Pi"), order: 3.14 }
+          }
+        ],
+        "Input/record/order is a number atproto's data model doesn't hold: integers only"
+      ],
+      [
+        "a path that isn't a record's",
+        [
+          {
+            action: "create",
+            collection: "not a collection",
+            rkey: "e",
+            value: rule("Lost")
+          }
+        ],
+        "not a collection/e is not a record's path"
+      ],
+      [
+        "more writes than one commit may hold",
+        Array.from({ length: 201 }, (_, index) => ({
+          action: "create",
+          collection: "org.atgrp.rule",
+          rkey: `r${String(index)}`,
+          value: rule("Many")
+        })),
+        "a commit is 1 to 200 writes"
+      ]
+    ])(
+      "refuses %s, and commits nothing of the batch",
+      async (_why, writes, message) => {
+        const before = await (
+          await sandbox.fetch(
+            `/xrpc/com.atproto.sync.getLatestCommit?did=${did}`
+          )
+        ).json<{
+          cid: string;
+        }>();
+
+        await expect(write(writes as Write[])).rejects.toThrow(message);
+
+        const after = await (
+          await sandbox.fetch(
+            `/xrpc/com.atproto.sync.getLatestCommit?did=${did}`
+          )
+        ).json<{
+          cid: string;
+        }>();
+
+        expect(after.cid).toBe(before.cid);
+      }
+    );
+  });
+
+  describe("handing events to the host", () => {
+    it("sequences each of a group's events once, however often it is handed over", async () => {
+      const ingest = async (events: unknown[]): Promise<number> =>
+        sandbox.call<number>(
+          "HOST",
+          "host",
+          "ingest",
+          "did:plc:handedoveraaaaaaaaaaaaa",
+          events
+        );
+      const subscription = await subscribe(sandbox);
+
+      // A hand-over the group never heard answered, sent again with what came after it.
+      await expect(ingest([pending(1), pending(2)])).resolves.toBe(2);
+      await expect(ingest([pending(1), pending(2), pending(3)])).resolves.toBe(
+        3
+      );
+      // And one long overtaken by others, arriving late.
+      await expect(ingest([pending(2)])).resolves.toBe(3);
+
+      const carried = await frames(subscription, 3);
+
+      await expect(subscription.quiet(300)).resolves.toBe(true);
+      subscription.close();
+      expect(carried.map(({ body }) => body["time"])).toEqual(
+        [1, 2, 3].map((id) => new Date(id).toISOString())
+      );
+    });
+  });
+});

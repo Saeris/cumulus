@@ -1,5 +1,5 @@
 /**
- * The host's routes, by `Host`: a group's address answers `/.well-known/` and `/xrpc/` as the host does, and its front page sends a reader to the group's page in the console; any other name is the host's own. Every answer, a refusal among them, is open to any origin, as the reference host's are.
+ * The host's routes, by the `Host` a request asks for (its URL's host, in a Worker): a group's address answers `/.well-known/` and `/xrpc/` as the host does, and its front page sends a reader to the group's page in the console; any other name is the host's own. Every answer, a refusal among them, is open to any origin, as the reference host's are.
  */
 import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
@@ -304,7 +304,7 @@ app.use("*", async (c, next) => {
 // A group's address: its front page, and nothing else but the host's own paths.
 app.use("*", async (c, next) => {
   const config = configFrom(c.env);
-  const name = hostName(c.req.header("host"));
+  const name = hostName(new URL(c.req.url).host);
   const ours =
     c.req.path.startsWith("/.well-known/") || c.req.path.startsWith("/xrpc/");
 
@@ -377,7 +377,7 @@ app.get("/.well-known/did.json", async (c) => {
 
 // A group's handle, as its own address answers it: the DID its account is.
 app.get("/.well-known/atproto-did", async (c) => {
-  const name = hostName(c.req.header("host"));
+  const name = hostName(new URL(c.req.url).host);
   const group = await hostObject(c.env).find(name);
 
   return group?.handle === name ? c.text(group.did) : c.body(null, 404);

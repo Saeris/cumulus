@@ -1,0 +1,393 @@
+/**
+ * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://flock.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
+ */
+import { execFile } from "node:child_process";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve as resolvePath } from "node:path";
+import { promisify } from "node:util";
+import { decode, decodeFirst } from "@atcute/cbor";
+import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
+import {
+  createTerrarium,
+  type Account,
+  type Terrarium
+} from "@saeris/terrarium";
+import { mount, outbound } from "@saeris/terrarium/miniflare";
+import {
+  convertV4MiniflareOptions,
+  Miniflare,
+  Response as WorkerResponse,
+  type Request as WorkerRequest
+} from "miniflare";
+import { unstable_getMiniflareWorkerOptions } from "wrangler";
+
+export const HOST = "flock.test";
+export const HOST_URL = `https://${HOST}`;
+export const SERVICE_DID = `did:web:${HOST}`;
+export const HANDLE_DOMAIN = ".flock.test";
+/** A relay the host is told to ask to crawl it: answered here, not by the sandbox. */
+export const RELAY = "https://relay.test";
+
+const run = promisify(execFile);
+
+/** Bytes through JSON, both ways, as the RPC Worker writes them. */
+const toJson = (_key: string, value: unknown): unknown =>
+  value instanceof Uint8Array ? { __bytes: [...value] } : value;
+const fromJson = (_key: string, value: unknown): unknown =>
+  typeof value === "object" && value !== null && "__bytes" in value
+    ? new Uint8Array((value as { __bytes: number[] }).__bytes)
+    : value;
+
+/** A Worker beside the host's that calls a method of one of its objects and answers what it answers, or its error's message. */
+const RPC_WORKER = `
+const revive = (_key, value) =>
+  typeof value === "object" && value !== null && "__bytes" in value ? new Uint8Array(value.__bytes) : value;
+const replace = (_key, value) => (value instanceof Uint8Array ? { __bytes: [...value] } : value);
+
+export default {
+  async fetch(request, env) {
+    const { namespace, name, method, args } = JSON.parse(await request.text(), revive);
+    const stub = env[namespace].get(env[namespace].idFromName(name));
+
+    try {
+      return new Response(JSON.stringify(await stub[method](...args), replace) ?? "null");
+    } catch (error) {
+      return new Response(error.message, { status: 500 });
+    }
+  }
+};
+`;
+const ROOT = resolvePath(import.meta.dirname, "../..");
+
+export interface Sandbox {
+  readonly terrarium: Terrarium;
+  readonly miniflare: Miniflare;
+  /** Where Miniflare listens, for a socket from this process. */
+  readonly local: URL;
+  readonly accounts: Readonly<Record<string, Account>>;
+  /** The host's rotation and signing keys, as `did:key`s. */
+  readonly rotationKey: string;
+  readonly signingKey: string;
+  /** Every `requestCrawl` the host has sent the relay. */
+  readonly crawls: unknown[];
+  /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. */
+  intercept: ((request: Request) => Response | undefined) | undefined;
+  /** A request to the host, at its address in the sandbox. */
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+  /** A method of one of the host's Durable Objects, called as the host's own code calls it, over RPC: the object `name` names in `namespace`. */
+  call<T>(
+    namespace: "GROUP" | "HOST",
+    name: string,
+    method: string,
+    ...args: unknown[]
+  ): Promise<T>;
+  dispose(): Promise<void>;
+}
+
+export interface SandboxOptions {
+  /** The sandbox's accounts, by name. */
+  readonly accounts: readonly string[];
+  /** Who the host starts groups for, by name: anyone when left out. */
+  readonly founders?: readonly string[];
+}
+
+/** The Worker bundled as it deploys, into a directory of its own. */
+const bundle = async (): Promise<{ dir: string; entry: string }> => {
+  const dir = await mkdtemp(join(tmpdir(), "flock-"));
+
+  await run(
+    process.execPath,
+    [
+      join(ROOT, "node_modules/wrangler/bin/wrangler.js"),
+      "deploy",
+      "--dry-run",
+      "--config",
+      join(ROOT, "wrangler.jsonc"),
+      "--outdir",
+      dir
+    ],
+    { cwd: ROOT }
+  );
+
+  const entry = (await readdir(dir)).find((file) => file.endsWith(".js"));
+
+  if (entry === undefined) {
+    throw new Error("wrangler bundled nothing");
+  }
+
+  return { dir, entry };
+};
+
+export const startSandbox = async ({
+  accounts: names,
+  founders
+}: SandboxOptions): Promise<Sandbox> => {
+  const terrarium = await createTerrarium();
+  const accounts: Record<string, Account> = {};
+
+  for (const name of names) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one at a time, as Terrarium gives each account its own PDS
+    accounts[name] = await terrarium.createAccount({ name });
+  }
+
+  const rotation = await Secp256k1PrivateKeyExportable.createKeypair();
+  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
+  const { dir, entry } = await bundle();
+  const crawls: unknown[] = [];
+  const toSandbox = outbound(terrarium, { unowned: "refuse" });
+  const {
+    workerOptions: { modulesRules: _rules, ...workerOptions }
+  } = unstable_getMiniflareWorkerOptions(join(ROOT, "wrangler.jsonc"));
+  const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
+  const miniflare = new Miniflare(
+    convertV4MiniflareOptions({
+      workers: [
+        {
+          ...workerOptions,
+          name: "flock",
+          modules: true,
+          modulesRoot: dir,
+          scriptPath: join(dir, entry),
+          bindings: {
+            ...(workerOptions.bindings as Record<string, unknown> | undefined),
+            PUBLIC_URL: HOST_URL,
+            HANDLE_DOMAIN,
+            CONSOLE_URL: "https://console.internal",
+            PDS_CRAWLERS: RELAY,
+            ...(founders !== undefined && {
+              GROUP_FOUNDERS: founders
+                .map((name) => accounts[name]?.did ?? name)
+                .join(",")
+            }),
+            PLC_ROTATION_KEY: await rotation.exportPrivateKey("rawHex"),
+            SIGNING_KEY: await signing.exportPrivateKey("rawHex")
+          },
+          outboundService: async (request: WorkerRequest) => {
+            const url = new URL(request.url);
+
+            if (url.origin === RELAY) {
+              crawls.push({ path: url.pathname, body: await request.json() });
+
+              return new WorkerResponse("{}", {
+                headers: { "content-type": "application/json" }
+              });
+            }
+
+            const intercepted = hooks.intercept?.(
+              new Request(request.url, { method: request.method })
+            );
+
+            if (intercepted !== undefined) {
+              return new WorkerResponse(await intercepted.text(), {
+                status: intercepted.status
+              });
+            }
+
+            return toSandbox(request);
+          }
+        },
+        {
+          // Calls the host's objects over RPC for the tests, as the Worker does: Miniflare's own proxy can't.
+          name: "rpc",
+          modules: true,
+          script: RPC_WORKER,
+          compatibilityDate: "2026-09-01",
+          durableObjects: {
+            GROUP: { className: "GroupDO", scriptName: "flock" },
+            HOST: { className: "HostDO", scriptName: "flock" }
+          }
+        }
+      ]
+    })
+  );
+  const rpc = await miniflare.getWorker("rpc");
+  const local = await miniflare.ready;
+  const unmount = mount(terrarium, HOST, miniflare);
+
+  return {
+    terrarium,
+    miniflare,
+    local,
+    accounts,
+    rotationKey: await rotation.exportPublicKey("did"),
+    signingKey: await signing.exportPublicKey("did"),
+    crawls,
+    get intercept() {
+      return hooks.intercept;
+    },
+    set intercept(intercept) {
+      hooks.intercept = intercept;
+    },
+    async fetch(path, init) {
+      return terrarium.fetch(new Request(`${HOST_URL}${path}`, init));
+    },
+    async call<T>(
+      namespace: string,
+      name: string,
+      method: string,
+      ...args: unknown[]
+    ): Promise<T> {
+      const response = await rpc.fetch("http://rpc/", {
+        method: "POST",
+        body: JSON.stringify({ namespace, name, method, args }, toJson)
+      });
+      const text = await response.text();
+
+      if (!response.ok) {
+        throw new Error(text);
+      }
+
+      return JSON.parse(text, fromJson) as T;
+    },
+    async dispose() {
+      unmount();
+      await miniflare.dispose();
+      await terrarium.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+};
+
+/** A session at `account`'s own PDS, signed in with its password. */
+const session = async (
+  terrarium: Terrarium,
+  account: Account
+): Promise<string> => {
+  const response = await terrarium.fetch(
+    new Request(`${account.endpoint}/xrpc/com.atproto.server.createSession`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        identifier: account.did,
+        password: account.password
+      })
+    })
+  );
+  const { accessJwt } = await response.json<{ accessJwt: string }>();
+
+  return accessJwt;
+};
+
+/** Service auth for `lxm` at `aud`, as `account`'s own PDS signs it for them. */
+export const serviceAuth = async (
+  { terrarium }: Sandbox,
+  account: Account,
+  lxm: string,
+  aud = SERVICE_DID
+): Promise<string> => {
+  const url = new URL(
+    `${account.endpoint}/xrpc/com.atproto.server.getServiceAuth`
+  );
+
+  url.searchParams.set("aud", aud);
+  url.searchParams.set("lxm", lxm);
+
+  const response = await terrarium.fetch(
+    new Request(url, {
+      headers: { authorization: `Bearer ${await session(terrarium, account)}` }
+    })
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      `${account.handle}'s PDS gave no service auth: ${await response.text()}`
+    );
+  }
+
+  const { token } = await response.json<{ token: string }>();
+
+  return token;
+};
+
+/** `createGroup`, as `founder`'s app asks it. */
+export const createGroup = async (
+  sandbox: Sandbox,
+  founder: Account,
+  input: Record<string, unknown>
+): Promise<Response> =>
+  sandbox.fetch("/xrpc/org.atgrp.internal.createGroup", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${await serviceAuth(sandbox, founder, "org.atgrp.internal.createGroup")}`
+    },
+    body: JSON.stringify(input)
+  });
+
+/** A firehose frame: its header and body. */
+export interface Frame {
+  readonly header: { op: number; t?: string };
+  readonly body: Record<string, unknown>;
+}
+
+/** A firehose reader: every frame as it arrives, in order. */
+export interface Subscription {
+  /** The next frame, waited for up to five seconds. */
+  next(): Promise<Frame>;
+  /** Whether no frame arrives within `ms`. */
+  quiet(ms: number): Promise<boolean>;
+  close(): void;
+}
+
+export const subscribe = async (
+  { local }: Sandbox,
+  query = ""
+): Promise<Subscription> => {
+  const socket = new WebSocket(
+    `ws://${local.host}/xrpc/com.atproto.sync.subscribeRepos${query}`
+  );
+  const frames: Frame[] = [];
+  const waiting: ((frame: Frame) => void)[] = [];
+
+  socket.binaryType = "arraybuffer";
+  socket.addEventListener("message", ({ data }) => {
+    const [header, rest] = decodeFirst(new Uint8Array(data as ArrayBuffer));
+    const frame: Frame = {
+      header: header as Frame["header"],
+      body: decode(rest) as Record<string, unknown>
+    };
+    const waiter = waiting.shift();
+
+    if (waiter === undefined) {
+      frames.push(frame);
+    } else {
+      waiter(frame);
+    }
+  });
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
+
+  return {
+    async next() {
+      const ready = frames.shift();
+
+      if (ready !== undefined) {
+        return ready;
+      }
+
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          reject(new Error("no frame in 5 seconds"));
+        }, 5000);
+
+        waiting.push((frame) => {
+          clearTimeout(timer);
+          resolve(frame);
+        });
+      });
+    },
+    async quiet(ms) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+      return frames.length === 0;
+    },
+    close() {
+      socket.close();
+    }
+  };
+};

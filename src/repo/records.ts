@@ -15,16 +15,12 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-/** A change to one record of a repo. */
+/**
+ * A change to one record of a repo. A `put` is whichever of a create or an update the record there makes it, and changes nothing when it puts the record there already.
+ */
 export type Write =
   | {
-      readonly action: "create";
-      readonly collection: string;
-      readonly rkey: string;
-      readonly value: unknown;
-    }
-  | {
-      readonly action: "update";
+      readonly action: "create" | "update" | "put";
       readonly collection: string;
       readonly rkey: string;
       readonly value: unknown;
