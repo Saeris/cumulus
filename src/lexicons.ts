@@ -27,6 +27,43 @@ import requestJoin from "../lexicons/org/atgrp/requestJoin.json";
 import role from "../lexicons/org/atgrp/role.json";
 import rule from "../lexicons/org/atgrp/rule.json";
 import space from "../lexicons/org/atgrp/space.json";
+import getGroupAuth from "../lexicons/org/atgrp/internal/getGroupAuth.json";
+import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
+import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
+import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
+import personalspacePolicy from "../lexicons/upstream/com/atproto/personalspace/policy.json";
+import repoApplyWrites from "../lexicons/upstream/com/atproto/repo/applyWrites.json";
+import repoCreateRecord from "../lexicons/upstream/com/atproto/repo/createRecord.json";
+import repoDefs from "../lexicons/upstream/com/atproto/repo/defs.json";
+import repoDeleteRecord from "../lexicons/upstream/com/atproto/repo/deleteRecord.json";
+import repoPutRecord from "../lexicons/upstream/com/atproto/repo/putRecord.json";
+import repoUploadBlob from "../lexicons/upstream/com/atproto/repo/uploadBlob.json";
+import serverGetSession from "../lexicons/upstream/com/atproto/server/getSession.json";
+import spaceApplyWrites from "../lexicons/upstream/com/atproto/space/applyWrites.json";
+import spaceAuthorizeSpaceSync from "../lexicons/upstream/com/atproto/space/authorizeSpaceSync.json";
+import spaceCreateRecord from "../lexicons/upstream/com/atproto/space/createRecord.json";
+import spaceCreateSpace from "../lexicons/upstream/com/atproto/space/createSpace.json";
+import spaceDefs from "../lexicons/upstream/com/atproto/space/defs.json";
+import spaceDeleteRecord from "../lexicons/upstream/com/atproto/space/deleteRecord.json";
+import spaceDeleteSpace from "../lexicons/upstream/com/atproto/space/deleteSpace.json";
+import spaceGetBlob from "../lexicons/upstream/com/atproto/space/getBlob.json";
+import spaceGetDelegationToken from "../lexicons/upstream/com/atproto/space/getDelegationToken.json";
+import spaceGetLatestCommit from "../lexicons/upstream/com/atproto/space/getLatestCommit.json";
+import spaceGetRecord from "../lexicons/upstream/com/atproto/space/getRecord.json";
+import spaceGetRepo from "../lexicons/upstream/com/atproto/space/getRepo.json";
+import spaceGetSpace from "../lexicons/upstream/com/atproto/space/getSpace.json";
+import spaceListBlobs from "../lexicons/upstream/com/atproto/space/listBlobs.json";
+import spaceListRecords from "../lexicons/upstream/com/atproto/space/listRecords.json";
+import spaceListRepoOps from "../lexicons/upstream/com/atproto/space/listRepoOps.json";
+import spaceListWriters from "../lexicons/upstream/com/atproto/space/listWriters.json";
+import spaceNotifyCredentialsRevoked from "../lexicons/upstream/com/atproto/space/notifyCredentialsRevoked.json";
+import spaceNotifyRepoUpdate from "../lexicons/upstream/com/atproto/space/notifyRepoUpdate.json";
+import spaceNotifySpaceUpdate from "../lexicons/upstream/com/atproto/space/notifySpaceUpdate.json";
+import spacePolicy from "../lexicons/upstream/com/atproto/space/policy.json";
+import spacePutRecord from "../lexicons/upstream/com/atproto/space/putRecord.json";
+import spaceUpdateSpace from "../lexicons/upstream/com/atproto/space/updateSpace.json";
+import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
+import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
 import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
 import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
 import { invalid, type XrpcError } from "./xrpc";
@@ -35,6 +72,43 @@ import { invalid, type XrpcError } from "./xrpc";
 export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
+  getGroupAuth,
+  labelRecord,
+  managedspacePolicy,
+  memberspacePolicy,
+  personalspacePolicy,
+  repoApplyWrites,
+  repoCreateRecord,
+  repoDefs,
+  repoDeleteRecord,
+  repoPutRecord,
+  repoUploadBlob,
+  serverGetSession,
+  spaceApplyWrites,
+  spaceAuthorizeSpaceSync,
+  spaceCreateRecord,
+  spaceCreateSpace,
+  spaceDefs,
+  spaceDeleteRecord,
+  spaceDeleteSpace,
+  spaceGetBlob,
+  spaceGetDelegationToken,
+  spaceGetLatestCommit,
+  spaceGetRecord,
+  spaceGetRepo,
+  spaceGetSpace,
+  spaceListBlobs,
+  spaceListRecords,
+  spaceListRepoOps,
+  spaceListWriters,
+  spaceNotifyCredentialsRevoked,
+  spaceNotifyRepoUpdate,
+  spaceNotifySpaceUpdate,
+  spacePolicy,
+  spacePutRecord,
+  spaceUpdateSpace,
+  syncGetBlob,
+  syncListBlobs,
   about,
   cancelJoinRequest,
   config,

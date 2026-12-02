@@ -38,6 +38,7 @@
     "@saeris/terrarium": "0.7.0",
     "@types/node": "^26.6.6",
     "miniflare": "5.20261104.0-beta",
+    "msw": "3.0.5",
     "typescript": "^6.0.3",
     "vite": "catalog:",
     "vite-plus": "catalog:",

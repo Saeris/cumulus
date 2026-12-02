@@ -16,9 +16,15 @@ import {
 } from "./group";
 import type { Committed, Head, NewAccount } from "./repo/engine";
 import { Repo } from "./repo/engine";
+import {
+  GROUP_AUTH_CLIENT,
+  GROUP_TOKEN_MS,
+  Grants,
+  type Grant
+} from "./grants";
 import type { JsonValue, Write } from "./repo/records";
 import { Spaces, type Made } from "./spaces";
-import { answer, type Answer } from "./xrpc";
+import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
 
 /** How long after a failed hand-over the outbox is tried again. */
 const RETRY_MS = 5000;
@@ -29,6 +35,7 @@ const BATCH = 100;
 export class GroupDO extends DurableObject<Env> {
   readonly #repo: Repo;
   readonly #group: Group;
+  readonly #grants: Grants;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -37,6 +44,7 @@ export class GroupDO extends DurableObject<Env> {
     this.#repo = new Repo(ctx.storage.sql, (run) =>
       ctx.storage.transactionSync(run)
     );
+    this.#grants = new Grants(ctx.storage.sql);
     this.#group = new Group(this.#repo, new Spaces(ctx.storage.sql), (run) =>
       ctx.storage.transactionSync(run)
     );
@@ -137,6 +145,7 @@ export class GroupDO extends DurableObject<Env> {
   async forget(): Promise<void> {
     await this.#committing(() => {
       this.#group.forget();
+      this.#grants.forget();
     });
   }
 
@@ -151,6 +160,97 @@ export class GroupDO extends DurableObject<Env> {
     return this.#changing(async () =>
       this.#group.writeAs(member, space, writes)
     );
+  }
+
+  /**
+   * A group token for `member` in `space`, for the DPoP key `jkt`, whose proof (`jti`) is spent here first: its scope, as `Group.groupScope` has it, and the token kept by its hash. A proof used before is refused, as is a member whose roles may do nothing there as the group.
+   */
+  issueToken(asked: {
+    readonly member: string;
+    readonly space: string;
+    readonly jkt: string;
+    readonly jti: string;
+    readonly spentUntil: number;
+    readonly id: string;
+    readonly accessHash: string;
+    readonly now: number;
+  }): Answer<{
+    scope: string;
+    collections: string[];
+    repoCollections: string[];
+    expiresAt: number;
+  }> {
+    return answerNow(() => {
+      this.#spendProof(asked.jkt, asked.jti, asked.spentUntil, asked.now);
+
+      const scoped = this.#group.groupScope(asked.member, asked.space);
+      const expiresAt = asked.now + GROUP_TOKEN_MS;
+
+      this.#grants.issue(
+        {
+          id: asked.id,
+          member: asked.member,
+          clientId: GROUP_AUTH_CLIENT,
+          source: GROUP_AUTH_CLIENT,
+          scope: scoped.scope,
+          dpopJkt: asked.jkt,
+          accessExpires: expiresAt,
+          expiresAt
+        },
+        asked.accessHash,
+        asked.now
+      );
+
+      return { ...scoped, expiresAt };
+    });
+  }
+
+  #spendProof(jkt: string, jti: string, until: number, now: number): void {
+    if (!this.#grants.spend(`dpop:${jkt}`, jti, until, now)) {
+      throw new XrpcError(
+        401,
+        "invalid_dpop_proof",
+        "a DPoP proof used before"
+      );
+    }
+  }
+
+  /**
+   * The grant whose access token hashes to `accessHash`, for a request proved by the key `jkt` (its proof, `jti`, spent here): unknown or lapsed tokens, a proof used before, and another key than the token is bound to are refused, each as OAuth names it.
+   */
+  authenticate(asked: {
+    readonly accessHash: string;
+    readonly jkt: string;
+    readonly jti: string;
+    readonly spentUntil: number;
+    readonly now: number;
+  }): Answer<Grant> {
+    return answerNow(() => {
+      const grant = this.#grants.byAccess(asked.accessHash, asked.now);
+
+      if (grant === undefined) {
+        throw new XrpcError(401, "invalid_token", "an unknown or lapsed token");
+      }
+
+      this.#spendProof(asked.jkt, asked.jti, asked.spentUntil, asked.now);
+
+      if (grant.dpopJkt !== asked.jkt) {
+        throw new XrpcError(
+          401,
+          "invalid_token",
+          "the DPoP key is not the token's"
+        );
+      }
+
+      this.#grants.touch(grant.id, asked.now);
+
+      return grant;
+    });
+  }
+
+  /** Ends the grant of the access token hashing to `accessHash`, if there is one. */
+  revokeToken(accessHash: string): void {
+    this.#grants.revokeToken(accessHash);
   }
 
   async requestJoin(

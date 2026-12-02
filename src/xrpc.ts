@@ -34,6 +34,28 @@ export class XrpcError extends Error {
   }
 }
 
+/**
+ * A token refused, as a resource server answers (RFC 9449, and the reference's `oauth_resource.rs`): 401, its OAuth error named in a `WWW-Authenticate: DPoP` challenge and in the body, with the nonce for the client's next proof.
+ */
+export class TokenRefusalError extends Error {
+  override readonly name = "TokenRefusalError";
+  readonly error: string;
+  readonly nonce: string;
+
+  constructor(error: string, message: string, nonce: string) {
+    super(message);
+    this.error = error;
+    this.nonce = nonce;
+  }
+}
+
+/** The OAuth errors a token or its proof is refused with. */
+export const OAUTH_ERRORS: ReadonlySet<string> = new Set([
+  "invalid_token",
+  "invalid_dpop_proof",
+  "use_dpop_nonce"
+]);
+
 export const invalid = (message: string): XrpcError =>
   new XrpcError(400, "InvalidRequest", message);
 
@@ -47,6 +69,20 @@ export const repoNotFound = (repo: string): XrpcError =>
  * A failure as its caller is told it. A refusal says what it is; anything else went wrong inside the host, and the caller learns only that it did (`Internal Server Error`), while the log says what.
  */
 export const failure = (cause: unknown): Response => {
+  if (cause instanceof TokenRefusalError) {
+    return Response.json(
+      { error: cause.error, message: cause.message },
+      {
+        status: 401,
+        headers: {
+          "www-authenticate": `DPoP error="${cause.error}", error_description="${cause.message.replaceAll('"', "'")}"`,
+          "dpop-nonce": cause.nonce,
+          "access-control-expose-headers": "dpop-nonce, www-authenticate"
+        }
+      }
+    );
+  }
+
   if (cause instanceof XrpcError) {
     return Response.json(
       { error: cause.error, message: cause.message },
@@ -114,6 +150,25 @@ export const answer = async <T>(
 ): Promise<Answer<T>> => {
   try {
     return { value: await run() };
+  } catch (cause) {
+    if (cause instanceof XrpcError) {
+      return {
+        refused: {
+          status: cause.status,
+          error: cause.error,
+          message: cause.message
+        }
+      };
+    }
+
+    throw cause;
+  }
+};
+
+/** `run`'s value, or its refusal, as an answer, for a method that makes no change of its own across an await. */
+export const answerNow = <T>(run: () => T): Answer<T> => {
+  try {
+    return { value: run() };
   } catch (cause) {
     if (cause instanceof XrpcError) {
       return {

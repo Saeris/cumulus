@@ -41,6 +41,7 @@ import {
 } from "./rbac";
 import type { Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
+import { manageScope, ownScopes, scopesFor } from "./group-tokens";
 import { covers, expanded } from "./scopes";
 import {
   holdsAnything,
@@ -659,6 +660,85 @@ export class Group {
         }
       }
     });
+  }
+
+  // ── Acting as the group with a token ───────────────────────────────
+
+  /** What `member`, holding `roles`, may do to the space under `policy` itself, or, if it is not yet made, make it: by their roles across the group, or the policy's grants. */
+  #manageOps(
+    group: string,
+    roles: readonly string[],
+    policy: Policy | undefined
+  ): string[] {
+    const actions: readonly string[] = actionsFor(this.grants(group), roles);
+
+    if (policy === undefined) {
+      return actions.includes("space.create") ? ["create"] : [];
+    }
+
+    return (
+      [
+        ["update", "space.configure"],
+        ["delete", "space.delete"]
+      ] as const
+    )
+      .filter(
+        ([op, action]) => actions.includes(action) || policy.manages(roles, op)
+      )
+      .map(([op]) => op);
+  }
+
+  /**
+   * What a group token for `space` (one of the group's, made or not) carries for `member`, as the reference's `group_scope` has it: its scope, of what their roles may write there as the group (by the space's policy, and in the meta and members spaces the group's own records there by their roles across the group, labels besides) and do to the space itself; the collections they write there; and those of them they may publish in the group's repo. `Forbidden` if that is nothing.
+   */
+  groupScope(
+    member: string,
+    space: string
+  ): { scope: string; collections: string[]; repoCollections: string[] } {
+    const group = this.#active();
+    const at = spaceAt(space);
+
+    if (at === undefined || at.authority !== group) {
+      throw invalid("not one of this group's spaces");
+    }
+
+    const roles = this.roles(group, member);
+    const granted = this.grants(group);
+    const policy = this.policy(space);
+    const writes: Writes = policy?.writes(roles) ?? new Map();
+    const own: Writes =
+      space === membersSpace(group)
+        ? membersWrites(granted, roles, group)
+        : space === metaSpace(group)
+          ? metaWrites(granted, roles, group)
+          : new Map();
+
+    // Labels, as far as what the space grants does not hold them.
+    if (policy !== undefined) {
+      const labels = labelWrites(granted, roles, group, at);
+
+      if (![...labels].every((write) => mayWrite(writes, LABEL, write))) {
+        own.set(LABEL, new Set([...(own.get(LABEL) ?? []), ...labels]));
+      }
+    }
+
+    const manage = this.#manageOps(group, roles, policy);
+
+    if (writes.size === 0 && own.size === 0 && manage.length === 0) {
+      throw forbidden("no role of yours may act as the group in this space");
+    }
+
+    const published = [...writes.keys()].toSorted();
+
+    return {
+      scope: [
+        ...scopesFor(at, writes),
+        ...ownScopes(at, own),
+        ...(manage.length > 0 ? [manageScope(at, manage)] : [])
+      ].join(" "),
+      collections: [...published, ...[...own.keys()].toSorted()],
+      repoCollections: published
+    };
   }
 
   // ── Joining and leaving ────────────────────────────────────────────

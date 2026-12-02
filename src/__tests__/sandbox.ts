@@ -86,8 +86,10 @@ export interface Sandbox {
 }
 
 export interface SandboxOptions {
-  /** The sandbox's accounts, by name. */
+  /** The sandbox's accounts, by name: each on a Cirrus of its own. */
   readonly accounts: readonly string[];
+  /** Accounts on the reference PDS (`@atproto/pds`, the spaces alpha), which they share, by name. */
+  readonly reference?: readonly string[];
   /** Who the host starts groups for, by name: anyone when left out. */
   readonly founders?: readonly string[];
   /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
@@ -126,6 +128,7 @@ const bundle = async (
 
 export const startSandbox = async ({
   accounts: names,
+  reference = [],
   founders,
   entry: main
 }: SandboxOptions): Promise<Sandbox> => {
@@ -135,6 +138,14 @@ export const startSandbox = async ({
   for (const name of names) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- one at a time, as Terrarium gives each account its own PDS
     accounts[name] = await terrarium.createAccount({ name });
+  }
+
+  for (const name of reference) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- one at a time, on the PDS they share
+    accounts[name] = await terrarium.createAccount({
+      name,
+      engine: "reference"
+    });
   }
 
   const rotation = await Secp256k1PrivateKeyExportable.createKeypair();

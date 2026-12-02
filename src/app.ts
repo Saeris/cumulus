@@ -5,6 +5,7 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import { Hono, type Context } from "hono";
 import manifest from "../package.json";
+import { getGroupAuth, getSession, revoke } from "./as-group";
 import { configFrom, type Config, type Env } from "./config";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import { hostName, isGroupAddress } from "./handles";
@@ -291,6 +292,9 @@ const queries: Readonly<Record<string, Method>> = {
   "com.atproto.sync.subscribeRepos": async (c) =>
     hostObject(c.env).fetch(c.req.raw),
 
+  "com.atproto.server.getSession": async (c, config) =>
+    c.json(await getSession(c.env, config, c.req.raw.headers)),
+
   "org.atgrp.internal.getGroup": async (c, config) =>
     c.json(
       await getGroup(
@@ -364,6 +368,11 @@ const procedures: Readonly<Record<string, Method>> = {
         c.req.header("authorization"),
         await input(c)
       )
+    ),
+
+  "org.atgrp.internal.getGroupAuth": async (c, config) =>
+    c.json(
+      await getGroupAuth(c.env, config, c.req.raw.headers, await input(c))
     ),
 
   "org.atgrp.requestJoin": async (c, config) =>
@@ -472,6 +481,28 @@ app.get("/.well-known/did.json", async (c) => {
       }
     ]
   });
+});
+
+// The host as the resource server of its groups' tokens, as the reference describes itself.
+app.get("/.well-known/oauth-protected-resource", (c) => {
+  const { publicUrl } = configFrom(c.env);
+
+  return c.json({
+    resource: publicUrl,
+    authorization_servers: [publicUrl],
+    scopes_supported: [],
+    bearer_methods_supported: ["header"],
+    resource_documentation: "https://atproto.com"
+  });
+});
+
+// Ending a token: answered the same whether it ended one or not.
+app.post("/oauth/revoke", async (c) => {
+  const form = await c.req.formData().catch(() => new FormData());
+
+  await revoke(c.env, configFrom(c.env), form);
+
+  return c.json({});
 });
 
 // A group's handle, as its own address answers it: the DID its account is.

@@ -51,7 +51,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.declaration": {
     kind: "record",
     status: "implemented",
-    how: "written by org.atgrp.internal.createGroup (src/groups.ts) to the group's public repo at org.atgrp.declaration/self, unless the group's meta is not public; served by com.atproto.repo.* and com.atproto.sync.*, and carried on the firehose. Written as `{ $type }` alone, not validated against a lexicon on the way in"
+    how: "written by org.atgrp.internal.createGroup (src/groups.ts) to the group's public repo at org.atgrp.declaration/self, unless the group's meta is not public; served by com.atproto.repo.* and com.atproto.sync.*, and carried on the firehose. Written as `{ $type }` alone, and checked against its lexicon in lexicons/ by Valicon on the way in, as every org.atgrp.* record the repo keeps is (src/repo/engine.ts, Repo.write)"
   },
   "org.atgrp.about": { kind: "record", status: "not yet", needs: SETUP },
   "org.atgrp.config": { kind: "record", status: "not yet", needs: SETUP },

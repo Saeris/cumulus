@@ -36,7 +36,10 @@ export interface Proof {
   readonly spentUntil: number;
 }
 
-const hmac = async (key: Uint8Array, message: string): Promise<Uint8Array> => {
+export const hmac = async (
+  key: Uint8Array,
+  message: string
+): Promise<Uint8Array> => {
   const imported = await crypto.subtle.importKey(
     "raw",
     new Uint8Array(key),
