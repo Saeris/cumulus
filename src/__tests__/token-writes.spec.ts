@@ -174,7 +174,7 @@ describe("writing as the group with a token", () => {
     erin = sandbox.accounts["erin"]!;
 
     const made = await createGroup(sandbox, alice, {
-      handle: "writers.flock.test",
+      handle: "writers.cumulus.test",
       displayName: "Writers",
       stewards: [{ did: carol.did }]
     });

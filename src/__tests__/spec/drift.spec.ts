@@ -14,7 +14,7 @@ import {
 } from "./lexicons";
 
 /**
- * flock validates with its working copies in `lexicons/` (the reference host's), so they must stay a compatible extension of the standard's: an app written to the spec must find everything it relies on there, meaning what it means. What a copy may add is listed below, each addition by name, so a new one is seen and decided, not slipped in.
+ * cumulus validates with its working copies in `lexicons/` (the reference host's), so they must stay a compatible extension of the standard's: an app written to the spec must find everything it relies on there, meaning what it means. What a copy may add is listed below, each addition by name, so a new one is seen and decided, not slipped in.
  */
 
 /** The spec's document for `nsid`. */
@@ -51,7 +51,7 @@ const copied = [...specLexicons.keys()]
   .filter((nsid) => workingLexicons.has(nsid))
   .toSorted();
 
-describe("flock's working copy of each spec lexicon", () => {
+describe("cumulus's working copy of each spec lexicon", () => {
   it.each(copied)("%s keeps everything the spec defines", (nsid) => {
     expect(breaks(nsid, workingLexicons.get(nsid)!.doc)).toEqual([]);
   });
@@ -109,7 +109,7 @@ describe("flock's working copy of each spec lexicon", () => {
       .filter((nsid) => !workingLexicons.has(nsid))
       .toSorted()
   )(
-    "%s has no working copy yet, which only a lexicon flock doesn't use may lack",
+    "%s has no working copy yet, which only a lexicon cumulus doesn't use may lack",
     (nsid) => {
       expect(coverage[nsid]?.status).toBe("not yet");
     }
@@ -165,14 +165,14 @@ describe("the spec's own examples (spec/upstream/examples/records.json)", () => 
   );
 
   it.each(ofTheSpec.filter(({ nsid }) => workingLexicons.has(nsid)))(
-    "$uri is valid under flock's working $nsid too",
+    "$uri is valid under cumulus's working $nsid too",
     ({ nsid, value }) => {
       expect(valid(compiledWorking, nsid, value)).toEqual([]);
     }
   );
 
   it("are judged by schemas that do refuse what the spec refuses", () => {
-    // An about record names the group; one without a name is no record of the spec's, nor of flock's.
+    // An about record names the group; one without a name is no record of the spec's, nor of cumulus's.
     const nameless = { $type: "org.atgrp.about", description: "Nobody" };
 
     expect(valid(compiledSpec, "org.atgrp.about", nameless)).not.toEqual([]);

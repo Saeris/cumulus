@@ -29,7 +29,7 @@ interface Lock {
   readonly files: Readonly<Record<string, string>>;
 }
 
-/** The files of the repository flock keeps: the text a host is held to, the schemas, the examples, and the licences they are under. */
+/** The files of the repository cumulus keeps: the text a host is held to, the schemas, the examples, and the licences they are under. */
 const vendored = (path: string): boolean =>
   path === "spec.md" ||
   path.startsWith("LICENSE") ||

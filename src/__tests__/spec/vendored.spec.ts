@@ -6,7 +6,7 @@ import lock from "../../../spec/spec.lock.json";
 import { filesUnder, UPSTREAM } from "./lexicons";
 
 /**
- * The spec is the standard flock is held to, so nobody may change it here, by accident or to make a test pass: `spec/upstream` must be exactly what the spec repository holds at the pinned commit, and only `yarn spec:sync` changes it, rewriting the lock as it does. Each file is held to the SHA-256 the lock recorded.
+ * The spec is the standard cumulus is held to, so nobody may change it here, by accident or to make a test pass: `spec/upstream` must be exactly what the spec repository holds at the pinned commit, and only `yarn spec:sync` changes it, rewriting the lock as it does. Each file is held to the SHA-256 the lock recorded.
  */
 
 describe("the vendored spec", () => {

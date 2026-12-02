@@ -90,7 +90,7 @@ describe("a group's other spaces", () => {
     bob = sandbox.accounts["bob"]!;
 
     const made = await createGroup(sandbox, alice, {
-      handle: "spaces.flock.test",
+      handle: "spaces.cumulus.test",
       displayName: "Spaces",
       joinPolicy: "open"
     });

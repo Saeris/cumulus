@@ -1,5 +1,5 @@
 /**
- * The two sets of lexicons conformance compares: the spec's, as vendored in `spec/upstream/lexicons` at the pinned commit, and flock's working copies in `lexicons/`, which the host validates with. Both are read from disk, so a file added to either is seen without anyone listing it.
+ * The two sets of lexicons conformance compares: the spec's, as vendored in `spec/upstream/lexicons` at the pinned commit, and cumulus's working copies in `lexicons/`, which the host validates with. Both are read from disk, so a file added to either is seen without anyone listing it.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -43,10 +43,10 @@ export const readLexicons = (dir: string): ReadonlyMap<string, Read> =>
 /** The spec's lexicons: the 32 `org.atgrp.*` documents the standard defines. */
 export const specLexicons = readLexicons(SPEC_LEXICONS);
 
-/** flock's working copies, its own `org.atgrp.internal.*` and the atproto ones they refer to among them. */
+/** cumulus's working copies, its own `org.atgrp.internal.*` and the atproto ones they refer to among them. */
 export const workingLexicons = readLexicons(WORKING_LEXICONS);
 
-/** The atproto lexicons outside the spec that the spec's refer to (`com.atproto.label.defs`, `com.atproto.repo.strongRef`), as flock keeps them in `lexicons/upstream`. */
+/** The atproto lexicons outside the spec that the spec's refer to (`com.atproto.label.defs`, `com.atproto.repo.strongRef`), as cumulus keeps them in `lexicons/upstream`. */
 const atproto = [...workingLexicons.values()]
   .filter(({ path }) => path.startsWith("upstream/"))
   .map(({ doc }) => doc);
@@ -57,7 +57,7 @@ export const compiledSpec = compileLexicons([
   ...atproto
 ]);
 
-/** flock's working lexicons, compiled by Valicon. */
+/** cumulus's working lexicons, compiled by Valicon. */
 export const compiledWorking = compileLexicons(
   [...workingLexicons.values()].map(({ doc }) => doc)
 );

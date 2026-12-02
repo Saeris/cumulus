@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { expectSpecOutput, expectSpecRecord } from "./conforms";
 
 /**
- * The checks later slices hold their answers to. They must judge by the spec's own lexicons, and only those: a check that passed anything, or that took flock's own methods for the standard's, would let a slice claim conformance it hasn't.
+ * The checks later slices hold their answers to. They must judge by the spec's own lexicons, and only those: a check that passed anything, or that took cumulus's own methods for the standard's, would let a slice claim conformance it hasn't.
  */
 
 describe("a method's answer, checked against the spec", () => {

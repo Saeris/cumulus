@@ -9,7 +9,7 @@ import { dpopNonce, sha256, verifyProof, type DpopError } from "../dpop";
  */
 
 const ROTATION = "11".repeat(32);
-const URL = "https://flock.test/xrpc/org.atgrp.internal.getGroupAuth";
+const URL = "https://cumulus.test/xrpc/org.atgrp.internal.getGroupAuth";
 
 const b64 = (value: unknown): string =>
   toBase64Url(encodeUtf8(JSON.stringify(value)));
@@ -139,7 +139,7 @@ describe("a DPoP proof", () => {
       refusal(
         await sign(
           {},
-          await claims({ htu: "https://flock.test/xrpc/somethingElse" })
+          await claims({ htu: "https://cumulus.test/xrpc/somethingElse" })
         )
       )
     ).resolves.toMatch(/htu/u);
@@ -149,7 +149,7 @@ describe("a DPoP proof", () => {
         await sign(
           {},
           await claims({
-            htu: "HTTPS://Flock.test:443/xrpc/org.atgrp.internal.getGroupAuth?x=1"
+            htu: "HTTPS://Cumulus.test:443/xrpc/org.atgrp.internal.getGroupAuth?x=1"
           })
         )
       )

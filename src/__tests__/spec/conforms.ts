@@ -1,5 +1,5 @@
 /**
- * Checks of what the host answers against the spec's own lexicons, not flock's working copies: a response a spec-conformant app reads, or a record such an app finds, must be valid as the standard defines it, whatever flock's copy adds. A test calls these with what the host sent.
+ * Checks of what the host answers against the spec's own lexicons, not cumulus's working copies: a response a spec-conformant app reads, or a record such an app finds, must be valid as the standard defines it, whatever cumulus's copy adds. A test calls these with what the host sent.
  */
 import * as v from "valibot";
 import { compiledSpec, specLexicons } from "./lexicons";

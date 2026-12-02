@@ -7,7 +7,7 @@ import type { Env } from "../../config";
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the variables configFrom needs, and no bindings
 const env = {
-  PUBLIC_URL: "https://flock.test",
+  PUBLIC_URL: "https://cumulus.test",
   PLC_ROTATION_KEY: "11".repeat(32),
   SIGNING_KEY: "22".repeat(32)
 } as unknown as Env;
@@ -25,7 +25,7 @@ export const isRouted = async (nsid: string): Promise<boolean> => {
     for (const method of ["GET", "POST"]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one method, then the other
       const answer = await app.request(
-        `https://flock.test/xrpc/${nsid}`,
+        `https://cumulus.test/xrpc/${nsid}`,
         { method },
         env
       );

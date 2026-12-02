@@ -4,7 +4,7 @@ import { specLexicons, workingLexicons } from "./lexicons";
 import { isRouted } from "./routes";
 
 /**
- * The register of the spec's lexicons says what flock implements, so it must name every one the spec defines, no others, each as what it is, and say of each method what the app really does. A lexicon added upstream fails here until someone decides about it.
+ * The register of the spec's lexicons says what cumulus implements, so it must name every one the spec defines, no others, each as what it is, and say of each method what the app really does. A lexicon added upstream fails here until someone decides about it.
  */
 
 /** The kind of lexicon each type of `main` makes: an `object` main is a space policy, as `org.atgrp.policy` is. */
@@ -38,13 +38,13 @@ describe("the coverage register", () => {
   it.each(
     Object.entries(coverage).filter(([, entry]) => entry.status !== "not yet")
   )(
-    "has a working copy in lexicons/ of %s, which flock uses, so the drift check reads it",
+    "has a working copy in lexicons/ of %s, which cumulus uses, so the drift check reads it",
     (nsid) => {
       expect(workingLexicons.has(nsid)).toBe(true);
     }
   );
 
-  it("leaves the spec's namespace to the spec: flock's own org.atgrp lexicons are org.atgrp.internal.*", () => {
+  it("leaves the spec's namespace to the spec: cumulus's own org.atgrp lexicons are org.atgrp.internal.*", () => {
     expect(
       [...workingLexicons.keys()].filter(
         (nsid) =>

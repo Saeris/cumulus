@@ -57,7 +57,7 @@ const routeMac = async (rotationKey: string, group: string): Promise<string> =>
   toBase64Url(
     (
       await hmac(
-        await hmac(fromBase16(rotationKey), "flock token route key"),
+        await hmac(fromBase16(rotationKey), "cumulus token route key"),
         group
       )
     ).slice(0, 16)

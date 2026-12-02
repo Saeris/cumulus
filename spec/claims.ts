@@ -1,7 +1,7 @@
 /**
- * What the Atmosphere Groups spec (`spec/upstream/spec.md`) says a host must do, sentence by sentence, and where flock stands on each.
+ * What the Atmosphere Groups spec (`spec/upstream/spec.md`) says a host must do, sentence by sentence, and where cumulus stands on each.
  *
- * Each claim quotes its sentence exactly as the spec has it, under the heading it is under, so a spec that rewords it fails `src/__tests__/spec/claims.spec.ts` until someone reads it again. A sentence holding several obligations is recorded once for each, `clause` naming the words that one is about. A claim binds the host, an app, or a member's own PDS; only the host's are flock's to meet, and each of those is verified (naming the test that shows it) or pending (naming what has to exist first). `differs` says where Bluesky's reference host, which flock otherwise follows, does something else.
+ * Each claim quotes its sentence exactly as the spec has it, under the heading it is under, so a spec that rewords it fails `src/__tests__/spec/claims.spec.ts` until someone reads it again. A sentence holding several obligations is recorded once for each, `clause` naming the words that one is about. A claim binds the host, an app, or a member's own PDS; only the host's are cumulus's to meet, and each of those is verified (naming the test that shows it) or pending (naming what has to exist first). `differs` says where Bluesky's reference host, which cumulus otherwise follows, does something else.
  *
  * Sentences that bind nobody (examples, motivation, what a record means to an app) are left out. So is the "Group governance" section, which binds no one.
  */
@@ -523,7 +523,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: pending(ROLES),
     differs:
-      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. flock's src/member-writes.ts has the same rule."
+      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. cumulus's src/member-writes.ts has the same rule."
   },
   {
     id: "roles.every-space-has-policy",
@@ -786,7 +786,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: pending(OAUTH),
     differs:
-      "The reference host starts a group with org.atgrp.internal.createGroup, called with service auth from the founder's own PDS, or with org.atgrp.internal.provisionGroup for an app its PROVISIONING_CLIENTS names; it has no `prompt=create`. flock has createGroup, as the reference does."
+      "The reference host starts a group with org.atgrp.internal.createGroup, called with service auth from the founder's own PDS, or with org.atgrp.internal.provisionGroup for an app its PROVISIONING_CLIENTS names; it has no `prompt=create`. cumulus has createGroup, as the reference does."
   },
   {
     id: "creating.returns-session",
@@ -796,7 +796,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: pending(OAUTH),
     differs:
-      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. flock's createGroup answers `did` alone so far."
+      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. cumulus's createGroup answers `did` alone so far."
   },
   {
     id: "creating.who-may-create",

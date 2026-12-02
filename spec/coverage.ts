@@ -1,7 +1,7 @@
 /**
- * Every lexicon the Atmosphere Groups spec defines (`spec/upstream/lexicons`), what kind of thing it is, and whether flock implements it yet, and how.
+ * Every lexicon the Atmosphere Groups spec defines (`spec/upstream/lexicons`), what kind of thing it is, and whether cumulus implements it yet, and how.
  *
- * `src/__tests__/spec/coverage.spec.ts` holds this to the vendored lexicons both ways (a lexicon added upstream fails until it is entered here, and an entry with no lexicon fails), checks each kind against the lexicon's own `main`, and checks each method's status against what the app routes. `partial` is a lexicon flock's code reads or writes somewhere, but not yet as the spec has a host use it.
+ * `src/__tests__/spec/coverage.spec.ts` holds this to the vendored lexicons both ways (a lexicon added upstream fails until it is entered here, and an entry with no lexicon fails), checks each kind against the lexicon's own `main`, and checks each method's status against what the app routes. `partial` is a lexicon cumulus's code reads or writes somewhere, but not yet as the spec has a host use it.
  */
 
 export type Kind =

@@ -57,7 +57,7 @@ describe("a group token", () => {
     carol = sandbox.accounts["carol"]!;
 
     const made = await createGroup(sandbox, alice, {
-      handle: "tokens.flock.test",
+      handle: "tokens.cumulus.test",
       displayName: "Tokens",
       stewards: [{ did: bob.did }]
     });
@@ -88,7 +88,7 @@ describe("a group token", () => {
     expect(outputIssues(GET_GROUP_AUTH, body)).toEqual([]);
     expect(body).toMatchObject({
       did: group,
-      pds: "https://flock.test",
+      pds: "https://cumulus.test",
       // The members space's policy grants admins nothing as the group: what they write there is the group's own records, by their roles across the group, which are never published in its repo.
       repoCollections: [],
       collections: expect.arrayContaining([
@@ -223,7 +223,7 @@ describe("a group token", () => {
 
     expect(session).toEqual({
       status: 200,
-      body: { did: group, handle: "tokens.flock.test", active: true }
+      body: { did: group, handle: "tokens.cumulus.test", active: true }
     });
     expect(outputIssues("com.atproto.server.getSession", session.body)).toEqual(
       []
@@ -293,8 +293,8 @@ describe("a group token", () => {
     );
 
     await expect(response.json()).resolves.toMatchObject({
-      resource: "https://flock.test",
-      authorization_servers: ["https://flock.test"]
+      resource: "https://cumulus.test",
+      authorization_servers: ["https://cumulus.test"]
     });
   });
 });

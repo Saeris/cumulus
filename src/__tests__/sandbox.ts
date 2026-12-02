@@ -1,5 +1,5 @@
 /**
- * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://flock.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
+ * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -22,10 +22,10 @@ import {
 } from "miniflare";
 import { unstable_getMiniflareWorkerOptions } from "wrangler";
 
-export const HOST = "flock.test";
+export const HOST = "cumulus.test";
 export const HOST_URL = `https://${HOST}`;
 export const SERVICE_DID = `did:web:${HOST}`;
-export const HANDLE_DOMAIN = ".flock.test";
+export const HANDLE_DOMAIN = ".cumulus.test";
 /** A relay the host is told to ask to crawl it: answered here, not by the sandbox. */
 export const RELAY = "https://relay.test";
 
@@ -100,7 +100,7 @@ export interface SandboxOptions {
 const bundle = async (
   main?: string
 ): Promise<{ dir: string; entry: string }> => {
-  const dir = await mkdtemp(join(tmpdir(), "flock-"));
+  const dir = await mkdtemp(join(tmpdir(), "cumulus-"));
 
   await run(
     process.execPath,
@@ -162,7 +162,7 @@ export const startSandbox = async ({
       workers: [
         {
           ...workerOptions,
-          name: "flock",
+          name: "cumulus",
           modules: true,
           modulesRoot: dir,
           scriptPath: join(dir, entry),
@@ -211,8 +211,8 @@ export const startSandbox = async ({
           script: RPC_WORKER,
           compatibilityDate: "2026-09-01",
           durableObjects: {
-            GROUP: { className: "GroupDO", scriptName: "flock" },
-            HOST: { className: "HostDO", scriptName: "flock" }
+            GROUP: { className: "GroupDO", scriptName: "cumulus" },
+            HOST: { className: "HostDO", scriptName: "cumulus" }
           }
         }
       ]

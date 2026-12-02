@@ -4,7 +4,7 @@ import { specLexicons } from "./lexicons";
 import { isRouted } from "./routes";
 
 /**
- * The official examples are the acceptance list for the OAuth and spaces slices. What the register says flock already answers must be so, and what the examples call of the standard must be the standard's: an example that ran against a host's own method would prove nothing about conformance.
+ * The official examples are the acceptance list for the OAuth and spaces slices. What the register says cumulus already answers must be so, and what the examples call of the standard must be the standard's: an example that ran against a host's own method would prove nothing about conformance.
  */
 
 /** Each step of each flow that calls an XRPC method of the group host, with that method's NSID. */
@@ -31,7 +31,7 @@ describe("the examples' flows", () => {
 
   // Only this way round: a route can come before a step works as the example needs it (a method answered for service auth before OAuth sessions exist), so a step waits for its `needs`, not for a route.
   it.each(hostMethods.filter(({ ready }) => ready))(
-    "$example: flock answers $nsid already, as the register says",
+    "$example: cumulus answers $nsid already, as the register says",
     async ({ nsid }) => {
       await expect(isRouted(nsid)).resolves.toBe(true);
     }

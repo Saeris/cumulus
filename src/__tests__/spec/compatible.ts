@@ -1,5 +1,5 @@
 /**
- * Whether flock's working copy of a lexicon is a compatible extension of the spec's: everything the spec defines is still there and means the same, and what the copy adds is of a kind an app written to the spec can't tell from the spec.
+ * Whether cumulus's working copy of a lexicon is a compatible extension of the spec's: everything the spec defines is still there and means the same, and what the copy adds is of a kind an app written to the spec can't tell from the spec.
  *
  * It is structural and conservative. A working copy breaks compatibility when it removes or retypes anything the spec defines, makes an optional property or parameter required (or a required one optional), changes what may be null, drops a known value, an error, a ref of a union, a collection of a space type or a permission of a set, or changes any constraint (a length, a size, a format, a key, an enum, a const, a default, an encoding, a `closed`), whichever way. Anything it doesn't know how to judge counts as a change. What it allows is `ALLOWED`, and each addition it finds is listed.
  */
@@ -327,7 +327,7 @@ const compareNode = (
 };
 
 /**
- * How `work`, flock's copy of a lexicon, stands to `spec`, the standard's: what breaks compatibility, and what it adds that is allowed.
+ * How `work`, cumulus's copy of a lexicon, stands to `spec`, the standard's: what breaks compatibility, and what it adds that is allowed.
  */
 export const compareLexicons = (
   spec: LexiconDoc,

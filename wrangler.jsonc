@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "flock",
+  "name": "cumulus",
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "durable_objects": {
@@ -10,5 +10,5 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GroupDO", "HostDO"] }],
-  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "flock-blobs" }]
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "cumulus-blobs" }]
 }

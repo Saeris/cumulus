@@ -3875,6 +3875,48 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@saeris/cumulus@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "@saeris/cumulus@workspace:."
+  dependencies:
+    "@atcute/car": "npm:^6.1.1"
+    "@atcute/cbor": "npm:^2.3.8"
+    "@atcute/cid": "npm:^2.5.0"
+    "@atcute/crypto": "npm:^2.4.4"
+    "@atcute/did-plc": "npm:^1.0.2"
+    "@atcute/identity": "npm:^2.0.2"
+    "@atcute/identity-resolver": "npm:^2.0.3"
+    "@atcute/lexicons": "npm:^2.1.1"
+    "@atcute/mst": "npm:^1.1.1"
+    "@atcute/repo": "npm:^1.1.1"
+    "@atcute/tid": "npm:^1.1.4"
+    "@atproto/crypto": "npm:^0.5.9"
+    "@atproto/lex-schema": "npm:0.0.0-spaces-alpha-20261124235736"
+    "@atproto/lex-space": "npm:0.0.0-spaces-alpha-20261124235736"
+    "@atproto/oauth-scopes": "npm:^0.6.0"
+    "@atproto/pds": "npm:0.0.0-spaces-alpha-20261124235736"
+    "@atproto/repo": "npm:^0.12.0"
+    "@atproto/space": "npm:^0.1.0"
+    "@cloudflare/workers-types": "npm:^5.20261119.1"
+    "@saeris/configs": "npm:^1.7.0"
+    "@saeris/terrarium": "npm:0.7.0"
+    "@saeris/valicon": "npm:^0.4.0"
+    "@types/node": "npm:^26.6.6"
+    hono: "npm:^4.13.23"
+    miniflare: "npm:5.20261104.0-beta"
+    msw: "npm:3.0.5"
+    typescript: "npm:^6.0.3"
+    valibot: "npm:^1.5.0"
+    vite: "catalog:"
+    vite-plus: "catalog:"
+    vitest: "catalog:"
+    wrangler: "npm:4.136.1"
+  dependenciesMeta:
+    better-sqlite3:
+      built: true
+  languageName: unknown
+  linkType: soft
+
 "@saeris/terrarium@npm:0.7.0":
   version: 0.7.0
   resolution: "@saeris/terrarium@npm:0.7.0"
@@ -5567,48 +5609,6 @@ __metadata:
   checksum: 10/a2bead23aa0eb55da016e8bd1fec5a5ea0c1ac225c9a53a62faa161ade89976aee0244325dc3605dcd00c3a9e497c666c3f13714904e4de28feb9947a83550de
   languageName: node
   linkType: hard
-
-"flock@workspace:.":
-  version: 0.0.0-use.local
-  resolution: "flock@workspace:."
-  dependencies:
-    "@atcute/car": "npm:^6.1.1"
-    "@atcute/cbor": "npm:^2.3.8"
-    "@atcute/cid": "npm:^2.5.0"
-    "@atcute/crypto": "npm:^2.4.4"
-    "@atcute/did-plc": "npm:^1.0.2"
-    "@atcute/identity": "npm:^2.0.2"
-    "@atcute/identity-resolver": "npm:^2.0.3"
-    "@atcute/lexicons": "npm:^2.1.1"
-    "@atcute/mst": "npm:^1.1.1"
-    "@atcute/repo": "npm:^1.1.1"
-    "@atcute/tid": "npm:^1.1.4"
-    "@atproto/crypto": "npm:^0.5.9"
-    "@atproto/lex-schema": "npm:0.0.0-spaces-alpha-20261124235736"
-    "@atproto/lex-space": "npm:0.0.0-spaces-alpha-20261124235736"
-    "@atproto/oauth-scopes": "npm:^0.6.0"
-    "@atproto/pds": "npm:0.0.0-spaces-alpha-20261124235736"
-    "@atproto/repo": "npm:^0.12.0"
-    "@atproto/space": "npm:^0.1.0"
-    "@cloudflare/workers-types": "npm:^5.20261119.1"
-    "@saeris/configs": "npm:^1.7.0"
-    "@saeris/terrarium": "npm:0.7.0"
-    "@saeris/valicon": "npm:^0.4.0"
-    "@types/node": "npm:^26.6.6"
-    hono: "npm:^4.13.23"
-    miniflare: "npm:5.20261104.0-beta"
-    msw: "npm:3.0.5"
-    typescript: "npm:^6.0.3"
-    valibot: "npm:^1.5.0"
-    vite: "catalog:"
-    vite-plus: "catalog:"
-    vitest: "catalog:"
-    wrangler: "npm:4.136.1"
-  dependenciesMeta:
-    better-sqlite3:
-      built: true
-  languageName: unknown
-  linkType: soft
 
 "follow-redirects@npm:^1.16.2":
   version: 1.16.3
