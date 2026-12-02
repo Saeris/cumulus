@@ -2,7 +2,7 @@
  * Checks of what the host answers against the spec's own lexicons, not cumulus's working copies: a response a spec-conformant app reads, or a record such an app finds, must be valid as the standard defines it, whatever cumulus's copy adds. A test calls these with what the host sent.
  */
 import * as v from "valibot";
-import { compiledSpec, specLexicons } from "./lexicons";
+import { compiledSpec, compiledWorking, specLexicons } from "./lexicons";
 
 /** What is wrong with `value` under `schema`, each as `path: message`. */
 const issuesOf = (schema: v.GenericSchema, value: unknown): string[] =>
@@ -75,4 +75,54 @@ export const expectSpecRecord = (collection: string, value: unknown): void => {
     ...(named === collection ? [] : [`$type: is ${String(named)}`]),
     ...issuesOf(main, value)
   ]);
+};
+
+/** The `$type` `value` names, if it is an object that names one. */
+const typeOf = (value: unknown): unknown =>
+  typeof value === "object" && value !== null && "$type" in value
+    ? value.$type
+    : undefined;
+
+/**
+ * Fails unless `value` is a space policy as the spec's `org.atgrp.policy` describes it, naming itself one.
+ */
+export const expectSpecPolicy = (value: unknown): void => {
+  const main = specMain("org.atgrp.policy");
+
+  if (
+    main.kind === "definition" ||
+    specLexicons.get("org.atgrp.policy")?.doc.defs["main"]?.type !== "object"
+  ) {
+    throw new Error("the spec's org.atgrp.policy is no object");
+  }
+
+  none("a policy", [
+    ...(typeOf(value) === "org.atgrp.policy"
+      ? []
+      : [`$type: is ${String(typeOf(value))}`]),
+    ...issuesOf(main, value)
+  ]);
+};
+
+/**
+ * Fails unless `value` is a space's published policy: a `com.atproto.space.policy` record as atproto's lexicon has it (which the spec doesn't define, so cumulus's copy of atproto's, in `lexicons/upstream`), publishing a policy the spec's `org.atgrp.policy` takes.
+ */
+export const expectPublishedPolicy = (value: unknown): void => {
+  const record = compiledWorking["com.atproto.space.policy"]?.["main"];
+
+  if (record === undefined || record.kind === "definition") {
+    throw new Error("no record lexicon for com.atproto.space.policy");
+  }
+
+  none("a published policy", [
+    ...(typeOf(value) === "com.atproto.space.policy"
+      ? []
+      : [`$type: is ${String(typeOf(value))}`]),
+    ...issuesOf(record, value)
+  ]);
+  expectSpecPolicy(
+    typeof value === "object" && value !== null && "policy" in value
+      ? value.policy
+      : undefined
+  );
 };

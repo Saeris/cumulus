@@ -1,7 +1,7 @@
 /**
  * What the Atmosphere Groups spec (`spec/upstream/spec.md`) says a host must do, sentence by sentence, and where cumulus stands on each.
  *
- * Each claim quotes its sentence exactly as the spec has it, under the heading it is under, so a spec that rewords it fails `src/__tests__/spec/claims.spec.ts` until someone reads it again. A sentence holding several obligations is recorded once for each, `clause` naming the words that one is about. A claim binds the host, an app, or a member's own PDS; only the host's are cumulus's to meet, and each of those is verified (naming the test that shows it) or pending (naming what has to exist first). `differs` says where Bluesky's reference host, which cumulus otherwise follows, does something else.
+ * Each claim quotes its sentence exactly as the spec has it, under the heading it is under, so a spec that rewords it fails `src/__tests__/spec/claims.spec.ts` until someone reads it again. A sentence holding several obligations is recorded once for each, `clause` naming the words that one is about. A claim binds the host, an app, or a member's own PDS; only the host's are cumulus's to meet, and each of those is verified (naming the test that shows it) or pending (naming what has to exist first). `fails` says where cumulus has what the claim is about but does otherwise, with the evidence: such a claim stays pending, its `needs` the change that would make it hold, and is never tested as if it held. `differs` says where Bluesky's reference host, which cumulus otherwise follows, does something else.
  *
  * Sentences that bind nobody (examples, motivation, what a record means to an app) are left out. So is the "Group governance" section, which binds no one.
  */
@@ -27,26 +27,30 @@ interface Said {
 }
 
 export type Claim =
-  | (Said & { readonly binds: "host"; readonly status: Status })
+  | (Said & {
+      readonly binds: "host";
+      readonly status: Status;
+      /** Where cumulus does not do what the claim says: what it does instead, and the evidence. Only a pending claim has one. */
+      readonly fails?: string;
+    })
   | (Said & { readonly binds: "app" | "pds" });
 
 // What has to exist first, named once so each pending claim says it the same way.
-const SPACES =
-  "spaces: the group's meta and members spaces under org.atgrp.policy, their records, and the com.atproto.space.* methods";
-const SETUP =
-  "createGroup setting a group up: its meta and members spaces, its about and config records, its admin and member roles and the founder's membership";
-const ROLES =
-  "roles and memberships written as the group, checked by src/rbac.ts and src/member-writes.ts at each write (pure rules today, which no route calls)";
 const OAUTH =
   "OAuth: the host as the group's authorization server (PAR, authorize, token, revoke, DPoP), its consent step and its per-write checks";
-const JOINING =
-  "joining and leaving: requestJoin, cancelJoinRequest, listJoinRequests, denyJoinRequest and leaveGroup";
 const INVITES =
   "invites: org.atgrp.invite written into an invitee's inbox space, and their PDS told";
 const MODERATION =
   "moderation: labels, the labeler record, the queue and the org.atgrp.mod.* methods";
 const MIGRATION = "migration of a group to another host";
 const STATUS = "a group account's status: takedown and deactivation";
+/** Where a group token, the reference's own grant, already shows the same check: never enough for a claim about the spec's sessions. */
+const TOKENS_ONLY =
+  "; group tokens (org.atgrp.internal.getGroupAuth) already take this path, but they are not the spec's mechanism";
+const SETS_FROM_REFERENCE =
+  "src/scopes.ts expands include:org.atgrp.authManageAdmin, authManageBasic, authManageMembers and authModerate from cumulus's working copies in lexicons/, which are the reference host's, not from spec/upstream: the reference's add rpc:org.atgrp.internal.listInvites to authManageMembers and authManageAdmin, and rpc:org.atgrp.internal.getModSubjectBlob to authModerate and authManageAdmin (diff lexicons/org/atgrp/auth*.json spec/upstream/lexicons/org/atgrp/auth*.json), so a role or session holding the standard's set is given methods the standard's set doesn't list";
+const SETS_FIX =
+  "src/scopes.ts expanding the permission sets as spec/upstream defines them";
 
 const SPEC = "Atmosphere Groups specification";
 const HOSTS = "Group hosts";
@@ -89,7 +93,7 @@ export const claims: readonly Claim[] = [
       "An **atmosphere group** is a network identity (DID) with a set of permissioned spaces under it.",
     clause: "with a set of permissioned spaces under it",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("specification.spec.ts")
   },
   {
     id: "spec.one-to-one",
@@ -113,14 +117,14 @@ export const claims: readonly Claim[] = [
       "Group hosts implement this policy, and most PDSes are not expected to support it.",
     clause: "Group hosts implement this policy",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("specification.spec.ts")
   },
   {
     id: "spec.policy-not-layered",
     section: SPEC,
     quote: "It does not layer on top of the baseline policies.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("specification.spec.ts")
   },
 
   // ── Group hosts ─────────────────────────────────────────────────────
@@ -156,7 +160,11 @@ export const claims: readonly Claim[] = [
       "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
     clause: "and space repositories",
     binds: "host",
-    status: pending(SPACES)
+    status: pending(
+      "the spec saying how a host vouches for a space repo as the spaces protocol has it, or the spaces protocol signing space commits"
+    ),
+    fails:
+      "No space repo is signed. As the spaces protocol has it (atproto's com.atproto.space.defs#commit: 'Not signed; authenticated by the repo host with a MAC instead'), the host vouches for the group's repo in each space with a MAC under a secret agreed with the group's #atproto_kem key for each request (src/space-reads.ts, @atproto/space's COMMIT_MAC_PROFILE and RECORD_MAC_PROFILE), and signs only its credentials and delegation tokens. The spec's sentence can't hold of any host on the spaces alpha."
   },
   {
     id: "hosts.space-host",
@@ -165,7 +173,7 @@ export const claims: readonly Claim[] = [
       "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
     clause: "acts as the space host for the group's spaces",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.collective-account",
@@ -173,7 +181,7 @@ export const claims: readonly Claim[] = [
     quote:
       "It adds the group-specific functionality needed to manage a collectively controlled account.",
     binds: "host",
-    status: pending(`${ROLES}; ${OAUTH}`)
+    status: pending(OAUTH)
   },
   {
     id: "hosts.understands-records-and-methods",
@@ -183,7 +191,7 @@ export const claims: readonly Claim[] = [
     clause: "It understands the Atmosphere Groups records and methods",
     binds: "host",
     status: pending(
-      "the records and methods spec/coverage.ts lists as not yet implemented"
+      "the records and methods spec/coverage.ts lists as not yet or partly implemented: the inbox and invites, labels, the labeler's meaning, the mod.* methods, and authParticipate"
     )
   },
   {
@@ -193,7 +201,7 @@ export const claims: readonly Claim[] = [
       "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
     clause: "enforces space access policies",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.checks-roles",
@@ -202,7 +210,7 @@ export const claims: readonly Claim[] = [
       "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
     clause: "checks roles when authorizing group-account permissions",
     binds: "host",
-    status: pending(`${ROLES}; ${OAUTH}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "hosts.authorization-service",
@@ -220,7 +228,7 @@ export const claims: readonly Claim[] = [
       "It is both the authorization service and the repo host for records authored by the group.",
     clause: "the repo host for records authored by the group",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.members-publish-to-own-pds",
@@ -250,7 +258,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Users authenticate to it using their personal atproto accounts, and the host uses their roles to determine which group-account permissions they may authorize.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(OAUTH)
   },
   {
     id: "hosts.standard-oauth-only",
@@ -267,7 +275,7 @@ export const claims: readonly Claim[] = [
     section: CONFIG_SPACES,
     quote: "Every group has at least two spaces:",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.meta",
@@ -275,7 +283,7 @@ export const claims: readonly Claim[] = [
     quote:
       "* a `meta` space (`org.atgrp.meta/self`) for metadata about the group that is often shared publicly rather than just with members, including the group's settings and the basic information for presenting it.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.members",
@@ -283,7 +291,7 @@ export const claims: readonly Claim[] = [
     quote:
       "* a `members` space (`org.atgrp.members/self`) for members-only information about the group, including membership, administrative information, and an index of available modality spaces.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.apps-may-publish-in-meta",
@@ -292,7 +300,7 @@ export const claims: readonly Claim[] = [
       "Apps may publish modality-specific info about the group in `meta`, but other modality- or app-specific data is not published to these spaces.",
     clause: "Apps may publish modality-specific info about the group in `meta`",
     binds: "host",
-    status: pending(SPACES),
+    status: verified("configuration-spaces.spec.ts"),
     differs:
       "The reference host's meta space takes only org.atgrp.about, org.atgrp.config and labels, and refuses any other collection there as Forbidden (docs/reference/api.md), so an app can't publish modality-specific info about the group in meta."
   },
@@ -311,7 +319,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Rather, a group hosts an additional space for each application or modality.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.create-and-delete",
@@ -319,14 +327,14 @@ export const claims: readonly Claim[] = [
     quote:
       "A group creates a space with `com.atproto.space.createSpace`, passing the space's [policy](#roles--access) (`org.atgrp.policy`), and deletes one with `com.atproto.space.deleteSpace`.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.meta-members-undeletable",
     section: CONFIG_SPACES,
     quote: "The `meta` and `members` spaces cannot be deleted.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.index",
@@ -334,7 +342,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The `members` space indexes the group's modality spaces with a `space` record per space.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.index-maintained",
@@ -344,7 +352,7 @@ export const claims: readonly Claim[] = [
     clause:
       "The host maintains the index, adding an entry when a space is created and removing it when the space is deleted",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.index-not-writable",
@@ -353,7 +361,7 @@ export const claims: readonly Claim[] = [
       "The host maintains the index, adding an entry when a space is created and removing it when the space is deleted, and rejects direct writes to it.",
     clause: "rejects direct writes to it",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.unlisted",
@@ -361,7 +369,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A group may leave a space out by setting `unlisted` in its policy, for instance so that members cannot learn an admin-only space exists.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
   {
     id: "spaces.meta-members-never-indexed",
@@ -369,7 +377,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The `meta` and `members` spaces always exist and are never indexed, so `unlisted` does not apply to them.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("configuration-spaces.spec.ts")
   },
 
   // ── Roles & Access ──────────────────────────────────────────────────
@@ -379,7 +387,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Authorization and access are modeled as flat Role-Based Access Control (RBAC).",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.several-per-member",
@@ -387,7 +395,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The group defines multiple **roles** and assigns one or more roles to each member.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.grant-access-and-permissions",
@@ -395,7 +403,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Each role can be configured to grant specific access to the group's spaces and a set of OAuth permissions on the overall group account.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.union",
@@ -403,14 +411,14 @@ export const claims: readonly Claim[] = [
     quote:
       "There are no deny rules or caveats, so a member's authorization is simply the **union of all access and permissions granted by their roles.**",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.no-order",
     section: ROLES_ACCESS,
     quote: "There is no precedence, hierarchy, or evaluation order.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.group-writes-membership",
@@ -419,7 +427,7 @@ export const claims: readonly Claim[] = [
       "The group creates a `membership` record in the `members` space and the member in turn creates a `confirmation` record in the same space.",
     clause: "The group creates a `membership` record in the `members` space",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.member-confirms",
@@ -435,7 +443,7 @@ export const claims: readonly Claim[] = [
     section: ROLES_ACCESS,
     quote: "Roles are granted in the `membership` record.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.group-is-implicit-member",
@@ -443,7 +451,9 @@ export const claims: readonly Claim[] = [
     quote:
       "The group account itself is implicitly a member with all group permissions.",
     binds: "host",
-    status: pending(ROLES)
+    status: pending(
+      `${OAUTH}: a session as the group account itself, holding every permission without a membership; the group's own repo is already in each of its spaces' writer sets without one (roles.group-needs-no-membership)`
+    )
   },
   {
     id: "roles.group-needs-no-membership",
@@ -451,7 +461,7 @@ export const claims: readonly Claim[] = [
     quote:
       "It does not need its own `membership` or `confirmation` records or assigned roles.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.leave-deletes-membership",
@@ -459,7 +469,7 @@ export const claims: readonly Claim[] = [
     quote:
       "To leave, a member calls `leaveGroup`, which deletes their `membership`.",
     binds: "host",
-    status: pending(JOINING)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.leaver-deletes-confirmation",
@@ -479,7 +489,11 @@ export const claims: readonly Claim[] = [
     quote:
       "When a user writes a membership, every role added or removed, and every current role of a member being removed, must be in the union of `canAssign` across the user's roles.",
     binds: "host",
-    status: pending(ROLES)
+    status: pending(
+      "src/member-writes.ts's mayGive taking the union of canAssign across all of the writer's roles, not only those whose own permissions grant the write"
+    ),
+    fails:
+      "The host checks each role added or removed against the union of canAssign only across the writer's roles whose own permissions grant that write (src/member-writes.ts mayGive, canAssign(granted, roles, action)), not across all of their roles. A member holding `admitter` (a membership create permission, canAssign []) and `trusted` (no permissions, canAssign [member]) has `member` in the union of canAssign across their roles, yet admitting someone with [member] is refused NotAssignable, 'not yours to give or take: [member]' (shown in the sandbox while this register was written)."
   },
   {
     id: "roles.can-assign-star",
@@ -487,14 +501,14 @@ export const claims: readonly Claim[] = [
     quote:
       "A `canAssign` entry of `*` covers every role, including roles created later.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.keyed-by-id",
     section: ROLES_ACCESS,
     quote: "Each role is keyed by its ID.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.id-syntax",
@@ -502,7 +516,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Role IDs follow label value syntax (lowercase letters and `-`) and are at least 3 characters, since apps may display them.",
     binds: "host",
-    status: pending(ROLES),
+    status: verified("roles-and-access.spec.ts"),
     differs:
       "The reference host also holds a role ID to at most 64 characters (docs/design/membership.md), which the spec doesn't say."
   },
@@ -512,7 +526,7 @@ export const claims: readonly Claim[] = [
     quote:
       "By convention, groups should have an `admin` role and a `member` role, which hosts [create by default](#creating-a-group).",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.admin-and-member-changeable",
@@ -521,9 +535,13 @@ export const claims: readonly Claim[] = [
       "This is not strictly required, and a group can change or delete either role, but apps may rely on them as a baseline.",
     clause: "a group can change or delete either role",
     binds: "host",
-    status: pending(ROLES),
+    status: pending(
+      "src/member-writes.ts letting a membership leave out `member`, and letting a role be deleted while held, as the spec's `a group can change or delete either role` has it"
+    ),
     differs:
-      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. cumulus's src/member-writes.ts has the same rule."
+      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. cumulus's src/member-writes.ts has the same rules.",
+    fails:
+      "src/member-writes.ts refuses any membership without `member` (MemberRole, 'everyone in the group holds member') and any role deleted while someone holds it (RoleInUse, 'member stays while someone holds it'), both shown in the sandbox while this register was written, so a group with members can never delete its member role, nor give a member roles without it. Known, and being changed."
   },
   {
     id: "roles.every-space-has-policy",
@@ -531,7 +549,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Each space in the group (both modality-specific spaces and Atmosphere Groups spaces) has an `org.atgrp.policy` space policy.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.policy-grants",
@@ -539,14 +557,14 @@ export const claims: readonly Claim[] = [
     quote:
       "For each role, it grants `read` and `write` access for members acting as themselves, and permissions for acting as the group in that space.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.policy-grants-local",
     section: ROLES_ACCESS,
     quote: "Grants apply only to that space.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.policy-public-or-unlisted",
@@ -554,7 +572,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The policy can also make the space public or leave it out of the space index.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.policy-update-and-publish",
@@ -562,15 +580,37 @@ export const claims: readonly Claim[] = [
     quote:
       "The group changes it with `com.atproto.space.updateSpace`, and the host always publishes it in the space as a `com.atproto.space.policy` record so members can read it.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.role-record-grants",
     section: ROLES_ACCESS,
     quote:
       "Each `role` record in the `members` space grants that role the permissions that are not tied to a single existing space: `manage=create`, `rpc:` permissions for the group methods, and grants across all spaces, such as `space:*` for writing labels.",
+    clause:
+      "grants that role the permissions that are not tied to a single existing space: `manage=create`",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("roles-and-access.spec.ts")
+  },
+  {
+    id: "roles.role-record-grants-rpc",
+    section: ROLES_ACCESS,
+    quote:
+      "Each `role` record in the `members` space grants that role the permissions that are not tied to a single existing space: `manage=create`, `rpc:` permissions for the group methods, and grants across all spaces, such as `space:*` for writing labels.",
+    clause: "`rpc:` permissions for the group methods",
+    binds: "host",
+    status: pending(
+      `${OAUTH}: an rpc: permission is what a group account session holds to call listJoinRequests, denyJoinRequest and the mod.* methods; without sessions the host answers its methods by the service auth of a member whose roles imply the action (src/membership.ts)`
+    )
+  },
+  {
+    id: "roles.role-record-grants-across-spaces",
+    section: ROLES_ACCESS,
+    quote:
+      "Each `role` record in the `members` space grants that role the permissions that are not tied to a single existing space: `manage=create`, `rpc:` permissions for the group methods, and grants across all spaces, such as `space:*` for writing labels.",
+    clause: "grants across all spaces, such as `space:*` for writing labels",
+    binds: "host",
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.read-gives-credentials",
@@ -578,7 +618,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A member whose roles grant `read` on a space may obtain space credentials for it.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.write-gives-writer-set",
@@ -586,14 +626,14 @@ export const claims: readonly Claim[] = [
     quote:
       "Only members whose roles grant `write` may be included in its [writer set](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#the-sync-boundary-writer-set), so only their records sync to readers.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.public-is-not-open-writing",
     section: ROLES_ACCESS,
     quote: "Making a space public does not let non-members' records in.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.losing-write",
@@ -601,7 +641,7 @@ export const claims: readonly Claim[] = [
     quote:
       "When a member loses `write` on a space, through a role change, ejection, or leaving, the host removes them from its writer set.",
     binds: "host",
-    status: pending(`${SPACES}; ${ROLES}`)
+    status: verified("roles-and-access.spec.ts")
   },
   {
     id: "roles.apps-read-access",
@@ -616,7 +656,8 @@ export const claims: readonly Claim[] = [
     quote:
       "The Atmosphere Groups lexicons include [permission sets](#permission-sets) for common grants, which roles and applications can use instead of listing individual permissions.",
     binds: "host",
-    status: pending(`${ROLES}; ${OAUTH}`)
+    status: pending(`${SETS_FIX}; ${OAUTH} for applications`),
+    fails: SETS_FROM_REFERENCE
   },
 
   // ── Writing as the Group Account ────────────────────────────────────
@@ -625,23 +666,54 @@ export const claims: readonly Claim[] = [
     section: WRITING,
     quote:
       "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
+    clause:
+      "The group account authors the group's info, rules, roles, memberships",
     binds: "host",
-    status: pending(`${SPACES}; ${ROLES}; ${INVITES}; ${MODERATION}`)
+    status: verified("writing.spec.ts")
+  },
+  {
+    id: "writing.group-authors-invites-labels",
+    section: WRITING,
+    quote:
+      "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
+    clause: "invites, and labels",
+    binds: "host",
+    status: pending(`${INVITES}; ${MODERATION}`)
+  },
+  {
+    id: "writing.group-sets-policy",
+    section: WRITING,
+    quote:
+      "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
+    clause: "sets each space's policy",
+    binds: "host",
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.modality-records",
     section: WRITING,
     quote: "It can also author modality-specific records.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.through-space-methods",
     section: WRITING,
     quote:
       "Applications create, update, and delete these records through `com.atproto.space.*`, using an OAuth session for the group account.",
+    clause:
+      "Applications create, update, and delete these records through `com.atproto.space.*`",
     binds: "host",
-    status: pending(`${SPACES}; ${OAUTH}`),
+    status: verified("writing.spec.ts")
+  },
+  {
+    id: "writing.through-oauth-session",
+    section: WRITING,
+    quote:
+      "Applications create, update, and delete these records through `com.atproto.space.*`, using an OAuth session for the group account.",
+    clause: "using an OAuth session for the group account",
+    binds: "host",
+    status: pending(`${OAUTH}${TOKENS_ONLY}`),
     differs:
       "The reference host also takes these writes with a 15-minute token from org.atgrp.internal.getGroupAuth (its console's, and its MCP tools'), and its app passwords' sessions write the group's public repo through com.atproto.repo.*, never a space."
   },
@@ -650,8 +722,19 @@ export const claims: readonly Claim[] = [
     section: WRITING,
     quote:
       "The host checks that each write follows the semantics for that record type and that the session permits it.",
+    clause:
+      "The host checks that each write follows the semantics for that record type",
     binds: "host",
-    status: pending(`${SPACES}; ${OAUTH}`)
+    status: verified("writing.spec.ts")
+  },
+  {
+    id: "writing.checks-session-permits",
+    section: WRITING,
+    quote:
+      "The host checks that each write follows the semantics for that record type and that the session permits it.",
+    clause: "and that the session permits it",
+    binds: "host",
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "writing.app-starts-oauth",
@@ -674,7 +757,7 @@ export const claims: readonly Claim[] = [
     quote:
       "3. The group host checks the user's roles and asks the user to consent to the permissions those roles allow.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(OAUTH)
   },
   {
     id: "writing.app-gets-group-session",
@@ -704,7 +787,7 @@ export const claims: readonly Claim[] = [
     quote:
       "On every write, whether through CRUD or a method, the host checks them using the current roles of the user who authorized the session.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "writing.shared-session-admin",
@@ -719,7 +802,11 @@ export const claims: readonly Claim[] = [
     quote:
       "In a role write or a policy update, the user may change grants only for roles in their `canAssign` union.",
     binds: "host",
-    status: pending(`${ROLES}; ${SPACES}`)
+    status: pending(
+      "src/member-writes.ts's role rule asking a role made in the batch to be in the writer's canAssign union too, as it does a role already there"
+    ),
+    fails:
+      "In a role write, a role the batch makes is exempt from the canAssign check (src/member-writes.ts role(), `!made && !assigns(union, key)`): a member whose roles write roles and whose canAssign union is [member] alone made a new role `outsider` granting a permission he holds (space:org.atgrp.members?skey=self&collection=org.atgrp.rule), which the host kept, while the same member changing the grant of an existing role outside his union, `trusted`, was refused NotAssignable (both shown in the sandbox while this register was written). Policy updates do hold every changed grant to the union (src/group.ts escalates)."
   },
   {
     id: "writing.add-held-permissions-only",
@@ -727,7 +814,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Any permission they add must already be covered by their own permissions, after expanding permission sets.",
     binds: "host",
-    status: pending(`${ROLES}; ${SPACES}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.grant-held-access-only",
@@ -735,7 +822,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Any `read` or `write` access they grant on a space must already be theirs on that space.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.can-assign-held-only",
@@ -743,7 +830,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Any role they add to a `canAssign` list must already be in their own `canAssign` union, and only a user whose union includes `*` may add `*`.",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.session-narrowed-per-request",
@@ -751,7 +838,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A session's permissions are likewise limited on every request to what its authorizing user's current roles grant.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "writing.session-narrows-on-loss",
@@ -759,14 +846,14 @@ export const claims: readonly Claim[] = [
     quote:
       "If that user loses roles or membership, the session narrows accordingly.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "writing.authorize-only-granted",
     section: WRITING,
     quote: "A user can authorize a permission only if their roles grant it.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "writing.personal-actions-service-auth",
@@ -774,7 +861,9 @@ export const claims: readonly Claim[] = [
     quote:
       "Methods for personal actions, such as joining, leaving, or reporting, use service auth from the person's own account instead of a group account session.",
     binds: "host",
-    status: pending(`${JOINING}; ${MODERATION}`)
+    status: pending(
+      `${MODERATION}: reporting (mod.submitReport); joining and leaving already take service auth alone (at-a-glance.spec.ts)`
+    )
   },
 
   // ── Creating a group ────────────────────────────────────────────────
@@ -796,7 +885,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: pending(OAUTH),
     differs:
-      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. cumulus's createGroup answers `did` alone so far."
+      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. cumulus's createGroup answers the same: the group's `did`, `meta` and `members`, and no session."
   },
   {
     id: "creating.who-may-create",
@@ -818,14 +907,14 @@ export const claims: readonly Claim[] = [
     section: CREATING,
     quote: "- the `meta` and `members` spaces, each with a policy",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("creating-a-group.spec.ts")
   },
   {
     id: "creating.about-and-config",
     section: CREATING,
     quote: "- `about` and `config` records",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("creating-a-group.spec.ts")
   },
   {
     id: "creating.creator-role",
@@ -833,14 +922,14 @@ export const claims: readonly Claim[] = [
     quote:
       "- a `role` that grants every permission and can assign every role (`*`), and a `membership` giving it to the creator",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("creating-a-group.spec.ts")
   },
   {
     id: "creating.admin-id",
     section: CREATING,
     quote: "Hosts should give the creator's role the ID `admin`.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("creating-a-group.spec.ts")
   },
   {
     id: "creating.member-role",
@@ -848,14 +937,14 @@ export const claims: readonly Claim[] = [
     quote:
       "They should also create a `member` role, marked `default`, that can read the `meta` and `members` spaces and write to `members`.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("creating-a-group.spec.ts")
   },
   {
     id: "creating.last-admin",
     section: CREATING,
     quote: "A host should not let a group lose its last admin.",
     binds: "host",
-    status: pending(`${ROLES}; ${JOINING}`)
+    status: verified("creating-a-group.spec.ts")
   },
 
   // ── Presence & Discoverability ──────────────────────────────────────
@@ -865,7 +954,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Each group has an `about` record that it publishes in its `meta` space.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("presence.spec.ts")
   },
   {
     id: "presence.config",
@@ -873,7 +962,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The `meta` space also holds a `config` record with the group's join policy.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("presence.spec.ts")
   },
   {
     id: "presence.apps-display",
@@ -888,7 +977,7 @@ export const claims: readonly Claim[] = [
     quote:
       "In that case, the data is still published in a **space**; the space is just permissioned to allow public reads.",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("presence.spec.ts")
   },
   {
     id: "presence.declaration-broadcast",
@@ -911,7 +1000,7 @@ export const claims: readonly Claim[] = [
     quote:
       "It simply declares the account as a group, whose `meta` space is always at `org.atgrp.meta/self`.",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("presence.spec.ts")
   },
 
   // ── Moderation ──────────────────────────────────────────────────────
@@ -1014,7 +1103,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Moderators may see limited information and take limited action on reports.",
     binds: "host",
-    status: pending(`${MODERATION}; ${ROLES}`)
+    status: pending(MODERATION)
   },
   {
     id: "moderation.appeal-and-self-history",
@@ -1118,7 +1207,7 @@ export const claims: readonly Claim[] = [
     section: INVITE,
     quote: "Deleting an invite revokes it.",
     binds: "host",
-    status: pending(`${INVITES}; ${JOINING}`)
+    status: pending(INVITES)
   },
 
   // ── Migration ───────────────────────────────────────────────────────
@@ -1138,7 +1227,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A group can only migrate to a host that implements `org.atgrp.policy`.",
     binds: "host",
-    status: pending(`${MIGRATION}; ${SPACES}`)
+    status: pending(MIGRATION)
   },
   {
     id: "migration.repos-move",
@@ -1163,7 +1252,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.meta` | `self` | The group's public face. Basic information and settings. Often readable by anyone, though it may be private to members. |",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.space-members",
@@ -1171,7 +1260,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.members` | `self` | Membership and administrative information, and the space index. Usually gated to members. |",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.space-inbox",
@@ -1196,7 +1285,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.about` | meta | authority | `self` | Basic information for presenting the group. |",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-config",
@@ -1204,7 +1293,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.config` | meta | authority | `self` | Group settings, such as the join policy. |",
     binds: "host",
-    status: pending(SETUP)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-rule",
@@ -1212,7 +1301,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.rule` | members | authority | tid | One group rule with a stable URI a mod action can cite. |",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-labeler",
@@ -1220,7 +1309,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.labeler` | members | authority | `self` | The group's label value definitions and accepted report reasons. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: pending(
+      `${MODERATION}: the labeler is written at self in the members space by the group when it is made, but what it accepts means something only once reports exist`
+    )
   },
   {
     id: "glance.record-space",
@@ -1228,7 +1319,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.space` | members | authority | tid | Lists one space in the group's index. Maintained by the host. |",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-role",
@@ -1236,7 +1327,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.role` | members | authority | role id | Declares a role, its group-wide permissions, and its `canAssign` list. |",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-membership",
@@ -1244,15 +1335,39 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.membership` | members | authority | member DID | Grants a member their roles. |",
     binds: "host",
-    status: pending(ROLES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-confirmation",
     section: RECORD_TYPES,
     quote:
       "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership. Gates whether the member appears in the roster, not access. |",
+    clause:
+      "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership.",
     binds: "host",
-    status: pending(`${SPACES}; ${ROLES}`)
+    status: verified("at-a-glance.spec.ts")
+  },
+  {
+    id: "glance.record-confirmation-roster",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership. Gates whether the member appears in the roster, not access. |",
+    clause: "Gates whether the member appears in the roster",
+    binds: "host",
+    status: pending(
+      "org.atgrp.internal.listMembers and getGroup's memberCount counting only members whose confirmation the host has heard of, or the register saying the roster is an app's to make and not the host's"
+    ),
+    fails:
+      "The host's own roster, org.atgrp.internal.listMembers (src/membership.ts listMembers, src/group.ts Group.members), lists every membership whether or not its member has confirmed, and getGroup's memberCount (Group.view, Group.basic) counts them all; only getGroup's viewer.accepted says whether the viewer confirmed. The host's roster is not one of the spec's methods, so this may be the app's obligation instead: a judgment for the register."
+  },
+  {
+    id: "glance.record-confirmation-not-access",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership. Gates whether the member appears in the roster, not access. |",
+    clause: "not access",
+    binds: "host",
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-policy",
@@ -1260,7 +1375,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `com.atproto.space.policy` | any space | authority | `self` | Published copy of the space's `org.atgrp.policy`: each role's access and permissions in this space, and whether it is public or unlisted. |",
     binds: "host",
-    status: pending(SPACES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-label",
@@ -1300,7 +1415,7 @@ export const claims: readonly Claim[] = [
     section: PERMISSION_SETS,
     quote: "A session gets only the parts the authorizing user's roles grant.",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}`)
+    status: pending(`${OAUTH}${TOKENS_ONLY}`)
   },
   {
     id: "glance.set-manage-basic",
@@ -1308,7 +1423,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageBasic` | `about` in `meta`; `rule` in `members` | — |",
     binds: "host",
-    status: pending(`${OAUTH}; ${SPACES}`)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-manage-members",
@@ -1316,7 +1431,8 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageMembers` | `membership` in `members`; `invite` in invitees' `inbox` spaces | `listJoinRequests`, `denyJoinRequest` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${ROLES}; ${INVITES}; ${JOINING}`)
+    status: pending(`${OAUTH}; ${INVITES}; ${SETS_FIX}`),
+    fails: SETS_FROM_REFERENCE
   },
   {
     id: "glance.set-moderate",
@@ -1324,7 +1440,8 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authModerate` | labels in `meta` and `members`; deleting `membership` (ejection) | `mod.querySubjects`, `mod.querySubjectHistory`, `mod.updateSubject` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${MODERATION}`)
+    status: pending(`${OAUTH}; ${MODERATION}; ${SETS_FIX}`),
+    fails: SETS_FROM_REFERENCE
   },
   {
     id: "glance.set-manage-admin",
@@ -1332,7 +1449,8 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageAdmin` | everything above, plus `config` in `meta`; `labeler` and `role` in `members`; the `meta` and `members` policies | everything above |",
     binds: "host",
-    status: pending(`${OAUTH}; ${SPACES}; ${ROLES}`)
+    status: pending(`${OAUTH}; ${MODERATION}; ${SETS_FIX}`),
+    fails: SETS_FROM_REFERENCE
   },
   {
     id: "glance.grant-labels-anywhere",
@@ -1340,14 +1458,14 @@ export const claims: readonly Claim[] = [
     quote:
       "| Write labels in any group space | `space:*?collection=com.atproto.label.record` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${MODERATION}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.grant-update-policies",
     section: PERMISSION_SETS,
     quote: "| Update any group space's policy | `space:*?manage=update` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${SPACES}`)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.grant-create-delete-spaces",
@@ -1355,7 +1473,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| Create and delete spaces | `space:*?manage=create&manage=delete` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${SPACES}`)
+    status: verified("at-a-glance.spec.ts")
   },
 
   // ── At a glance: methods ────────────────────────────────────────────
@@ -1365,7 +1483,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `listJoinRequests` | group account session | `rpc:` permission | Lists pending join requests, which the host stores privately. Writing a requester's membership approves their request. |",
     binds: "host",
-    status: pending(`${JOINING}; ${OAUTH}`),
+    status: pending(OAUTH),
     differs:
       "The reference host also answers it for a member calling with service auth from their own PDS, naming the group in a `group` parameter its lexicon adds."
   },
@@ -1375,7 +1493,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `denyJoinRequest` | group account session | `rpc:` permission | Denies a pending join request. |",
     binds: "host",
-    status: pending(`${JOINING}; ${OAUTH}`),
+    status: pending(OAUTH),
     differs:
       "The reference host also answers it for a member calling with service auth, naming the group in a `group` input its lexicon adds."
   },
@@ -1408,8 +1526,19 @@ export const claims: readonly Claim[] = [
     section: METHODS,
     quote:
       "| `requestJoin` | member service auth | — | Creates a private join request, or redeems an invite, for a non-member. |",
+    clause:
+      "| `requestJoin` | member service auth | — | Creates a private join request",
     binds: "host",
-    status: pending(`${JOINING}; ${INVITES}`)
+    status: verified("at-a-glance.spec.ts")
+  },
+  {
+    id: "glance.method-request-join-invite",
+    section: METHODS,
+    quote:
+      "| `requestJoin` | member service auth | — | Creates a private join request, or redeems an invite, for a non-member. |",
+    clause: "or redeems an invite, for a non-member",
+    binds: "host",
+    status: pending(INVITES)
   },
   {
     id: "glance.method-cancel-join-request",
@@ -1417,7 +1546,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `cancelJoinRequest` | member service auth | — | Withdraws a private join request. |",
     binds: "host",
-    status: pending(JOINING)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-leave-group",
@@ -1425,7 +1554,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `leaveGroup` | member service auth | — | Deletes the caller's membership record, which is authored by the group. |",
     binds: "host",
-    status: pending(JOINING)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-submit-report",
@@ -1433,7 +1562,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.submitReport` | member service auth | access to the subject's space | Opens or reopens a subject in the host's private moderation records. |",
     binds: "host",
-    status: pending(`${MODERATION}; ${SPACES}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.method-submit-appeal",
