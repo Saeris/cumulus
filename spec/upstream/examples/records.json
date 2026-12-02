@@ -1,0 +1,160 @@
+[
+  {
+    "uri": "at://did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.declaration/self",
+    "value": {
+      "$type": "org.atgrp.declaration"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.meta/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.about/self",
+    "value": {
+      "$type": "org.atgrp.about",
+      "displayName": "Neighborhood Garden",
+      "description": "A group for local gardeners.",
+      "website": "https://garden.example.com/"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.meta/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.config/self",
+    "value": {
+      "$type": "org.atgrp.config",
+      "joinPolicy": "approval"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.rule/3jzfcijpj2z2a",
+    "value": {
+      "$type": "org.atgrp.rule",
+      "title": "Be considerate",
+      "text": "Treat other members with respect.",
+      "order": 0
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.role/admin",
+    "value": {
+      "$type": "org.atgrp.role",
+      "displayName": "Admin",
+      "permissions": [
+        "include:org.atgrp.authManageAdmin",
+        "space:*?collection=com.atproto.label.record",
+        "space:*?manage=update",
+        "space:*?manage=create&manage=delete"
+      ],
+      "canAssign": ["*"]
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.role/member",
+    "value": {
+      "$type": "org.atgrp.role",
+      "displayName": "Member",
+      "default": true
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.role/moderator",
+    "value": {
+      "$type": "org.atgrp.role",
+      "displayName": "Moderator",
+      "permissions": [
+        "include:org.atgrp.authModerate",
+        "space:*?collection=com.atproto.label.record"
+      ],
+      "canAssign": ["member"]
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.labeler/self",
+    "value": {
+      "$type": "org.atgrp.labeler",
+      "policies": {
+        "labelValues": ["!hide", "spoiler"],
+        "labelValueDefinitions": [
+          {
+            "identifier": "spoiler",
+            "severity": "none",
+            "blurs": "content",
+            "locales": [
+              {
+                "lang": "en",
+                "name": "Spoiler",
+                "description": "Reveals plot details."
+              }
+            ]
+          }
+        ]
+      },
+      "reasonTypes": [
+        "org.atgrp.mod.defs#reasonRude",
+        "org.atgrp.mod.defs#reasonOther"
+      ],
+      "subjectTypes": ["account", "record"]
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.space/3jzfcijpj2z2a",
+    "value": {
+      "$type": "org.atgrp.space",
+      "space": "at:space/did:plc:abcdefghijklmnopqrstuvwx/com.example.atmoboards.forum/general",
+      "createdAt": "2026-09-29T12:00:00.000Z"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.membership/did:plc:zyxwvutsrqponmlkjihgfedcb",
+    "value": {
+      "$type": "org.atgrp.membership",
+      "roles": ["member"],
+      "createdAt": "2026-09-29T12:00:00.000Z"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:zyxwvutsrqponmlkjihgfedcb/org.atgrp.confirmation/self",
+    "value": {
+      "$type": "org.atgrp.confirmation",
+      "createdAt": "2026-09-29T12:00:00.000Z"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.meta/self/did:plc:abcdefghijklmnopqrstuvwx/com.atproto.space.policy/self",
+    "value": {
+      "$type": "com.atproto.space.policy",
+      "policy": {
+        "$type": "org.atgrp.policy",
+        "publicRead": true,
+        "grants": []
+      }
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/com.atproto.space.policy/self",
+    "value": {
+      "$type": "com.atproto.space.policy",
+      "policy": {
+        "$type": "org.atgrp.policy",
+        "grants": [
+          { "role": "member", "read": true, "write": true },
+          { "role": "moderator", "read": true, "write": true }
+        ]
+      }
+    }
+  },
+  {
+    "uri": "at:space/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.members/self/did:plc:abcdefghijklmnopqrstuvwx/com.atproto.label.record/3jzfcijpj2z2a",
+    "value": {
+      "$type": "com.atproto.label.record",
+      "uri": "did:plc:zyxwvutsrqponmlkjihgfedcb",
+      "val": "!hide",
+      "cts": "2026-09-29T12:00:00.000Z"
+    }
+  },
+  {
+    "uri": "at:space/did:plc:zyxwvutsrqponmlkjihgfedcb/org.atgrp.inbox/self/did:plc:abcdefghijklmnopqrstuvwx/org.atgrp.invite/3jzfcijpj2z2a",
+    "value": {
+      "$type": "org.atgrp.invite",
+      "createdAt": "2026-09-29T12:00:00.000Z",
+      "expiresAt": "2026-10-29T12:00:00.000Z",
+      "message": "Join our gardening group."
+    }
+  }
+]

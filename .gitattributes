@@ -4,3 +4,6 @@
 /.yarn/releases/*    binary
 /.yarn/plugins/**/*  binary
 /.pnp.*              binary linguist-generated
+
+# The Atmosphere Groups spec, kept byte for byte as its repository has it (see spec/spec.lock.json)
+/spec/upstream/** -text

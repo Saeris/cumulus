@@ -1,0 +1,78 @@
+/**
+ * Checks of what the host answers against the spec's own lexicons, not flock's working copies: a response a spec-conformant app reads, or a record such an app finds, must be valid as the standard defines it, whatever flock's copy adds. A test calls these with what the host sent.
+ */
+import * as v from "valibot";
+import { compiledSpec, specLexicons } from "./lexicons";
+
+/** What is wrong with `value` under `schema`, each as `path: message`. */
+const issuesOf = (schema: v.GenericSchema, value: unknown): string[] =>
+  v
+    .safeParse(schema, value)
+    .issues?.map(
+      (issue) => `${v.getDotPath(issue) ?? "(root)"}: ${issue.message}`
+    ) ?? [];
+
+/** Fails, naming `what` and each issue, unless there are none. */
+const none = (what: string, issues: readonly string[]): void => {
+  if (issues.length > 0) {
+    throw new Error(
+      `${what} is not as the spec has it:\n  ${issues.join("\n  ")}`
+    );
+  }
+};
+
+/** The spec's `main` definition of `nsid`, refusing one the spec doesn't define. */
+const specMain = (nsid: string) => {
+  if (!specLexicons.has(nsid)) {
+    throw new Error(`${nsid} is not one of the spec's lexicons`);
+  }
+
+  const main = compiledSpec[nsid]?.["main"];
+
+  if (main === undefined) {
+    throw new Error(`the spec's ${nsid} has no main definition`);
+  }
+
+  return main;
+};
+
+/**
+ * Fails unless `body`, the JSON a method answered, is valid under the output the spec's lexicon for `nsid` describes.
+ */
+export const expectSpecOutput = (nsid: string, body: unknown): void => {
+  const main = specMain(nsid);
+
+  if (
+    main.kind !== "definition" ||
+    !("output" in main) ||
+    main.output?.schema === undefined
+  ) {
+    throw new Error(`the spec's ${nsid} is no method with a JSON output`);
+  }
+
+  none(`${nsid}'s output`, issuesOf(main.output.schema, body));
+};
+
+/**
+ * Fails unless `value`, a record the host serves from `collection`, is that collection's record as the spec's lexicon describes it, `$type` and all.
+ */
+export const expectSpecRecord = (collection: string, value: unknown): void => {
+  const main = specMain(collection);
+
+  if (
+    main.kind === "definition" ||
+    specLexicons.get(collection)?.doc.defs["main"]?.type !== "record"
+  ) {
+    throw new Error(`the spec's ${collection} is no record`);
+  }
+
+  const named =
+    typeof value === "object" && value !== null && "$type" in value
+      ? value.$type
+      : undefined;
+
+  none(`a record in ${collection}`, [
+    ...(named === collection ? [] : [`$type: is ${String(named)}`]),
+    ...issuesOf(main, value)
+  ]);
+};

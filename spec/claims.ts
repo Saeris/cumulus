@@ -1,0 +1,1454 @@
+/**
+ * What the Atmosphere Groups spec (`spec/upstream/spec.md`) says a host must do, sentence by sentence, and where flock stands on each.
+ *
+ * Each claim quotes its sentence exactly as the spec has it, under the heading it is under, so a spec that rewords it fails `src/__tests__/spec/claims.spec.ts` until someone reads it again. A sentence holding several obligations is recorded once for each, `clause` naming the words that one is about. A claim binds the host, an app, or a member's own PDS; only the host's are flock's to meet, and each of those is verified (naming the test that shows it) or pending (naming what has to exist first). `differs` says where Bluesky's reference host, which flock otherwise follows, does something else.
+ *
+ * Sentences that bind nobody (examples, motivation, what a record means to an app) are left out. So is the "Group governance" section, which binds no one.
+ */
+
+/** Who a claim binds: the group host, the app calling it, or a member's own PDS. */
+export type Binds = "host" | "app" | "pds";
+
+export type Status =
+  | { readonly state: "verified"; readonly test: string }
+  | { readonly state: "pending"; readonly needs: string };
+
+interface Said {
+  /** Its section, then a short name: `hosts.signs-public-repo`. */
+  readonly id: string;
+  /** The heading it is under, as `spec.md` writes it. */
+  readonly section: string;
+  /** The sentence, table row or list item, exactly as `spec.md` has it. */
+  readonly quote: string;
+  /** The words of `quote` this claim is about, when the sentence holds more than one. */
+  readonly clause?: string;
+  /** Where the reference host does otherwise. */
+  readonly differs?: string;
+}
+
+export type Claim =
+  | (Said & { readonly binds: "host"; readonly status: Status })
+  | (Said & { readonly binds: "app" | "pds" });
+
+// What has to exist first, named once so each pending claim says it the same way.
+const SPACES =
+  "spaces: the group's meta and members spaces under org.atgrp.policy, their records, and the com.atproto.space.* methods";
+const SETUP =
+  "createGroup setting a group up: its meta and members spaces, its about and config records, its admin and member roles and the founder's membership";
+const ROLES =
+  "roles and memberships written as the group, checked by src/rbac.ts and src/member-writes.ts at each write (pure rules today, which no route calls)";
+const OAUTH =
+  "OAuth: the host as the group's authorization server (PAR, authorize, token, revoke, DPoP), its consent step and its per-write checks";
+const JOINING =
+  "joining and leaving: requestJoin, cancelJoinRequest, listJoinRequests, denyJoinRequest and leaveGroup";
+const INVITES =
+  "invites: org.atgrp.invite written into an invitee's inbox space, and their PDS told";
+const MODERATION =
+  "moderation: labels, the labeler record, the queue and the org.atgrp.mod.* methods";
+const MIGRATION = "migration of a group to another host";
+const STATUS = "a group account's status: takedown and deactivation";
+
+const SPEC = "Atmosphere Groups specification";
+const HOSTS = "Group hosts";
+const CONFIG_SPACES = "Group configuration spaces";
+const ROLES_ACCESS = "Roles & Access";
+const WRITING = "Writing as the Group Account";
+const CREATING = "Creating a group";
+const PRESENCE = "Presence & Discoverability";
+const MOD = "Moderation";
+const INVITE = "Invites";
+const MIGRATING = "Migration";
+const SPACE_TYPES = "Space types";
+const RECORD_TYPES = "Record types";
+const PERMISSION_SETS = "Permission sets";
+const METHODS = "Methods";
+
+const TESTS = "src/__tests__/spec";
+
+const pending = (needs: string): Status => ({ state: "pending", needs });
+const verified = (file: string): Status => ({
+  state: "verified",
+  test: `${TESTS}/${file}`
+});
+
+export const claims: readonly Claim[] = [
+  // ── Atmosphere Groups specification ─────────────────────────────────
+  {
+    id: "spec.group-is-a-did",
+    section: SPEC,
+    quote:
+      "An **atmosphere group** is a network identity (DID) with a set of permissioned spaces under it.",
+    clause: "An **atmosphere group** is a network identity (DID)",
+    binds: "host",
+    status: verified("specification.spec.ts")
+  },
+  {
+    id: "spec.group-has-spaces",
+    section: SPEC,
+    quote:
+      "An **atmosphere group** is a network identity (DID) with a set of permissioned spaces under it.",
+    clause: "with a set of permissioned spaces under it",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spec.one-to-one",
+    section: SPEC,
+    quote: "There is a one-to-one mapping between groups and DIDs.",
+    binds: "host",
+    status: verified("specification.spec.ts")
+  },
+  {
+    id: "spec.migrate-without-disruption",
+    section: SPEC,
+    quote:
+      "Groups should be able to migrate from one group host to another without disrupting how members interact with the group.",
+    binds: "host",
+    status: pending(MIGRATION)
+  },
+  {
+    id: "spec.hosts-implement-policy",
+    section: SPEC,
+    quote:
+      "Group hosts implement this policy, and most PDSes are not expected to support it.",
+    clause: "Group hosts implement this policy",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spec.policy-not-layered",
+    section: SPEC,
+    quote: "It does not layer on top of the baseline policies.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+
+  // ── Group hosts ─────────────────────────────────────────────────────
+  {
+    id: "hosts.like-a-pds",
+    section: HOSTS,
+    quote: "A **group host** functions like a PDS for group accounts.",
+    binds: "host",
+    status: verified("group-hosts.spec.ts")
+  },
+  {
+    id: "hosts.manages-identity",
+    section: HOSTS,
+    quote:
+      "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
+    clause: "a group host manages the group's network identity",
+    binds: "host",
+    status: verified("group-hosts.spec.ts")
+  },
+  {
+    id: "hosts.signs-public-repo",
+    section: HOSTS,
+    quote:
+      "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
+    clause: "hosts and signs its public repository",
+    binds: "host",
+    status: verified("group-hosts.spec.ts")
+  },
+  {
+    id: "hosts.signs-space-repos",
+    section: HOSTS,
+    quote:
+      "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
+    clause: "and space repositories",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "hosts.space-host",
+    section: HOSTS,
+    quote:
+      "Just as a person's PDS hosts their account and data, a group host manages the group's network identity, hosts and signs its public repository and space repositories, and acts as the space host for the group's spaces.",
+    clause: "acts as the space host for the group's spaces",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "hosts.collective-account",
+    section: HOSTS,
+    quote:
+      "It adds the group-specific functionality needed to manage a collectively controlled account.",
+    binds: "host",
+    status: pending(`${ROLES}; ${OAUTH}`)
+  },
+  {
+    id: "hosts.understands-records-and-methods",
+    section: HOSTS,
+    quote:
+      "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
+    clause: "It understands the Atmosphere Groups records and methods",
+    binds: "host",
+    status: pending(
+      "the records and methods spec/coverage.ts lists as not yet implemented"
+    )
+  },
+  {
+    id: "hosts.enforces-policies",
+    section: HOSTS,
+    quote:
+      "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
+    clause: "enforces space access policies",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "hosts.checks-roles",
+    section: HOSTS,
+    quote:
+      "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
+    clause: "checks roles when authorizing group-account permissions",
+    binds: "host",
+    status: pending(`${ROLES}; ${OAUTH}`)
+  },
+  {
+    id: "hosts.authorization-service",
+    section: HOSTS,
+    quote:
+      "It is both the authorization service and the repo host for records authored by the group.",
+    clause: "the authorization service",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "hosts.repo-host-for-group-records",
+    section: HOSTS,
+    quote:
+      "It is both the authorization service and the repo host for records authored by the group.",
+    clause: "the repo host for records authored by the group",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "hosts.members-publish-to-own-pds",
+    section: HOSTS,
+    quote:
+      "Members continue to publish their own records to their own PDSes, including records in the group's spaces.",
+    binds: "pds"
+  },
+  {
+    id: "hosts.members-repos-elsewhere",
+    section: HOSTS,
+    quote: "Members' repositories *are not* stored on the group host.",
+    binds: "host",
+    status: verified("group-hosts.spec.ts")
+  },
+  {
+    id: "hosts.oauth-server",
+    section: HOSTS,
+    quote:
+      "The group host serves as the OAuth authorization server for the group account.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "hosts.users-authenticate-with-own-account",
+    section: HOSTS,
+    quote:
+      "Users authenticate to it using their personal atproto accounts, and the host uses their roles to determine which group-account permissions they may authorize.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "hosts.standard-oauth-only",
+    section: HOSTS,
+    quote:
+      "A user's account may be on a different PDS, and that PDS only needs to support the standard atproto OAuth flow for authenticating them.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+
+  // ── Group configuration spaces ──────────────────────────────────────
+  {
+    id: "spaces.at-least-two",
+    section: CONFIG_SPACES,
+    quote: "Every group has at least two spaces:",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "spaces.meta",
+    section: CONFIG_SPACES,
+    quote:
+      "* a `meta` space (`org.atgrp.meta/self`) for metadata about the group that is often shared publicly rather than just with members, including the group's settings and the basic information for presenting it.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "spaces.members",
+    section: CONFIG_SPACES,
+    quote:
+      "* a `members` space (`org.atgrp.members/self`) for members-only information about the group, including membership, administrative information, and an index of available modality spaces.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "spaces.apps-may-publish-in-meta",
+    section: CONFIG_SPACES,
+    quote:
+      "Apps may publish modality-specific info about the group in `meta`, but other modality- or app-specific data is not published to these spaces.",
+    clause: "Apps may publish modality-specific info about the group in `meta`",
+    binds: "host",
+    status: pending(SPACES),
+    differs:
+      "The reference host's meta space takes only org.atgrp.about, org.atgrp.config and labels, and refuses any other collection there as Forbidden (docs/reference/api.md), so an app can't publish modality-specific info about the group in meta."
+  },
+  {
+    id: "spaces.not-for-app-data",
+    section: CONFIG_SPACES,
+    quote:
+      "Apps may publish modality-specific info about the group in `meta`, but other modality- or app-specific data is not published to these spaces.",
+    clause:
+      "other modality- or app-specific data is not published to these spaces",
+    binds: "app"
+  },
+  {
+    id: "spaces.modality-spaces",
+    section: CONFIG_SPACES,
+    quote:
+      "Rather, a group hosts an additional space for each application or modality.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.create-and-delete",
+    section: CONFIG_SPACES,
+    quote:
+      "A group creates a space with `com.atproto.space.createSpace`, passing the space's [policy](#roles--access) (`org.atgrp.policy`), and deletes one with `com.atproto.space.deleteSpace`.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.meta-members-undeletable",
+    section: CONFIG_SPACES,
+    quote: "The `meta` and `members` spaces cannot be deleted.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.index",
+    section: CONFIG_SPACES,
+    quote:
+      "The `members` space indexes the group's modality spaces with a `space` record per space.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.index-maintained",
+    section: CONFIG_SPACES,
+    quote:
+      "The host maintains the index, adding an entry when a space is created and removing it when the space is deleted, and rejects direct writes to it.",
+    clause:
+      "The host maintains the index, adding an entry when a space is created and removing it when the space is deleted",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.index-not-writable",
+    section: CONFIG_SPACES,
+    quote:
+      "The host maintains the index, adding an entry when a space is created and removing it when the space is deleted, and rejects direct writes to it.",
+    clause: "rejects direct writes to it",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.unlisted",
+    section: CONFIG_SPACES,
+    quote:
+      "A group may leave a space out by setting `unlisted` in its policy, for instance so that members cannot learn an admin-only space exists.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "spaces.meta-members-never-indexed",
+    section: CONFIG_SPACES,
+    quote:
+      "The `meta` and `members` spaces always exist and are never indexed, so `unlisted` does not apply to them.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+
+  // ── Roles & Access ──────────────────────────────────────────────────
+  {
+    id: "roles.flat-rbac",
+    section: ROLES_ACCESS,
+    quote:
+      "Authorization and access are modeled as flat Role-Based Access Control (RBAC).",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.several-per-member",
+    section: ROLES_ACCESS,
+    quote:
+      "The group defines multiple **roles** and assigns one or more roles to each member.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.grant-access-and-permissions",
+    section: ROLES_ACCESS,
+    quote:
+      "Each role can be configured to grant specific access to the group's spaces and a set of OAuth permissions on the overall group account.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.union",
+    section: ROLES_ACCESS,
+    quote:
+      "There are no deny rules or caveats, so a member's authorization is simply the **union of all access and permissions granted by their roles.**",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.no-order",
+    section: ROLES_ACCESS,
+    quote: "There is no precedence, hierarchy, or evaluation order.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.group-writes-membership",
+    section: ROLES_ACCESS,
+    quote:
+      "The group creates a `membership` record in the `members` space and the member in turn creates a `confirmation` record in the same space.",
+    clause: "The group creates a `membership` record in the `members` space",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.member-confirms",
+    section: ROLES_ACCESS,
+    quote:
+      "The group creates a `membership` record in the `members` space and the member in turn creates a `confirmation` record in the same space.",
+    clause:
+      "the member in turn creates a `confirmation` record in the same space",
+    binds: "app"
+  },
+  {
+    id: "roles.granted-in-membership",
+    section: ROLES_ACCESS,
+    quote: "Roles are granted in the `membership` record.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.group-is-implicit-member",
+    section: ROLES_ACCESS,
+    quote:
+      "The group account itself is implicitly a member with all group permissions.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.group-needs-no-membership",
+    section: ROLES_ACCESS,
+    quote:
+      "It does not need its own `membership` or `confirmation` records or assigned roles.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.leave-deletes-membership",
+    section: ROLES_ACCESS,
+    quote:
+      "To leave, a member calls `leaveGroup`, which deletes their `membership`.",
+    binds: "host",
+    status: pending(JOINING)
+  },
+  {
+    id: "roles.leaver-deletes-confirmation",
+    section: ROLES_ACCESS,
+    quote: "They should also delete their `confirmation`.",
+    binds: "app"
+  },
+  {
+    id: "roles.apps-ignore-orphan-confirmation",
+    section: ROLES_ACCESS,
+    quote: "Apps ignore a `confirmation` without a matching `membership`.",
+    binds: "app"
+  },
+  {
+    id: "roles.can-assign",
+    section: ROLES_ACCESS,
+    quote:
+      "When a user writes a membership, every role added or removed, and every current role of a member being removed, must be in the union of `canAssign` across the user's roles.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.can-assign-star",
+    section: ROLES_ACCESS,
+    quote:
+      "A `canAssign` entry of `*` covers every role, including roles created later.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.keyed-by-id",
+    section: ROLES_ACCESS,
+    quote: "Each role is keyed by its ID.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.id-syntax",
+    section: ROLES_ACCESS,
+    quote:
+      "Role IDs follow label value syntax (lowercase letters and `-`) and are at least 3 characters, since apps may display them.",
+    binds: "host",
+    status: pending(ROLES),
+    differs:
+      "The reference host also holds a role ID to at most 64 characters (docs/design/membership.md), which the spec doesn't say."
+  },
+  {
+    id: "roles.admin-and-member-by-default",
+    section: ROLES_ACCESS,
+    quote:
+      "By convention, groups should have an `admin` role and a `member` role, which hosts [create by default](#creating-a-group).",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "roles.admin-and-member-changeable",
+    section: ROLES_ACCESS,
+    quote:
+      "This is not strictly required, and a group can change or delete either role, but apps may rely on them as a baseline.",
+    clause: "a group can change or delete either role",
+    binds: "host",
+    status: pending(ROLES),
+    differs:
+      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. flock's src/member-writes.ts has the same rule."
+  },
+  {
+    id: "roles.every-space-has-policy",
+    section: ROLES_ACCESS,
+    quote:
+      "Each space in the group (both modality-specific spaces and Atmosphere Groups spaces) has an `org.atgrp.policy` space policy.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.policy-grants",
+    section: ROLES_ACCESS,
+    quote:
+      "For each role, it grants `read` and `write` access for members acting as themselves, and permissions for acting as the group in that space.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.policy-grants-local",
+    section: ROLES_ACCESS,
+    quote: "Grants apply only to that space.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.policy-public-or-unlisted",
+    section: ROLES_ACCESS,
+    quote:
+      "The policy can also make the space public or leave it out of the space index.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.policy-update-and-publish",
+    section: ROLES_ACCESS,
+    quote:
+      "The group changes it with `com.atproto.space.updateSpace`, and the host always publishes it in the space as a `com.atproto.space.policy` record so members can read it.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.role-record-grants",
+    section: ROLES_ACCESS,
+    quote:
+      "Each `role` record in the `members` space grants that role the permissions that are not tied to a single existing space: `manage=create`, `rpc:` permissions for the group methods, and grants across all spaces, such as `space:*` for writing labels.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "roles.read-gives-credentials",
+    section: ROLES_ACCESS,
+    quote:
+      "A member whose roles grant `read` on a space may obtain space credentials for it.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.write-gives-writer-set",
+    section: ROLES_ACCESS,
+    quote:
+      "Only members whose roles grant `write` may be included in its [writer set](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#the-sync-boundary-writer-set), so only their records sync to readers.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.public-is-not-open-writing",
+    section: ROLES_ACCESS,
+    quote: "Making a space public does not let non-members' records in.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "roles.losing-write",
+    section: ROLES_ACCESS,
+    quote:
+      "When a member loses `write` on a space, through a role change, ejection, or leaving, the host removes them from its writer set.",
+    binds: "host",
+    status: pending(`${SPACES}; ${ROLES}`)
+  },
+  {
+    id: "roles.apps-read-access",
+    section: ROLES_ACCESS,
+    quote:
+      "Apps determine what access a member has by reading their `membership`, the grants on their role records and in each space's policy, and each role's `canAssign` list.",
+    binds: "app"
+  },
+  {
+    id: "roles.permission-sets",
+    section: ROLES_ACCESS,
+    quote:
+      "The Atmosphere Groups lexicons include [permission sets](#permission-sets) for common grants, which roles and applications can use instead of listing individual permissions.",
+    binds: "host",
+    status: pending(`${ROLES}; ${OAUTH}`)
+  },
+
+  // ── Writing as the Group Account ────────────────────────────────────
+  {
+    id: "writing.group-authors",
+    section: WRITING,
+    quote:
+      "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
+    binds: "host",
+    status: pending(`${SPACES}; ${ROLES}; ${INVITES}; ${MODERATION}`)
+  },
+  {
+    id: "writing.modality-records",
+    section: WRITING,
+    quote: "It can also author modality-specific records.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "writing.through-space-methods",
+    section: WRITING,
+    quote:
+      "Applications create, update, and delete these records through `com.atproto.space.*`, using an OAuth session for the group account.",
+    binds: "host",
+    status: pending(`${SPACES}; ${OAUTH}`),
+    differs:
+      "The reference host also takes these writes with a 15-minute token from org.atgrp.internal.getGroupAuth (its console's, and its MCP tools'), and its app passwords' sessions write the group's public repo through com.atproto.repo.*, never a space."
+  },
+  {
+    id: "writing.checks-each-write",
+    section: WRITING,
+    quote:
+      "The host checks that each write follows the semantics for that record type and that the session permits it.",
+    binds: "host",
+    status: pending(`${SPACES}; ${OAUTH}`)
+  },
+  {
+    id: "writing.app-starts-oauth",
+    section: WRITING,
+    quote:
+      "1. The application starts an atproto OAuth flow for the group account, requesting the permissions it needs.",
+    binds: "app"
+  },
+  {
+    id: "writing.host-authenticates-user",
+    section: WRITING,
+    quote:
+      "2. The group host authenticates the user by acting as an OAuth client to their personal PDS in a second flow (requiring only authentication).",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "writing.host-asks-consent",
+    section: WRITING,
+    quote:
+      "3. The group host checks the user's roles and asks the user to consent to the permissions those roles allow.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "writing.app-gets-group-session",
+    section: WRITING,
+    quote:
+      "4. On approval, the application receives an OAuth session for the group account.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "writing.shared-sessions-checked-by-app",
+    section: WRITING,
+    quote:
+      "The application is responsible for checking each member's permissions before using the group session on their behalf.",
+    binds: "app"
+  },
+  {
+    id: "writing.tracks-authorizer",
+    section: WRITING,
+    quote: "The group host must track which user authorized each session.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "writing.checks-current-roles",
+    section: WRITING,
+    quote:
+      "On every write, whether through CRUD or a method, the host checks them using the current roles of the user who authorized the session.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "writing.shared-session-admin",
+    section: WRITING,
+    quote: "For shared sessions, this is the authorizing admin.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "writing.change-assignable-only",
+    section: WRITING,
+    quote:
+      "In a role write or a policy update, the user may change grants only for roles in their `canAssign` union.",
+    binds: "host",
+    status: pending(`${ROLES}; ${SPACES}`)
+  },
+  {
+    id: "writing.add-held-permissions-only",
+    section: WRITING,
+    quote:
+      "Any permission they add must already be covered by their own permissions, after expanding permission sets.",
+    binds: "host",
+    status: pending(`${ROLES}; ${SPACES}`)
+  },
+  {
+    id: "writing.grant-held-access-only",
+    section: WRITING,
+    quote:
+      "Any `read` or `write` access they grant on a space must already be theirs on that space.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "writing.can-assign-held-only",
+    section: WRITING,
+    quote:
+      "Any role they add to a `canAssign` list must already be in their own `canAssign` union, and only a user whose union includes `*` may add `*`.",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "writing.session-narrowed-per-request",
+    section: WRITING,
+    quote:
+      "A session's permissions are likewise limited on every request to what its authorizing user's current roles grant.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "writing.session-narrows-on-loss",
+    section: WRITING,
+    quote:
+      "If that user loses roles or membership, the session narrows accordingly.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "writing.authorize-only-granted",
+    section: WRITING,
+    quote: "A user can authorize a permission only if their roles grant it.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "writing.personal-actions-service-auth",
+    section: WRITING,
+    quote:
+      "Methods for personal actions, such as joining, leaving, or reporting, use service auth from the person's own account instead of a group account session.",
+    binds: "host",
+    status: pending(`${JOINING}; ${MODERATION}`)
+  },
+
+  // ── Creating a group ────────────────────────────────────────────────
+  {
+    id: "creating.oauth-prompt-create",
+    section: CREATING,
+    quote:
+      "An application creates a group by starting the [OAuth flow](#writing-as-the-group-account) at the group host with `prompt=create`.",
+    binds: "host",
+    status: pending(OAUTH),
+    differs:
+      "The reference host starts a group with org.atgrp.internal.createGroup, called with service auth from the founder's own PDS, or with org.atgrp.internal.provisionGroup for an app its PROVISIONING_CLIENTS names; it has no `prompt=create`. flock has createGroup, as the reference does."
+  },
+  {
+    id: "creating.returns-session",
+    section: CREATING,
+    quote:
+      "The host authenticates the creator through their PDS, creates the group account, and returns a group account session.",
+    binds: "host",
+    status: pending(OAUTH),
+    differs:
+      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. flock's createGroup answers `did` alone so far."
+  },
+  {
+    id: "creating.who-may-create",
+    section: CREATING,
+    quote:
+      "Each group host decides who may create groups and under what circumstances.",
+    binds: "host",
+    status: verified("creating-a-group.spec.ts")
+  },
+  {
+    id: "creating.did-and-handle",
+    section: CREATING,
+    quote: "- a DID and handle",
+    binds: "host",
+    status: verified("creating-a-group.spec.ts")
+  },
+  {
+    id: "creating.spaces",
+    section: CREATING,
+    quote: "- the `meta` and `members` spaces, each with a policy",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "creating.about-and-config",
+    section: CREATING,
+    quote: "- `about` and `config` records",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "creating.creator-role",
+    section: CREATING,
+    quote:
+      "- a `role` that grants every permission and can assign every role (`*`), and a `membership` giving it to the creator",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "creating.admin-id",
+    section: CREATING,
+    quote: "Hosts should give the creator's role the ID `admin`.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "creating.member-role",
+    section: CREATING,
+    quote:
+      "They should also create a `member` role, marked `default`, that can read the `meta` and `members` spaces and write to `members`.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "creating.last-admin",
+    section: CREATING,
+    quote: "A host should not let a group lose its last admin.",
+    binds: "host",
+    status: pending(`${ROLES}; ${JOINING}`)
+  },
+
+  // ── Presence & Discoverability ──────────────────────────────────────
+  {
+    id: "presence.about",
+    section: PRESENCE,
+    quote:
+      "Each group has an `about` record that it publishes in its `meta` space.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "presence.config",
+    section: PRESENCE,
+    quote:
+      "The `meta` space also holds a `config` record with the group's join policy.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "presence.apps-display",
+    section: PRESENCE,
+    quote:
+      "Apps that show or interact with atmosphere groups use these records to display them.",
+    binds: "app"
+  },
+  {
+    id: "presence.public-meta-is-a-space",
+    section: PRESENCE,
+    quote:
+      "In that case, the data is still published in a **space**; the space is just permissioned to allow public reads.",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "presence.declaration-broadcast",
+    section: PRESENCE,
+    quote:
+      "Groups that wish to be easily discoverable may also publish a `declaration` record to the public broadcast protocol.",
+    binds: "host",
+    status: verified("presence.spec.ts")
+  },
+  {
+    id: "presence.declaration-empty",
+    section: PRESENCE,
+    quote: "This record is empty.",
+    binds: "host",
+    status: verified("presence.spec.ts")
+  },
+  {
+    id: "presence.declaration-meta-at-self",
+    section: PRESENCE,
+    quote:
+      "It simply declares the account as a group, whose `meta` space is always at `org.atgrp.meta/self`.",
+    binds: "host",
+    status: pending(SETUP)
+  },
+
+  // ── Moderation ──────────────────────────────────────────────────────
+  {
+    id: "moderation.service",
+    section: MOD,
+    quote:
+      "Each group is also a **moderation service** with moderation authority over all content in the group.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.reports-and-labels",
+    section: MOD,
+    quote:
+      "Moderation happens in the normal atproto way: reports come in one side, labels come out the other side.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.submit-report",
+    section: MOD,
+    quote: "Reports are sent through `org.atgrp.mod.submitReport`.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.labels-beside-subject",
+    section: MOD,
+    quote:
+      "Labels are `com.atproto.label.record` records that the group account writes in its own repo, in the same space as their subject.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.label-scope",
+    section: MOD,
+    quote:
+      "A label may reference an account or any record in that space, by any author, but not content in another space, so exactly those who can read the subject can read its labels.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.account-labels-in-members",
+    section: MOD,
+    quote: "Labels on accounts are published in the `members` space.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.delete-negates",
+    section: MOD,
+    quote: "Deleting a label record negates it.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.takedown",
+    section: MOD,
+    quote:
+      "Following the spaces convention, a `!takedown` label removes content from the space.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.history",
+    section: MOD,
+    quote:
+      "The host keeps a moderation history of label writes and member ejections.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.labeler",
+    section: MOD,
+    quote:
+      "The group defines its own label values in a `labeler` record in the `members` space.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.open-or-resolved",
+    section: MOD,
+    quote:
+      "In this system, a reported subject is either **open** or **resolved**.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.tags",
+    section: MOD,
+    quote:
+      "Moderators can also tag subjects and filter the queue by tag, for example `escalated` for subjects that need another moderator.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.limited-moderators",
+    section: MOD,
+    quote:
+      "Moderators may see limited information and take limited action on reports.",
+    binds: "host",
+    status: pending(`${MODERATION}; ${ROLES}`)
+  },
+  {
+    id: "moderation.appeal-and-self-history",
+    section: MOD,
+    quote:
+      "Accounts can appeal an ejection, or a label on themselves or their records, with `mod.submitAppeal`, which reopens the subject, and see their own moderation history with `mod.querySelfHistory`.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.former-members",
+    section: MOD,
+    quote: "Both work for former members.",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "moderation.group-account-subject-to-network",
+    section: MOD,
+    quote:
+      "Like any account, the group account itself remains subject to labels and takedowns from the wider network.",
+    binds: "host",
+    status: pending(STATUS)
+  },
+
+  // ── Invites ─────────────────────────────────────────────────────────
+  {
+    id: "invites.not-broadcast",
+    section: INVITE,
+    quote: "Invites usually should not be broadcast publicly.",
+    binds: "host",
+    status: pending(INVITES)
+  },
+  {
+    id: "invites.user-hosts-inbox",
+    section: INVITE,
+    quote:
+      "Instead, each user who wants to receive group invites hosts an `inbox` space under their own account, and a group writes an `invite` record into that space.",
+    clause:
+      "each user who wants to receive group invites hosts an `inbox` space under their own account",
+    binds: "pds"
+  },
+  {
+    id: "invites.group-writes-invite",
+    section: INVITE,
+    quote:
+      "Instead, each user who wants to receive group invites hosts an `inbox` space under their own account, and a group writes an `invite` record into that space.",
+    clause: "a group writes an `invite` record into that space",
+    binds: "host",
+    status: pending(INVITES)
+  },
+  {
+    id: "invites.app-makes-inbox",
+    section: INVITE,
+    quote:
+      "The user's app creates the space with the baseline `com.atproto.memberspace.policy`, with `publicWrite` set and no members, so any group may write an invite but only the user can read the space.",
+    binds: "app"
+  },
+  {
+    id: "invites.host-notifies-pds",
+    section: INVITE,
+    quote:
+      "When a group writes an invite, its host notifies the user's PDS with `com.atproto.space.notifyRepoUpdate`, and the PDS forwards that to apps registered for the space with `com.atproto.space.notifySpaceUpdate`.",
+    clause:
+      "When a group writes an invite, its host notifies the user's PDS with `com.atproto.space.notifyRepoUpdate`",
+    binds: "host",
+    status: pending(INVITES)
+  },
+  {
+    id: "invites.pds-forwards",
+    section: INVITE,
+    quote:
+      "When a group writes an invite, its host notifies the user's PDS with `com.atproto.space.notifyRepoUpdate`, and the PDS forwards that to apps registered for the space with `com.atproto.space.notifySpaceUpdate`.",
+    clause:
+      "the PDS forwards that to apps registered for the space with `com.atproto.space.notifySpaceUpdate`",
+    binds: "pds"
+  },
+  {
+    id: "invites.only-user-reads",
+    section: INVITE,
+    quote: "Only the user (and authorized applications) may read the space.",
+    binds: "pds"
+  },
+  {
+    id: "invites.group-cannot-read-others",
+    section: INVITE,
+    quote:
+      "In other words, the inviting group writes the record but can’t read other invites in the space.",
+    binds: "pds"
+  },
+  {
+    id: "invites.crud",
+    section: INVITE,
+    quote:
+      "The group writes and deletes invite records in its own repo through the standard CRUD methods.",
+    binds: "host",
+    status: pending(`${INVITES}; ${OAUTH}`)
+  },
+  {
+    id: "invites.delete-revokes",
+    section: INVITE,
+    quote: "Deleting an invite revokes it.",
+    binds: "host",
+    status: pending(`${INVITES}; ${JOINING}`)
+  },
+
+  // ── Migration ───────────────────────────────────────────────────────
+  {
+    id: "migration.standard-flow",
+    section: MIGRATING,
+    quote:
+      "A group migrates to a new host through the standard account migration flow, including the migration of its space repos and space policies.",
+    binds: "host",
+    status: pending(MIGRATION),
+    differs:
+      "The reference host moves a group in four calls of its own (org.atgrp.internal.migratePrepare at the source, migrateReceive at the destination, migrateComplete at the source, migrateActivate at the destination), the source host signing the PLC operation with its rotation key, since no person owns a group's identity to confirm the emailed code the standard flow asks for (docs/design/moving.md)."
+  },
+  {
+    id: "migration.needs-policy",
+    section: MIGRATING,
+    quote:
+      "A group can only migrate to a host that implements `org.atgrp.policy`.",
+    binds: "host",
+    status: pending(`${MIGRATION}; ${SPACES}`)
+  },
+  {
+    id: "migration.repos-move",
+    section: MIGRATING,
+    quote:
+      "Everything the group stores in repos, including labels, moves with it.",
+    binds: "host",
+    status: pending(MIGRATION)
+  },
+  {
+    id: "migration.private-state-stays",
+    section: MIGRATING,
+    quote: "Private host state does not migrate.",
+    binds: "host",
+    status: pending(MIGRATION)
+  },
+
+  // ── At a glance: space types ────────────────────────────────────────
+  {
+    id: "glance.space-meta",
+    section: SPACE_TYPES,
+    quote:
+      "| `org.atgrp.meta` | `self` | The group's public face. Basic information and settings. Often readable by anyone, though it may be private to members. |",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "glance.space-members",
+    section: SPACE_TYPES,
+    quote:
+      "| `org.atgrp.members` | `self` | Membership and administrative information, and the space index. Usually gated to members. |",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "glance.space-inbox",
+    section: SPACE_TYPES,
+    quote:
+      "| `org.atgrp.inbox` | `self` | Hosted by each **user**, not by groups. Where invites arrive. |",
+    binds: "pds"
+  },
+
+  // ── At a glance: record types ───────────────────────────────────────
+  {
+    id: "glance.record-declaration",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.declaration` | *public repo* | authority | `self` | Marks an account as a group. Discovery only. |",
+    binds: "host",
+    status: verified("at-a-glance.spec.ts")
+  },
+  {
+    id: "glance.record-about",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.about` | meta | authority | `self` | Basic information for presenting the group. |",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "glance.record-config",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.config` | meta | authority | `self` | Group settings, such as the join policy. |",
+    binds: "host",
+    status: pending(SETUP)
+  },
+  {
+    id: "glance.record-rule",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.rule` | members | authority | tid | One group rule with a stable URI a mod action can cite. |",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "glance.record-labeler",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.labeler` | members | authority | `self` | The group's label value definitions and accepted report reasons. |",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "glance.record-space",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.space` | members | authority | tid | Lists one space in the group's index. Maintained by the host. |",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "glance.record-role",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.role` | members | authority | role id | Declares a role, its group-wide permissions, and its `canAssign` list. |",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "glance.record-membership",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.membership` | members | authority | member DID | Grants a member their roles. |",
+    binds: "host",
+    status: pending(ROLES)
+  },
+  {
+    id: "glance.record-confirmation",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership. Gates whether the member appears in the roster, not access. |",
+    binds: "host",
+    status: pending(`${SPACES}; ${ROLES}`)
+  },
+  {
+    id: "glance.record-policy",
+    section: RECORD_TYPES,
+    quote:
+      "| `com.atproto.space.policy` | any space | authority | `self` | Published copy of the space's `org.atgrp.policy`: each role's access and permissions in this space, and whether it is public or unlisted. |",
+    binds: "host",
+    status: pending(SPACES)
+  },
+  {
+    id: "glance.record-label",
+    section: RECORD_TYPES,
+    quote:
+      "| `com.atproto.label.record` | any space | authority | tid | A moderation label written into the space its subject lives in. |",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "glance.record-invite",
+    section: RECORD_TYPES,
+    quote:
+      "| `org.atgrp.invite` | inbox | inviting group | tid | An invitation delivered into the invitee's own space. |",
+    binds: "host",
+    status: pending(INVITES)
+  },
+
+  // ── At a glance: permission sets ────────────────────────────────────
+  {
+    id: "glance.permission-sets",
+    section: PERMISSION_SETS,
+    quote:
+      "Atmosphere Groups publishes these permission sets for group account sessions: profile, members, moderation, and admin, which includes the other three.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "glance.set-upper-bound",
+    section: PERMISSION_SETS,
+    quote: "A set is an upper bound.",
+    binds: "host",
+    status: pending(OAUTH)
+  },
+  {
+    id: "glance.set-narrowed",
+    section: PERMISSION_SETS,
+    quote: "A session gets only the parts the authorizing user's roles grant.",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}`)
+  },
+  {
+    id: "glance.set-manage-basic",
+    section: PERMISSION_SETS,
+    quote:
+      "| `org.atgrp.authManageBasic` | `about` in `meta`; `rule` in `members` | — |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${SPACES}`)
+  },
+  {
+    id: "glance.set-manage-members",
+    section: PERMISSION_SETS,
+    quote:
+      "| `org.atgrp.authManageMembers` | `membership` in `members`; `invite` in invitees' `inbox` spaces | `listJoinRequests`, `denyJoinRequest` |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${ROLES}; ${INVITES}; ${JOINING}`)
+  },
+  {
+    id: "glance.set-moderate",
+    section: PERMISSION_SETS,
+    quote:
+      "| `org.atgrp.authModerate` | labels in `meta` and `members`; deleting `membership` (ejection) | `mod.querySubjects`, `mod.querySubjectHistory`, `mod.updateSubject` |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${MODERATION}`)
+  },
+  {
+    id: "glance.set-manage-admin",
+    section: PERMISSION_SETS,
+    quote:
+      "| `org.atgrp.authManageAdmin` | everything above, plus `config` in `meta`; `labeler` and `role` in `members`; the `meta` and `members` policies | everything above |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${SPACES}; ${ROLES}`)
+  },
+  {
+    id: "glance.grant-labels-anywhere",
+    section: PERMISSION_SETS,
+    quote:
+      "| Write labels in any group space | `space:*?collection=com.atproto.label.record` |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${MODERATION}`)
+  },
+  {
+    id: "glance.grant-update-policies",
+    section: PERMISSION_SETS,
+    quote: "| Update any group space's policy | `space:*?manage=update` |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${SPACES}`)
+  },
+  {
+    id: "glance.grant-create-delete-spaces",
+    section: PERMISSION_SETS,
+    quote:
+      "| Create and delete spaces | `space:*?manage=create&manage=delete` |",
+    binds: "host",
+    status: pending(`${OAUTH}; ${SPACES}`)
+  },
+
+  // ── At a glance: methods ────────────────────────────────────────────
+  {
+    id: "glance.method-list-join-requests",
+    section: METHODS,
+    quote:
+      "| `listJoinRequests` | group account session | `rpc:` permission | Lists pending join requests, which the host stores privately. Writing a requester's membership approves their request. |",
+    binds: "host",
+    status: pending(`${JOINING}; ${OAUTH}`),
+    differs:
+      "The reference host also answers it for a member calling with service auth from their own PDS, naming the group in a `group` parameter its lexicon adds."
+  },
+  {
+    id: "glance.method-deny-join-request",
+    section: METHODS,
+    quote:
+      "| `denyJoinRequest` | group account session | `rpc:` permission | Denies a pending join request. |",
+    binds: "host",
+    status: pending(`${JOINING}; ${OAUTH}`),
+    differs:
+      "The reference host also answers it for a member calling with service auth, naming the group in a `group` input its lexicon adds."
+  },
+  {
+    id: "glance.method-query-subjects",
+    section: METHODS,
+    quote:
+      "| `mod.querySubjects` | group account session | `rpc:` permission | Lists the moderation queue, which the host stores privately. |",
+    binds: "host",
+    status: pending(`${MODERATION}; ${OAUTH}`)
+  },
+  {
+    id: "glance.method-query-subject-history",
+    section: METHODS,
+    quote:
+      "| `mod.querySubjectHistory` | group account session | `rpc:` permission | Returns a subject's moderation history, which the host stores privately. |",
+    binds: "host",
+    status: pending(`${MODERATION}; ${OAUTH}`)
+  },
+  {
+    id: "glance.method-update-subject",
+    section: METHODS,
+    quote:
+      "| `mod.updateSubject` | group account session | `rpc:` permission | Reopens or resolves a subject, or changes its tags, in the host's private moderation records, optionally with a note. |",
+    binds: "host",
+    status: pending(`${MODERATION}; ${OAUTH}`)
+  },
+  {
+    id: "glance.method-request-join",
+    section: METHODS,
+    quote:
+      "| `requestJoin` | member service auth | — | Creates a private join request, or redeems an invite, for a non-member. |",
+    binds: "host",
+    status: pending(`${JOINING}; ${INVITES}`)
+  },
+  {
+    id: "glance.method-cancel-join-request",
+    section: METHODS,
+    quote:
+      "| `cancelJoinRequest` | member service auth | — | Withdraws a private join request. |",
+    binds: "host",
+    status: pending(JOINING)
+  },
+  {
+    id: "glance.method-leave-group",
+    section: METHODS,
+    quote:
+      "| `leaveGroup` | member service auth | — | Deletes the caller's membership record, which is authored by the group. |",
+    binds: "host",
+    status: pending(JOINING)
+  },
+  {
+    id: "glance.method-submit-report",
+    section: METHODS,
+    quote:
+      "| `mod.submitReport` | member service auth | access to the subject's space | Opens or reopens a subject in the host's private moderation records. |",
+    binds: "host",
+    status: pending(`${MODERATION}; ${SPACES}`)
+  },
+  {
+    id: "glance.method-submit-appeal",
+    section: METHODS,
+    quote:
+      "| `mod.submitAppeal` | service auth | subject is the caller or their record | Appeals a label or ejection, reopening the subject. |",
+    binds: "host",
+    status: pending(MODERATION)
+  },
+  {
+    id: "glance.method-query-self-history",
+    section: METHODS,
+    quote:
+      "| `mod.querySelfHistory` | service auth | — | Returns the caller's own moderation history, without reports, notes, tags, or who acted. |",
+    binds: "host",
+    status: pending(MODERATION)
+  }
+];
