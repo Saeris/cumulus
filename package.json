@@ -61,7 +61,11 @@
   "scripts": {
     "build": "wrangler deploy --dry-run --outdir dist",
     "spec:sync": "node scripts/spec-sync.ts sync",
-    "spec:check": "node scripts/spec-sync.ts check"
+    "spec:check": "node scripts/spec-sync.ts check",
+    "test:examples": "CUMULUS_EXAMPLES=only vp test run",
+    "test:all": "CUMULUS_EXAMPLES=also vp test run",
+    "examples:sync": "node scripts/spec-sync.ts sync --source examples",
+    "examples:check": "node scripts/spec-sync.ts check --source examples"
   },
   "dependenciesMeta": {
     "better-sqlite3": {

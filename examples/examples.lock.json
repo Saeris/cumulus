@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/bluesky-social/group-host",
+  "tag": "v0.9.0",
+  "commit": "7415510053854f474070af4e63589dde376a0828",
+  "files": {
+    "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "LICENSE-MIT": "489cfe9557566bf58dcee3e8b22be11029946a9bd799408c4b1d6602ee68a520",
+    "examples/join-a-group/README.md": "fa1dc1a1fa12e04e3ba10f09a563dd0de152196db77e016921be2ede7b6e5218",
+    "examples/join-a-group/main.ts": "619d21d06d31bde42dec7ee16e3ddc485ee162f6c80a6e8f63de4154a750daee",
+    "examples/join-a-group/package.json": "647fc3679c63e3ad16dbd87c1ffd54a4885767a809e18b9791d3aa39e95a7c2b",
+    "examples/join-a-group/tsconfig.json": "9266be57d53a389f748c711815d9259828e8dcab804416a2e52e217cbb9ee5f3",
+    "examples/read-a-group/README.md": "fbbe8c5ca932f67794107b3fec4216d4468b18b48bfbdba9edf8623b2eae5ea7",
+    "examples/read-a-group/main.ts": "7cb22fdf3934a4ef115d0423858d1adf6f5816640eab012fc991812ac6fa5b5e",
+    "examples/read-a-group/package.json": "5c4487d095e281d871e064c70c0e5a65cc09708a8d9a2e7cd955a2cb27929f7a",
+    "examples/read-a-group/tsconfig.json": "9266be57d53a389f748c711815d9259828e8dcab804416a2e52e217cbb9ee5f3"
+  }
+}

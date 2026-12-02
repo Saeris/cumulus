@@ -7,3 +7,6 @@
 
 # The Atmosphere Groups spec, kept byte for byte as its repository has it (see spec/spec.lock.json)
 /spec/upstream/** -text
+
+# The reference host's example apps, kept byte for byte as its repository has them (see examples/examples.lock.json)
+/examples/upstream/** -text

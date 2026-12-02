@@ -40,3 +40,6 @@ coverage/
 # Wrangler
 .wrangler/
 .dev.vars
+
+# The example apps laid out to run, by the end-to-end tests
+.examples/

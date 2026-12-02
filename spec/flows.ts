@@ -1,7 +1,7 @@
 /**
- * The official examples' calls, in order, and what each expects back: the acceptance list for the slices that will run them. They are `examples/read-a-group/main.ts` and `examples/join-a-group/main.ts` in bluesky-social/group-host v0.9.0 (not vendored), on the spaces alpha's `@atproto/oauth-client-node`, `@atproto/lex` and `@atproto/lex-space` (`0.0.0-spaces-alpha-20261124235736`). The space calls are as `@atproto/lex-space`'s `SpaceReader` and `SpaceClient` make them at that version; the OAuth calls as atproto OAuth has a client make them.
+ * The official examples' calls, in order, and what each expects back. They are `examples/read-a-group/main.ts` and `examples/join-a-group/main.ts` in bluesky-social/group-host v0.9.0 (vendored in `examples/upstream`), on the spaces alpha's `@atproto/oauth-client-node`, `@atproto/lex` and `@atproto/lex-space` (`0.0.0-spaces-alpha-20261124235736`). The space calls are as `@atproto/lex-space`'s `SpaceReader` and `SpaceClient` make them at that version; the OAuth calls as atproto OAuth has a client make them.
  *
- * A step whose `needs` is `null` is one cumulus answers as the example expects today. `src/__tests__/spec/flows.spec.ts` checks that each such step's method is routed, and that each `org.atgrp.*` method a flow calls is the spec's, not a host's own.
+ * A step whose `needs` is `null` is one cumulus answers as the example expects today. `src/__tests__/spec/flows.spec.ts` checks that each such step's method is routed, and that each `org.atgrp.*` method a flow calls is the spec's, not a host's own; and the examples' end-to-end runs (`e2e/`, `yarn test:examples`) run each example as it is against the built host and check that every step listed here was made in its run.
  */
 
 export interface Step {
