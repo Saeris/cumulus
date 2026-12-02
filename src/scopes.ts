@@ -252,10 +252,14 @@ export class Permissions {
   readonly #spaces: readonly SpacePermission[];
   readonly #repos: readonly RepoPermission[];
   readonly #blobs: readonly string[];
+  readonly #rpcs: readonly RpcPermission[];
 
   constructor(scopes: readonly string[], group: string) {
     this.#blobs = scopes.filter(
       (scope) => BlobPermission.fromString(scope) !== null
+    );
+    this.#rpcs = scopes.flatMap(
+      (scope) => RpcPermission.fromString(scope) ?? []
     );
     this.#spaces = scopes.flatMap((scope) => spaceScope(scope, group) ?? []);
     this.#repos = scopes.flatMap(
@@ -272,6 +276,14 @@ export class Permissions {
     const asked = target(space, action, collection);
 
     return this.#spaces.some((scope) => scope.matches(asked));
+  }
+
+  /** May they call `lxm`, one of this host's own methods? An `rpc:` scope naming it, for this host (`ours`) or any audience, as the reference reads one. */
+  calls(lxm: string, ours: (aud: string) => boolean): boolean {
+    return this.#rpcs.some(
+      (rpc) =>
+        rpc.lxm.some((one) => one === lxm) && (rpc.aud === "*" || ours(rpc.aud))
+    );
   }
 
   /** May they `op` (`create`, `update`, `delete`) `space` itself? */

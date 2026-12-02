@@ -14,7 +14,8 @@ import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { didRkey } from "./member-writes";
 import { spaceAt } from "./rbac";
-import { serviceCaller } from "./service-auth";
+import { acting } from "./resource";
+import { forHost, serviceCaller } from "./service-auth";
 import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
 
 /** The request's headers (its `Authorization`, and the console's cookie and the page's `Origin`), and what each method is told of the host. */
@@ -136,6 +137,51 @@ export const leaveGroup = async (
   return {};
 };
 
+/**
+ * Who calls `lxm`, one of the spec's methods for running a group, sent with HTTP `verb`, and for which group, as the reference's `doing` has it: an app signed in as the group (a DPoP token), whose scope holds `rpc:lxm` for this host or any, in its session's group, which `group`, if named, must be; or a member, by their own service auth or the console's cookie, naming `group`. The spec's way is the first; the second is the reference host's addition. Whether the member holds the action the method asks is the group's object's to ask, at this call.
+ */
+const doing = async (
+  asking: Asking,
+  verb: string,
+  lxm: string,
+  group: string | undefined
+): Promise<{ did: string; me: string }> => {
+  if (/^dpop /iu.test(asking.authorization ?? "")) {
+    const token = await acting(
+      asking.env,
+      asking.config,
+      asking.headers,
+      verb,
+      `/xrpc/${lxm}`
+    );
+
+    if (group !== undefined && group !== token.group) {
+      throw new XrpcError(403, "Forbidden", "a session for another group");
+    }
+
+    if (
+      !token.permissions.calls(lxm, (aud) =>
+        forHost(asking.config.serviceDid, aud)
+      )
+    ) {
+      throw new XrpcError(
+        403,
+        "ScopeMissing",
+        `the token's scope does not hold rpc:${lxm}`
+      );
+    }
+
+    const { did } = await groupAt(asking.env, token.group);
+
+    return { did, me: token.grant.member };
+  }
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(group));
+
+  return { did, me };
+};
+
 export const denyJoinRequest = async (
   asking: Asking,
   body: unknown
@@ -144,8 +190,7 @@ export const denyJoinRequest = async (
 
   checkInput(lxm, body);
 
-  const me = await signedIn(asking, lxm);
-  const { did } = await groupAt(asking.env, named(text(body, "group")));
+  const { did, me } = await doing(asking, "POST", lxm, text(body, "group"));
 
   await answered(
     groupObject(asking.env, did).denyJoinRequest(me, text(body, "member") ?? "")
@@ -159,10 +204,9 @@ export const listJoinRequests = async (
   params: Record<string, unknown>
 ): Promise<unknown> => {
   const lxm = "org.atgrp.listJoinRequests";
-  const me = await signedIn(asking, lxm);
   const group =
     typeof params["group"] === "string" ? params["group"] : undefined;
-  const { did } = await groupAt(asking.env, named(group));
+  const { did, me } = await doing(asking, "GET", lxm, group);
   const cursor =
     typeof params["cursor"] === "string" ? params["cursor"] : undefined;
   const before = cursor === undefined ? undefined : Number.parseInt(cursor, 10);
