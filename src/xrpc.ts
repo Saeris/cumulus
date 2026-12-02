@@ -1,0 +1,96 @@
+/**
+ * XRPC's failures, as atproto's servers answer them: an HTTP status and `{error, message}`, named as the reference group host names them, so a client tells one refusal from another by its name.
+ */
+
+/** XRPC's names for a status, where a refusal names none, with the words the reference host answers them in. */
+const NAMED: Readonly<
+  Record<number, readonly [error: string, message: string]>
+> = {
+  400: ["InvalidRequest", "Bad Request"],
+  401: ["AuthenticationRequired", "Unauthorized"],
+  403: ["Forbidden", "Forbidden"],
+  404: ["XRPCNotSupported", "Not Found"],
+  413: ["PayloadTooLarge", "Payload Too Large"],
+  500: ["InternalServerError", "Internal Server Error"],
+  501: ["MethodNotImplemented", "Method Not Implemented"],
+  502: ["UpstreamFailure", "Bad Gateway"]
+};
+
+/** A refusal: its status, its name, and what it says. */
+export class XrpcError extends Error {
+  override readonly name = "XrpcError";
+  readonly status: number;
+  readonly error: string;
+
+  constructor(status: number, error?: string, message?: string) {
+    const [named, said] = NAMED[status] ?? [
+      "InternalServerError",
+      "Internal Server Error"
+    ];
+
+    super(message ?? said);
+    this.status = status;
+    this.error = error ?? named;
+  }
+}
+
+export const invalid = (message: string): XrpcError =>
+  new XrpcError(400, "InvalidRequest", message);
+
+export const unauthorized = (error: string, message: string): XrpcError =>
+  new XrpcError(401, error, message);
+
+export const repoNotFound = (repo: string): XrpcError =>
+  new XrpcError(400, "RepoNotFound", `no repo ${repo} here`);
+
+/**
+ * A failure as its caller is told it. A refusal says what it is; anything else went wrong inside the host, and the caller learns only that it did (`Internal Server Error`), while the log says what.
+ */
+export const failure = (cause: unknown): Response => {
+  if (cause instanceof XrpcError) {
+    return Response.json(
+      { error: cause.error, message: cause.message },
+      { status: cause.status }
+    );
+  }
+
+  // oxlint-disable-next-line no-console -- the log is where an internal failure is said
+  console.error(cause);
+
+  return Response.json(
+    { error: "InternalServerError", message: "Internal Server Error" },
+    { status: 500 }
+  );
+};
+
+/** The parameter `name`, which the method needs. */
+export const param = (params: URLSearchParams, name: string): string => {
+  const value = params.get(name);
+
+  if (value === null) {
+    throw invalid(`${name} is required`);
+  }
+
+  return value;
+};
+
+/** The page size `limit` asks for: 1 to `max`, `fallback` unless it says. */
+export const page = (
+  params: URLSearchParams,
+  fallback: number,
+  max: number
+): number => {
+  const asked = params.get("limit");
+
+  if (asked === null) {
+    return fallback;
+  }
+
+  const limit = Number(asked);
+
+  if (!/^\d+$/u.test(asked) || limit < 1 || limit > max) {
+    throw invalid(`limit is 1 to ${String(max)}`);
+  }
+
+  return limit;
+};

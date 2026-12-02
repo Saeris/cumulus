@@ -1,0 +1,409 @@
+/**
+ * The host's routes, by `Host`: a group's address answers `/.well-known/` and `/xrpc/` as the host does, and its front page sends a reader to the group's page in the console; any other name is the host's own. Every answer, a refusal among them, is open to any origin, as the reference host's are.
+ */
+import { Secp256k1PrivateKey } from "@atcute/crypto";
+import { fromBase16 } from "@atcute/multibase";
+import { Hono, type Context } from "hono";
+import manifest from "../package.json";
+import { configFrom, type Config, type Env } from "./config";
+import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
+import { hostName, isGroupAddress } from "./handles";
+import { INPUT_AT_MOST } from "./lexicons";
+import { recordJson } from "./repo/records";
+import { failure, invalid, page, param, repoNotFound, XrpcError } from "./xrpc";
+
+type Ctx = Context<{ Bindings: Env }>;
+type Method = (c: Ctx, config: Config) => Response | Promise<Response>;
+
+/** The headers a page may read from an answer, unless the answer names its own, as the reference host exposes them. */
+const EXPOSED =
+  "dpop-nonce, www-authenticate, retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset, ratelimit-policy, atproto-repo-rev, atproto-content-labelers";
+
+/** Lets a page anywhere call the host: every answer and every preflight, allowing the headers it asks to send. It allows no credentials. */
+const open = (response: Response, asked: string | undefined): Response => {
+  // A WebSocket's upgrade isn't read by a page's CORS, and its headers can't be changed.
+  if (response.status === 101) {
+    return response;
+  }
+
+  const answer = new Response(response.body, response);
+
+  answer.headers.set("access-control-allow-origin", "*");
+  answer.headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+  answer.headers.set("access-control-max-age", "600");
+
+  if (asked !== undefined) {
+    answer.headers.set("access-control-allow-headers", asked);
+  }
+
+  if (!answer.headers.has("access-control-expose-headers")) {
+    answer.headers.set("access-control-expose-headers", EXPOSED);
+  }
+
+  return answer;
+};
+
+/** The group a request's `repo` or `did` names, by DID or handle, or `RepoNotFound`. */
+const groupNamed = async (
+  c: Ctx,
+  repo: string
+): Promise<{ did: string; handle: string }> => {
+  const found = await hostObject(c.env).find(repo);
+
+  if (found === undefined) {
+    throw repoNotFound(repo);
+  }
+
+  return found;
+};
+
+const car = (bytes: Uint8Array): Response =>
+  new Response(bytes, {
+    headers: { "content-type": "application/vnd.ipld.car" }
+  });
+
+/** A list's page, with the cursor to the next where there is one: never `null`, which a client checking the lexicon refuses. */
+const paged = <T extends object>(
+  body: T,
+  cursor: string | undefined
+): T & { cursor?: string } =>
+  cursor === undefined ? body : { ...body, cursor };
+
+const queries: Readonly<Record<string, Method>> = {
+  _health: (c) => c.json({ version: manifest.version, commit: null }),
+
+  "com.atproto.server.describeServer": (c, config) =>
+    c.json({
+      did: config.serviceDid,
+      availableUserDomains: [config.handleDomain],
+      inviteCodeRequired: true,
+      blobUploadLimit: 50 * 1024 * 1024,
+      links: {},
+      contact: {}
+    }),
+
+  "com.atproto.identity.resolveHandle": async (c) => {
+    const handle = param(
+      new URL(c.req.url).searchParams,
+      "handle"
+    ).toLowerCase();
+    const found = await hostObject(c.env).find(handle);
+
+    if (found?.handle !== handle) {
+      throw new XrpcError(
+        400,
+        "HandleNotFound",
+        `no account ${handle} we can find`
+      );
+    }
+
+    return c.json({ did: found.did });
+  },
+
+  "com.atproto.repo.describeRepo": async (c, config) => {
+    const { did, handle } = await groupNamed(
+      c,
+      param(new URL(c.req.url).searchParams, "repo")
+    );
+    const described = await groupObject(c.env, did).describe();
+    const doc = await fetch(`${config.plcUrl}/${did}`);
+
+    if (!doc.ok || described === undefined) {
+      throw new Error(`no document or repo for ${did}`);
+    }
+
+    return c.json({
+      handle,
+      did,
+      didDoc: await doc.json(),
+      collections: described.collections,
+      handleIsCorrect: true
+    });
+  },
+
+  "com.atproto.repo.getRecord": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    const { did } = await groupNamed(c, param(params, "repo"));
+    const collection = param(params, "collection");
+    const rkey = param(params, "rkey");
+    const found = await groupObject(c.env, did).getRecord(collection, rkey);
+    // A `cid` asks for that version, which is only ever the one here.
+    const asked = params.get("cid");
+
+    if (found === undefined || (asked !== null && asked !== found.cid)) {
+      throw new XrpcError(
+        400,
+        "RecordNotFound",
+        `no record ${collection}/${rkey}`
+      );
+    }
+
+    return c.json({
+      uri: `at://${did}/${collection}/${rkey}`,
+      cid: found.cid,
+      value: recordJson(found.bytes)
+    });
+  },
+
+  "com.atproto.repo.listRecords": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    const { did } = await groupNamed(c, param(params, "repo"));
+    const collection = param(params, "collection");
+    const limit = page(params, 50, 100);
+    const records = await groupObject(c.env, did).listRecords(collection, {
+      limit,
+      cursor: params.get("cursor") ?? undefined,
+      reverse: params.get("reverse") === "true"
+    });
+
+    return c.json(
+      paged(
+        {
+          records: records.map(({ rkey, cid, bytes }) => ({
+            uri: `at://${did}/${collection}/${rkey}`,
+            cid,
+            value: recordJson(bytes)
+          }))
+        },
+        // A full page may have more after it.
+        records.length === limit ? records.at(-1)?.rkey : undefined
+      )
+    );
+  },
+
+  "com.atproto.sync.getRepo": async (c) => {
+    const { did } = await groupNamed(
+      c,
+      param(new URL(c.req.url).searchParams, "did")
+    );
+
+    return car(await groupObject(c.env, did).exportCar());
+  },
+
+  "com.atproto.sync.getRecord": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    const { did } = await groupNamed(c, param(params, "did"));
+
+    return car(
+      await groupObject(c.env, did).proofCar(
+        param(params, "collection"),
+        param(params, "rkey")
+      )
+    );
+  },
+
+  "com.atproto.sync.getLatestCommit": async (c) => {
+    const { did } = await groupNamed(
+      c,
+      param(new URL(c.req.url).searchParams, "did")
+    );
+    const latest = await groupObject(c.env, did).latest();
+
+    if (latest === undefined) {
+      throw new Error(`${did} has no repo`);
+    }
+
+    return c.json(latest);
+  },
+
+  "com.atproto.sync.getRepoStatus": async (c) => {
+    const { did } = await groupNamed(
+      c,
+      param(new URL(c.req.url).searchParams, "did")
+    );
+    const latest = await groupObject(c.env, did).latest();
+
+    if (latest === undefined) {
+      throw new Error(`${did} has no repo`);
+    }
+
+    return c.json({ did, active: true, rev: latest.rev });
+  },
+
+  "com.atproto.sync.listRepos": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    // As atproto's lexicons have it: 1 to 1000, 500 unless asked; a relay crawling the host asks for 1000.
+    const limit = page(params, 500, 1000);
+    const repos = await hostObject(c.env).list(
+      params.get("cursor") ?? undefined,
+      limit
+    );
+
+    return c.json(
+      paged(
+        {
+          repos: repos.map(({ did, head, rev }) => ({
+            did,
+            head,
+            rev,
+            active: true
+          }))
+        },
+        repos.length === limit ? repos.at(-1)?.did : undefined
+      )
+    );
+  },
+
+  "com.atproto.sync.subscribeRepos": async (c) =>
+    hostObject(c.env).fetch(c.req.raw)
+};
+
+/** A procedure's JSON input, read whole up to the most any method reads. */
+const input = async (c: Ctx): Promise<unknown> => {
+  if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
+    throw invalid("the input is application/json");
+  }
+
+  const text = await c.req.text();
+
+  if (text.length > INPUT_AT_MOST) {
+    throw new XrpcError(
+      413,
+      "PayloadTooLargeError",
+      `a JSON input is at most ${String(INPUT_AT_MOST)} bytes`
+    );
+  }
+
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw invalid("the input is not JSON");
+  }
+};
+
+const procedures: Readonly<Record<string, Method>> = {
+  [CREATE_GROUP]: async (c, config) =>
+    c.json(
+      await createGroup(
+        c.env,
+        config,
+        c.req.header("authorization"),
+        await input(c)
+      )
+    )
+};
+
+export const app = new Hono<{ Bindings: Env }>();
+
+app.onError((cause) => failure(cause));
+
+// Open to any origin, a preflight answered before anything else.
+app.use("*", async (c, next) => {
+  const asked = c.req.header("access-control-request-headers");
+
+  if (c.req.method === "OPTIONS") {
+    c.res = open(new Response(null, { status: 204 }), asked);
+
+    return;
+  }
+
+  await next();
+  c.res = open(c.res, asked);
+});
+
+// A group's address: its front page, and nothing else but the host's own paths.
+app.use("*", async (c, next) => {
+  const config = configFrom(c.env);
+  const name = hostName(c.req.header("host"));
+  const ours =
+    c.req.path.startsWith("/.well-known/") || c.req.path.startsWith("/xrpc/");
+
+  if (ours || !isGroupAddress(name, config.handleDomain)) {
+    await next();
+
+    return;
+  }
+
+  const group = await hostObject(c.env).find(name);
+
+  if (group?.handle !== name) {
+    await next();
+
+    return;
+  }
+
+  if (
+    ["GET", "HEAD"].includes(c.req.method) &&
+    c.req.path === "/" &&
+    group.status === "active"
+  ) {
+    return c.redirect(`${config.consoleUrl}/g/${group.handle}`, 302);
+  }
+
+  return c.text("nothing here", 404);
+});
+
+// The host's own DID document, when its DID is a did:web of its address: its groups' PDS, and the service an app reaches through a person's PDS, by `atproto-proxy: <did>#atgrp`, to act as them here.
+app.get("/.well-known/did.json", async (c) => {
+  const config = configFrom(c.env);
+
+  if (!config.serviceDid.startsWith("did:web:")) {
+    return c.notFound();
+  }
+
+  const key = await Secp256k1PrivateKey.importRaw(
+    fromBase16(config.signingKey)
+  );
+
+  return c.json({
+    "@context": [
+      "https://www.w3.org/ns/did/v1",
+      "https://w3id.org/security/multikey/v1",
+      "https://w3id.org/security/suites/secp256k1-2019/v1"
+    ],
+    id: config.serviceDid,
+    verificationMethod: [
+      {
+        id: `${config.serviceDid}#atproto`,
+        type: "Multikey",
+        controller: config.serviceDid,
+        publicKeyMultibase: await key.exportPublicKey("multikey")
+      }
+    ],
+    service: [
+      {
+        id: "#atproto_pds",
+        type: "AtprotoPersonalDataServer",
+        serviceEndpoint: config.publicUrl
+      },
+      {
+        id: "#atgrp",
+        type: "AtgrpGroupHost",
+        serviceEndpoint: config.publicUrl
+      }
+    ]
+  });
+});
+
+// A group's handle, as its own address answers it: the DID its account is.
+app.get("/.well-known/atproto-did", async (c) => {
+  const name = hostName(c.req.header("host"));
+  const group = await hostObject(c.env).find(name);
+
+  return group?.handle === name ? c.text(group.did) : c.body(null, 404);
+});
+
+app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
+  const nsid = c.req.param("nsid");
+  const config = configFrom(c.env);
+  const method = c.req.method === "GET" ? queries[nsid] : procedures[nsid];
+
+  if (method !== undefined) {
+    return method(c, config);
+  }
+
+  const expected =
+    queries[nsid] === undefined
+      ? procedures[nsid] === undefined
+        ? undefined
+        : "POST"
+      : "GET";
+
+  if (expected !== undefined) {
+    throw invalid(
+      `Incorrect HTTP method (${c.req.method}) expected ${expected}`
+    );
+  }
+
+  return failure(new XrpcError(501));
+});

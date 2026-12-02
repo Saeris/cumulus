@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flock",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [
+      { "name": "GROUP", "class_name": "GroupDO" },
+      { "name": "HOST", "class_name": "HostDO" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GroupDO", "HostDO"] }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "flock-blobs" }]
+}

@@ -1,0 +1,83 @@
+import type { PrivateKey } from "@atcute/crypto";
+import {
+  deriveDidFromGenesisOp,
+  signOperation,
+  type DidKeyString,
+  type Operation,
+  type UnsignedOperation
+} from "@atcute/did-plc";
+import { XrpcError } from "./xrpc";
+
+/**
+ * The PLC directory (`PLC_URL`): where a group's identity is published, as the reference host publishes it.
+ */
+
+export interface Genesis {
+  /** The group's signing key, its `#atproto` verification method. */
+  readonly signingKey: DidKeyString;
+  /** The P-256 key a space's syncer agrees a secret with, its `#atproto_kem` verification method. */
+  readonly kemKey: DidKeyString;
+  /** The handle it is known as. */
+  readonly handle: string;
+  /** Its PDS: this host. */
+  readonly pds: string;
+  /** The host's rotation key, the only one: it signs every operation for its groups. */
+  readonly rotationKey: PrivateKey;
+}
+
+/**
+ * A group's genesis operation, signed with the host's rotation key, and the DID it makes. Everything an atproto account's genesis names, and the `atproto_kem` key besides.
+ */
+export const genesis = async ({
+  signingKey,
+  kemKey,
+  handle,
+  pds,
+  rotationKey
+}: Genesis): Promise<{ did: string; operation: Operation }> => {
+  const unsigned: UnsignedOperation = {
+    type: "plc_operation",
+    prev: null,
+    rotationKeys: [await rotationKey.exportPublicKey("did")],
+    verificationMethods: { atproto: signingKey, atproto_kem: kemKey },
+    alsoKnownAs: [`at://${handle}`],
+    services: {
+      atproto_pds: { type: "AtprotoPersonalDataServer", endpoint: pds }
+    }
+  };
+  const operation = await signOperation(unsigned, rotationKey);
+
+  return { did: await deriveDidFromGenesisOp(operation), operation };
+};
+
+/**
+ * Publishes `did`'s operation. The directory not taking it, or not answering, is the caller's `AccountCreationFailed`, saying what the directory said.
+ */
+export const publish = async (
+  plcUrl: string,
+  did: string,
+  operation: Operation
+): Promise<void> => {
+  const failed = (why: string): XrpcError =>
+    new XrpcError(502, "AccountCreationFailed", `${did}'s operation: ${why}`);
+  let response: Response;
+
+  try {
+    response = await fetch(`${plcUrl}/${did}`, {
+      method: "POST",
+      // A genesis carries no `If-Match` (Cirrus's plc.ts): that header is for a DID that exists.
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(operation)
+    });
+  } catch (cause) {
+    throw failed(cause instanceof Error ? cause.message : String(cause));
+  }
+
+  if (!response.ok) {
+    const said = await response.text().catch(() => "");
+
+    throw failed(
+      `the PLC directory refused it (${String(response.status)}): ${said}`
+    );
+  }
+};

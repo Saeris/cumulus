@@ -1,0 +1,11 @@
+{
+  "extends": "@saeris/configs/tsconfig",
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules", "dist"],
+  "compilerOptions": {
+    "rootDir": ".",
+    "types": ["@cloudflare/workers-types", "node"],
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true
+  }
+}

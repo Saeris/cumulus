@@ -1,0 +1,48 @@
+{
+  "name": "flock",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A group host for Atmosphere Groups (org.atgrp) on Cloudflare Workers and Durable Objects",
+  "license": "MIT",
+  "author": "Drake Costa <drake@saeris.io> (https://saeris.gg)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "packageManager": "yarn@4.19.0",
+  "dependencies": {
+    "@atcute/car": "^6.1.1",
+    "@atcute/cbor": "^2.3.8",
+    "@atcute/cid": "^2.5.0",
+    "@atcute/crypto": "^2.4.4",
+    "@atcute/did-plc": "^1.0.2",
+    "@atcute/identity": "^2.0.2",
+    "@atcute/identity-resolver": "^2.0.3",
+    "@atcute/lexicons": "^2.1.1",
+    "@atcute/mst": "^1.1.1",
+    "@atcute/tid": "^1.1.4",
+    "@saeris/valicon": "^0.4.0",
+    "hono": "^4.13.23",
+    "valibot": "^1.5.0"
+  },
+  "devDependencies": {
+    "@atcute/repo": "^1.1.1",
+    "@cloudflare/workers-types": "^5.20261119.1",
+    "@saeris/configs": "^1.7.0",
+    "@saeris/terrarium": "0.7.0",
+    "@types/node": "^26.6.6",
+    "miniflare": "5.20261104.0-beta",
+    "typescript": "^6.0.3",
+    "vite": "catalog:",
+    "vite-plus": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "4.136.1"
+  },
+  "resolutions": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
+    "vitest": "5.1.1"
+  },
+  "scripts": {
+    "build": "wrangler deploy --dry-run --outdir dist"
+  }
+}
