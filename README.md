@@ -148,7 +148,7 @@ Of 178 claims, 163 bind the host, 9 apps and 6 members' PDSes. Of the host's, 11
 - Permission sets: 6 of 10 verified
 - Methods: 5 of 12 verified
 
-Of the examples' 25 calls, 22 are ones the register says cumulus answers already; the rest wait on what each step's `needs` names.
+Of the examples' 25 calls, 23 are ones the register says cumulus answers already; the rest wait on what each step's `needs` names.
 
 ## Credits
 

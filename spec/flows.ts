@@ -25,9 +25,6 @@ export interface Flow {
   readonly steps: readonly Step[];
 }
 
-const SPACES =
-  "spaces: the meta and members spaces, and the com.atproto.space.* methods a space host answers";
-const JOINING = "joining: org.atgrp.requestJoin and org.atgrp.listJoinRequests";
 const INVITES =
   "invites: the group's repo in an invitee's inbox space, served at the host";
 
@@ -254,7 +251,7 @@ export const flows: readonly Flow[] = [
           "{ group, message? }, sent on by the person's PDS for atproto-proxy: <host did>#atgrp, with service auth for aud <host did>#atgrp and lxm org.atgrp.requestJoin",
         expects:
           "{ status: admitted, membership } (an open group, or a waiting invite) or { status: pending, request } (approval), valid under the spec's lexicon; JoinClosed for an invite-only group without an invite",
-        needs: `${JOINING}; ${INVITES}`
+        needs: INVITES
       },
       {
         from: "app",
@@ -273,7 +270,7 @@ export const flows: readonly Flow[] = [
           "the person's repo in the members space, its rev and digest, by service auth from the person",
         expects:
           "accepted: the person is a member whose roles write in members, so the host adds them to its writer set",
-        needs: SPACES
+        needs: null
       }
     ]
   }
