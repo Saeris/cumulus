@@ -426,7 +426,10 @@ describe("writing as the group with a token", () => {
         }
       );
 
-      expect(refused.status).toBe(403);
+      expect(refused).toMatchObject({
+        status: 403,
+        body: { error: "ScopeMissing" }
+      });
     }
 
     // A rule, as an admin's token writes one, at a TID, without saying where.

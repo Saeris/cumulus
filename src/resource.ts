@@ -113,7 +113,7 @@ export const acting = async (
 
   // An app password's session, which this host doesn't have yet.
   if (scheme === "bearer") {
-    throw new XrpcError(401, "InvalidToken", "an unknown or lapsed token");
+    throw new XrpcError(401, "InvalidToken", "the token is invalid");
   }
 
   if (scheme !== "dpop") {

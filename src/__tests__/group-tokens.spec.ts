@@ -99,14 +99,17 @@ describe("a group token", () => {
 
     const scope = String(body["scope"]);
 
-    expect(scope.split(" ")).toEqual(
-      expect.arrayContaining([
-        "atproto",
-        `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.membership&action=read&action=create&action=delete&action=update`,
-        // What admins may do to the space itself, as their roles hold it: `deleteSpace` refuses the members space whatever a scope says.
-        `space:org.atgrp.members?authority=${group}&skey=self&action=read&manage=update&manage=delete`
-      ])
-    );
+    // Exactly as the reference (0.8.0) scopes a founder's token for the members space: the group's own records there, by their roles across the group, each read and written; and what their roles may do to the space itself (`deleteSpace` refuses the members space whatever a scope says).
+    expect(scope.split(" ")).toEqual([
+      "atproto",
+      "blob:image/*",
+      `space:org.atgrp.members?authority=${group}&skey=self&collection=com.atproto.label.record&action=read&action=create&action=delete&action=update`,
+      `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.labeler&action=read&action=create&action=delete&action=update`,
+      `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.membership&action=read&action=create&action=delete&action=update`,
+      `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.role&action=read&action=create&action=delete&action=update`,
+      `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.rule&action=read&action=create&action=delete&action=update`,
+      `space:org.atgrp.members?authority=${group}&skey=self&action=read&manage=update&manage=delete`
+    ]);
     expect(new Date(String(body["expiresAt"])).getTime()).toBeGreaterThan(
       Date.now() + 14 * 60_000
     );
