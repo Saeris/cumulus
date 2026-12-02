@@ -1,0 +1,354 @@
+import type { Account } from "@saeris/terrarium";
+import { chromium, type Browser } from "playwright-core";
+import * as v from "valibot";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { lexicons } from "../lexicons";
+import { consoleSignIn } from "./console-browser";
+import { asMember, exchange, loopbackClient, push } from "./oauth-app";
+import {
+  CONSOLE_URL,
+  createGroup,
+  startSandbox,
+  type Sandbox
+} from "./sandbox";
+
+/**
+ * The spec's second flow: "The group host authenticates the user by acting as an OAuth client to their personal PDS", asking only who they are. The host signs a person in at their own PDS, on either engine, and names them afterwards by a cookie it signed, which every method that takes a person as its caller reads when no service auth is sent. What it must never do is name someone a cookie doesn't: a cookie from a page elsewhere, one it didn't sign, one signed before they signed out, or a sign-in this browser didn't start.
+ */
+
+let sandbox: Sandbox;
+let browser: Browser;
+let alice: Account;
+let carol: Account;
+let group: string;
+
+const SESSION = "__Host-group_host_session";
+const CALLBACK = "http://127.0.0.1/callback";
+const APP = loopbackClient("atproto", CALLBACK);
+
+/** `nsid` asked of the host's console address with `cookie`, and the page's `origin` if one is said: its status and body. */
+const withCookie = async (
+  nsid: string,
+  cookie: string,
+  {
+    params,
+    body,
+    origin
+  }: { params?: Record<string, string>; body?: unknown; origin?: string } = {}
+): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const response = await sandbox.terrarium.fetch(
+    new Request(
+      `${CONSOLE_URL}/xrpc/${nsid}${params === undefined ? "" : `?${new URLSearchParams(params).toString()}`}`,
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          cookie,
+          ...(origin !== undefined && { origin }),
+          ...(body !== undefined && { "content-type": "application/json" })
+        },
+        ...(body !== undefined && { body: JSON.stringify(body) })
+      }
+    )
+  );
+
+  return {
+    status: response.status,
+    body: await response.json<Record<string, unknown>>()
+  };
+};
+
+/** A form posted to the console's `path` with `cookie`, from a page at `origin`, as a browser posts it: its status, where it sends the browser, and the cookies the browser holds after it. */
+const consolePost = async (
+  path: string,
+  cookie: string,
+  origin: string,
+  form: Record<string, string> = {}
+): Promise<{ status: number; location: string | null; cookie: string }> => {
+  const response = await sandbox.terrarium.fetch(
+    new Request(`${CONSOLE_URL}${path}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        cookie,
+        origin,
+        "content-type": "application/x-www-form-urlencoded"
+      },
+      body: new URLSearchParams(form)
+    })
+  );
+  const held = new Map(
+    cookie.split("; ").map((pair) => {
+      const at = pair.indexOf("=");
+
+      return [pair.slice(0, at), pair.slice(at + 1)] as const;
+    })
+  );
+
+  for (const set of response.headers.getSetCookie()) {
+    const [pair = ""] = set.split(";");
+    const at = pair.indexOf("=");
+
+    if (set.includes("Max-Age=0")) {
+      held.delete(pair.slice(0, at));
+    } else {
+      held.set(pair.slice(0, at), pair.slice(at + 1));
+    }
+  }
+
+  return {
+    status: response.status,
+    location: response.headers.get("location"),
+    cookie: [...held].map(([name, value]) => `${name}=${value}`).join("; ")
+  };
+};
+
+const outputIssues = (nsid: string, body: unknown): string[] => {
+  const def = lexicons[nsid]?.["main"];
+  const schema =
+    def?.kind === "definition" && "output" in def
+      ? def.output?.schema
+      : undefined;
+
+  return schema === undefined
+    ? [`no output for ${nsid}`]
+    : (v.safeParse(schema, body).issues ?? []).map(
+        (issue) => `${v.getDotPath(issue) ?? ""}: ${issue.message}`
+      );
+};
+
+describe("signing a person in to the console", () => {
+  beforeAll(async () => {
+    sandbox = await startSandbox({ accounts: ["alice"], reference: ["carol"] });
+    alice = sandbox.accounts["alice"]!;
+    carol = sandbox.accounts["carol"]!;
+
+    const made = await createGroup(sandbox, alice, {
+      handle: "console.cumulus.test",
+      displayName: "Console",
+      joinPolicy: "open"
+    });
+
+    if (!made.ok) {
+      throw new Error(await made.text());
+    }
+
+    group = (await made.json<{ did: string }>()).did;
+    await asMember(sandbox, carol, "org.atgrp.requestJoin", {
+      body: { group }
+    });
+    browser = await chromium.launch();
+  }, 180_000);
+
+  afterAll(async () => {
+    await browser?.close();
+    await sandbox?.dispose();
+  });
+
+  it("serves its client metadata at its client id, a confidential web client's", async () => {
+    const response = await sandbox.terrarium.fetch(
+      new Request(`${CONSOLE_URL}/console/client-metadata.json`)
+    );
+
+    await expect(response.json()).resolves.toMatchObject({
+      client_id: `${CONSOLE_URL}/console/client-metadata.json`,
+      redirect_uris: [`${CONSOLE_URL}/console/callback`],
+      scope: "atproto",
+      token_endpoint_auth_method: "private_key_jwt",
+      token_endpoint_auth_signing_alg: "ES256",
+      dpop_bound_access_tokens: true,
+      jwks: {
+        keys: [{ kty: "EC", crv: "P-256", kid: "console", alg: "ES256" }]
+      }
+    });
+  });
+
+  it("signs a person in at their own PDS, on either engine, and knows them by its cookie alone", async () => {
+    for (const account of [alice, carol]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one browser, one person after the other
+      const { context, cookie } = await consoleSignIn(
+        browser,
+        sandbox,
+        account
+      );
+
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+        const session = (await context.cookies(CONSOLE_URL)).find(
+          ({ name }) => name === SESSION
+        );
+
+        // The console is on https, so its cookie is the console's alone, and unreadable to a page.
+        expect(session).toMatchObject({
+          httpOnly: true,
+          secure: true,
+          sameSite: "Lax",
+          path: "/"
+        });
+
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+        const viewer = await withCookie("org.atgrp.internal.getViewer", cookie);
+
+        expect(viewer).toEqual({
+          status: 200,
+          body: {
+            actor: {
+              did: account.did,
+              handle: account.handle,
+              canCreateGroup: true
+            }
+          }
+        });
+        expect(
+          outputIssues("org.atgrp.internal.getViewer", viewer.body)
+        ).toEqual([]);
+      } finally {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+        await context.close();
+      }
+    }
+  }, 120_000);
+
+  it("knows no one by a cookie from a page elsewhere, or one it didn't sign", async () => {
+    const { context, cookie } = await consoleSignIn(browser, sandbox, alice);
+
+    await context.close();
+
+    await expect(
+      withCookie("org.atgrp.internal.getViewer", cookie, {
+        origin: "https://elsewhere.test"
+      })
+    ).resolves.toEqual({ status: 200, body: {} });
+    await expect(
+      withCookie("org.atgrp.internal.getViewer", cookie, {
+        origin: CONSOLE_URL
+      })
+    ).resolves.toMatchObject({ body: { actor: { did: alice.did } } });
+
+    const forged = cookie.replace(
+      /(?<kept>__Host-group_host_session=[^.]+)\.[^;]+/u,
+      "$<kept>.AAAA"
+    );
+
+    await expect(
+      withCookie("org.atgrp.internal.getViewer", forged)
+    ).resolves.toEqual({
+      status: 200,
+      body: {}
+    });
+  }, 60_000);
+
+  it("approves an app's request as the member its cookie names", async () => {
+    const { context, cookie } = await consoleSignIn(browser, sandbox, carol);
+
+    await context.close();
+
+    const started = await push(sandbox, APP, {
+      redirect_uri: CALLBACK,
+      scope: "atproto"
+    });
+    const shown = await withCookie(
+      "org.atgrp.internal.getAuthorization",
+      cookie,
+      {
+        params: { requestUri: started.requestUri }
+      }
+    );
+
+    // No group named: every group here where she holds a role.
+    expect(shown.body["groups"]).toMatchObject([
+      { did: group, roles: [{ role: "member" }] }
+    ]);
+
+    const approved = await withCookie(
+      "org.atgrp.internal.approveAuthorization",
+      cookie,
+      {
+        body: { requestUri: started.requestUri, group },
+        origin: CONSOLE_URL
+      }
+    );
+    const tokens = await exchange(
+      sandbox,
+      started,
+      new URL(String(approved.body["redirectUrl"])),
+      {
+        client_id: APP,
+        redirect_uri: CALLBACK
+      }
+    );
+
+    expect(tokens.body).toMatchObject({ sub: group, member: carol.did });
+  }, 60_000);
+
+  it("answers a sign-in's return only in the browser that started it", async () => {
+    const response = await sandbox.terrarium.fetch(
+      new Request(
+        `${CONSOLE_URL}/console/callback?state=someone-elses&iss=x&code=y`
+      )
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toBe(
+      "Signing in failed: this browser did not start that sign-in, or it took too long"
+    );
+  });
+
+  it("keeps the account used before when another signs in, switches back to it, and signs out every cookie signed before", async () => {
+    const first = await consoleSignIn(browser, sandbox, alice);
+    const { context, cookie } = await consoleSignIn(browser, sandbox, carol, {
+      context: first.context
+    });
+
+    try {
+      await expect(
+        withCookie("org.atgrp.internal.getViewer", cookie)
+      ).resolves.toMatchObject({
+        body: {
+          actor: { did: carol.did },
+          accounts: [{ did: alice.did, handle: alice.handle }]
+        }
+      });
+
+      const switched = await consolePost(
+        "/console/switch",
+        cookie,
+        CONSOLE_URL,
+        { did: alice.did, back: "/somewhere" }
+      );
+
+      expect({ status: switched.status, to: switched.location }).toEqual({
+        status: 302,
+        to: "/somewhere"
+      });
+
+      const asAlice = switched.cookie;
+
+      await expect(
+        withCookie("org.atgrp.internal.getViewer", asAlice)
+      ).resolves.toMatchObject({
+        body: { actor: { did: alice.did }, accounts: [{ did: carol.did }] }
+      });
+
+      // Signing out from a page elsewhere is refused; from the console's own, it ends every cookie of hers.
+      await expect(
+        consolePost("/console/logout", asAlice, "https://elsewhere.test")
+      ).resolves.toMatchObject({ status: 403 });
+
+      const out = await consolePost("/console/logout", asAlice, CONSOLE_URL);
+
+      expect(out.status).toBe(302);
+      // The browser goes on as carol, and alice's cookie, kept anywhere, names no one.
+      await expect(
+        withCookie("org.atgrp.internal.getViewer", out.cookie)
+      ).resolves.toMatchObject({ body: { actor: { did: carol.did } } });
+      await expect(
+        withCookie("org.atgrp.internal.getViewer", asAlice)
+      ).resolves.toEqual({
+        status: 200,
+        body: {}
+      });
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+});

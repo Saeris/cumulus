@@ -1,11 +1,12 @@
 /**
  * Joining, leaving and reading a group, and a repo host telling a group of a write in one of its spaces: the `org.atgrp.*` membership methods and inbound `com.atproto.space.notifyRepoUpdate`, as the reference group host answers them (`group_join.rs`, `group_members.rs`, `group_api.rs`, `actors.rs`, `authority_api.rs`).
  *
- * A caller is who their service auth says, for this host and the method: their own PDS signs it for them. The console's session cookie, which the reference also takes when no `Authorization` is sent, is the console sign-in's slice: it goes in `caller`, and every method here takes it from there.
+ * A caller is who their service auth says, for this host and the method: their own PDS signs it for them. With no `Authorization` sent, as the reference has it, the console's session cookie names them instead (`src/console.ts`).
  */
 import { isDid, isTid } from "@atcute/lexicons/syntax";
 import { fromBase64 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
+import { consoleCaller } from "./console";
 import { actorView, resolveHandle } from "./did-resolver";
 import type { GroupView, Joined } from "./group";
 import { groupNotFound } from "./group";
@@ -16,21 +17,21 @@ import { spaceAt } from "./rbac";
 import { serviceCaller } from "./service-auth";
 import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
 
-/** The request's `Authorization`, and what each method is told of the host. */
+/** The request's headers (its `Authorization`, and the console's cookie and the page's `Origin`), and what each method is told of the host. */
 export interface Asking {
   readonly env: Env;
   readonly config: Config;
   readonly authorization: string | undefined;
+  readonly headers: Headers;
 }
 
-/** Who calls `lxm`: by their service auth for this host, or none without it. */
+/** Who calls `lxm`: by their service auth for this host, or else the console's session cookie; none without either. */
 export const caller = async (
-  { config, authorization }: Asking,
+  { env, config, authorization, headers }: Asking,
   lxm: string
 ): Promise<string | undefined> =>
-  // The console's session cookie is read here when it arrives, as the reference reads it with no `Authorization` sent.
   authorization === undefined
-    ? undefined
+    ? consoleCaller(env, config, headers)
     : serviceCaller(authorization, {
         lxm,
         serviceDid: config.serviceDid,

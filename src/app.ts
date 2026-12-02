@@ -10,9 +10,18 @@ import { authorize, par, revoke, serverMetadata, token } from "./oauth";
 import {
   approveAuthorization,
   declineAuthorization,
-  getAuthorization
+  getAuthorization,
+  getBrand,
+  getViewer
 } from "./authorization";
 import { configFrom, type Config, type Env } from "./config";
+import {
+  callbackFrom,
+  clientMetadata,
+  login,
+  logout,
+  switchTo
+} from "./console";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import { hostName, isGroupAddress } from "./handles";
 import { checkParams, INPUT_AT_MOST } from "./lexicons";
@@ -104,7 +113,8 @@ const groupNamed = async (
 const asking = (c: Ctx, config: Config): Asking => ({
   env: c.env,
   config,
-  authorization: c.req.header("authorization")
+  authorization: c.req.header("authorization"),
+  headers: c.req.raw.headers
 });
 
 /** A query's parameters, as its lexicon reads and checks them. */
@@ -465,6 +475,11 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "org.atgrp.internal.getViewer": async (c, config) =>
+    c.json(await getViewer(asking(c, config))),
+
+  "org.atgrp.internal.getBrand": (c) => c.json(getBrand()),
+
   "org.atgrp.internal.getAuthorization": async (c, config) =>
     c.json(
       await getAuthorization(
@@ -748,6 +763,32 @@ app.post("/oauth/revoke", async (c) =>
 );
 
 // A group's handle, as its own address answers it: the DID its account is.
+// Signing a person in to the console, as themselves (`src/console.ts`), at the console's address as the reference's console sends `/console/*` on to its host.
+app.get("/console/client-metadata.json", async (c) =>
+  c.json(await clientMetadata(configFrom(c.env)))
+);
+
+app.get("/console/login", async (c) =>
+  login(c.env, configFrom(c.env), new URL(c.req.url))
+);
+
+app.get("/console/callback", async (c) =>
+  callbackFrom(c.env, configFrom(c.env), c.req.raw.headers, new URL(c.req.url))
+);
+
+app.post("/console/switch", async (c) =>
+  switchTo(
+    c.env,
+    configFrom(c.env),
+    c.req.raw.headers,
+    new URLSearchParams(await c.req.text())
+  )
+);
+
+app.post("/console/logout", async (c) =>
+  logout(c.env, configFrom(c.env), c.req.raw.headers)
+);
+
 app.get("/.well-known/atproto-did", async (c) => {
   const name = hostName(new URL(c.req.url).host);
   const group = await hostObject(c.env).find(name);

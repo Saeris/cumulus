@@ -26,6 +26,9 @@ export const HOST = "cumulus.test";
 export const HOST_URL = `https://${HOST}`;
 export const SERVICE_DID = `did:web:${HOST}`;
 export const HANDLE_DOMAIN = ".cumulus.test";
+/** Where the console is (CONSOLE_URL): an OAuth client of people's own PDSes, at a .internal name, as atproto's OAuth servers fetch no client metadata at a .test one. The host is mounted here too, as the reference's console sends /console/* on to its host. */
+export const CONSOLE_HOST = "console.internal";
+export const CONSOLE_URL = `https://${CONSOLE_HOST}`;
 /** A relay the host is told to ask to crawl it: answered here, not by the sandbox. */
 export const RELAY = "https://relay.test";
 
@@ -170,7 +173,7 @@ export const startSandbox = async ({
             ...(workerOptions.bindings as Record<string, unknown> | undefined),
             PUBLIC_URL: HOST_URL,
             HANDLE_DOMAIN,
-            CONSOLE_URL: "https://console.internal",
+            CONSOLE_URL,
             PDS_CRAWLERS: RELAY,
             ...(founders !== undefined && {
               GROUP_FOUNDERS: founders
@@ -221,6 +224,7 @@ export const startSandbox = async ({
   const rpc = await miniflare.getWorker("rpc");
   const local = await miniflare.ready;
   const unmount = mount(terrarium, HOST, miniflare);
+  const unmountConsole = mount(terrarium, CONSOLE_HOST, miniflare);
 
   return {
     terrarium,
@@ -259,6 +263,7 @@ export const startSandbox = async ({
     },
     async dispose() {
       unmount();
+      unmountConsole();
       await miniflare.dispose();
       await terrarium.dispose();
       await rm(dir, { recursive: true, force: true });

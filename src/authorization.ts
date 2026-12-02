@@ -9,7 +9,9 @@ import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { groupNotFound } from "./group";
-import { signedIn, type Asking } from "./membership";
+import { caller, signedIn, type Asking } from "./membership";
+import { consoleOthers } from "./console";
+import { actorView } from "./did-resolver";
 import { clientOf } from "./oauth-clients";
 import { pendingRequest, redirectTo } from "./oauth";
 import { permissionSets } from "./permission-sets";
@@ -256,3 +258,37 @@ export const declineAuthorization = async (
     ])
   };
 };
+
+/** Who is asking, by their service auth or the console's cookie, and whether this host starts groups for them; and the other accounts this browser is signed in to, the one used last first. Nothing, for no one. No `signUpAt`: this host signs no one up. */
+export const getViewer = async (
+  asking: Asking
+): Promise<Record<string, unknown>> => {
+  const { env, config, headers } = asking;
+  const me = await caller(asking, `${INTERNAL}.getViewer`);
+
+  if (me === undefined) {
+    return {};
+  }
+
+  const others = await consoleOthers(env, config, headers, me);
+
+  return {
+    actor: {
+      ...(await actorView(config.plcUrl, me)),
+      canCreateGroup:
+        config.groupFounders.length === 0 || config.groupFounders.includes(me)
+    },
+    ...(others.length > 0 && {
+      accounts: await Promise.all(
+        others.map(async ([did]) => actorView(config.plcUrl, did))
+      )
+    })
+  };
+};
+
+/** How this host shows itself: as the console's own, since it reads none of the reference's branding settings (`SERVICE_NAME`, `LOGO_URL` and the rest). */
+export const getBrand = (): Record<string, unknown> => ({
+  links: {},
+  backgrounds: {},
+  colors: {}
+});
