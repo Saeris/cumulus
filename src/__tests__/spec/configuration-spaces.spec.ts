@@ -146,16 +146,18 @@ describe('the section "Group configuration spaces"', () => {
     const members = membersOf(group.did);
     const held = await readRepo(sandbox, members, group.did, bob);
 
-    // At org.atgrp.members/self: membership, the group's administration (its roles) and, once it has another space, the index.
+    // At org.atgrp.members/self: membership, the group's administration (its roles and labeler) and, once it has another space, the index.
     expect(members).toBe(`at:space/${group.did}/org.atgrp.members/self`);
     expect([...held.keys()]).toEqual(
       expect.arrayContaining([
         `org.atgrp.membership/${alice.did}`,
         `org.atgrp.membership/${bob.did}`,
         "org.atgrp.role/admin",
-        "org.atgrp.role/member"
+        "org.atgrp.role/member",
+        "org.atgrp.labeler/self"
       ])
     );
+    expectSpecRecord("org.atgrp.labeler", held.get("org.atgrp.labeler/self"));
     await make("com.example.forum", "members-test", membersRead);
     await expect(indexed()).resolves.toContain(
       at("com.example.forum", "members-test")
