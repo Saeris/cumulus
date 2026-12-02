@@ -13,7 +13,6 @@ import { groupHandle } from "./handles";
 import type { HostDO } from "./host-do";
 import { checkInput } from "./lexicons";
 import { genesis, publish, tombstone } from "./plc";
-import { serviceCaller } from "./service-auth";
 import { answered, invalid, XrpcError } from "./xrpc";
 
 export const CREATE_GROUP = "org.atgrp.internal.createGroup";
@@ -125,23 +124,19 @@ export const deleteGroup = async (
 };
 
 /**
- * Starts a group for its founder, whose service auth from their own PDS says who they are, the founder its first admin beside the stewards it names: its account, its meta and members spaces, what they hold from its first day, and its declaration when anyone may read its meta. Its DID and its two spaces.
+ * Starts a group for its founder, whom their service auth from their own PDS, or the console's cookie, names (`signedIn`), the founder its first admin beside the stewards it names: its account, its meta and members spaces, what they hold from its first day, and its declaration when anyone may read its meta. Its DID and its two spaces.
  *
  * A group half made is no group: should anything fail once its account exists, the account is deleted, so its handle is free again. Should that fail too, what was asked fails as it did, and the log says why the handle stays taken.
  */
 export const createGroup = async (
   env: Env,
   config: Config,
-  authorization: string | undefined,
+  signedIn: (lxm: string) => Promise<string>,
   body: unknown
 ): Promise<{ did: string; meta: string; members: string }> => {
   checkInput(CREATE_GROUP, body);
 
-  const founder = await serviceCaller(authorization, {
-    lxm: CREATE_GROUP,
-    serviceDid: config.serviceDid,
-    plcUrl: config.plcUrl
-  });
+  const founder = await signedIn(CREATE_GROUP);
 
   if (
     config.groupFounders.length > 0 &&

@@ -1,6 +1,8 @@
 /**
  * Signing an app in as a group, from the member's side, as the reference group host answers it (`authorization.rs`): the console's approval page reads the request (`getAuthorization`), the member picks the group, and approves (`approveAuthorization`) or declines (`declineAuthorization`). The member is whoever their own service auth or the console's cookie names, so who signed an app in is never a guess, and the grant is theirs: it ends when they are put out.
  *
+ * An app that asks to make a group (`prompt=create`, the spec's "Creating a group") is answered the same way, but only for a group made since it asked, which the approval page makes first with `createGroup`, the member its founder: the session it gets is the new group's. The spec says no more of how the group is named, so its handle and name are the page's to ask the member, as `createGroup` takes them.
+ *
  * What the app gets is narrowed to what the member's roles allow at approval (`src/narrow.ts`), in the group's object, and made concrete there. The request waits in the host's object (`src/requests.ts`) until it is answered: the group keeps the code first, then the request is taken, so a request approved twice, or once and declined, gives one answer.
  */
 import type { Config, Env } from "./config";
@@ -66,6 +68,14 @@ const namedGroup = async (
 
   return found?.status === "active" ? found.did : undefined;
 };
+
+/** Whether `group` was made since `request` was pushed: for an app that asked to make one (`prompt=create`), the only kind of group it may be approved for. */
+const madeFor = async (
+  env: Env,
+  request: Pushed,
+  group: string
+): Promise<boolean> =>
+  ((await hostObject(env).createdAt(group)) ?? 0) >= request.createdAt;
 
 /** Whether `url`, which a client's metadata names as its home page or logo, may be shown for the client `id`: https (http too, for a host on http) on the client id's own origin, with no credentials or fragment. */
 const shown = (id: string, url: unknown, httpHere: boolean): boolean => {
@@ -142,8 +152,16 @@ export const getAuthorization = async (
     () => ({})
   );
   const named = await namedGroup(env, request);
-  const groups =
-    named === undefined ? await hostObject(env).groupsOf(me) : [named];
+  const creating = request.parameters.prompt === "create";
+  const theirs =
+    named === undefined || creating
+      ? await hostObject(env).groupsOf(me)
+      : [named];
+  const made = await Promise.all(
+    theirs.map(async (group) => madeFor(env, request, group))
+  );
+  // An app making a group is offered only a group made for it.
+  const groups = theirs.filter((_, index) => !creating || made[index] === true);
   const sets = await permissionSets(env, config, asked);
   const offered = await Promise.all(
     groups.map(async (group) =>
@@ -162,7 +180,9 @@ export const getAuthorization = async (
     requested: asked.map((scope) => ({ scope })),
     labels: labels([...asked, ...granted], sets),
     groups: offered,
-    ...(hint !== undefined && { loginHint: hint })
+    ...(hint !== undefined && { loginHint: hint }),
+    // cumulus's own: the app asked to make a group (`prompt=create`), which the page makes with createGroup before approving for it.
+    ...(creating && { prompt: "create" })
   };
 };
 
@@ -195,6 +215,15 @@ export const approveAuthorization = async (
 
   if (named !== undefined && named !== group) {
     throw forbidden("the app asked to sign in as another group");
+  }
+
+  if (
+    request.parameters.prompt === "create" &&
+    !(await madeFor(env, request, group))
+  ) {
+    throw forbidden(
+      "the app asked to make a group: approve it for a group made since it asked"
+    );
   }
 
   const asked = requested(request);

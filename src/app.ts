@@ -36,6 +36,7 @@ import {
   listMembers,
   notifyRepoUpdate,
   requestJoin,
+  signedIn,
   type Asking
 } from "./membership";
 import { recordJson } from "./repo/records";
@@ -526,7 +527,7 @@ const procedures: Readonly<Record<string, Method>> = {
       await createGroup(
         c.env,
         config,
-        c.req.header("authorization"),
+        async (lxm) => signedIn(asking(c, config), lxm),
         await input(c)
       )
     ),

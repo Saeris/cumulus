@@ -3,7 +3,9 @@ import { chromium, type Browser } from "playwright-core";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
+import { asGroup } from "./as-group";
 import { consoleSignIn } from "./console-browser";
+import { expectSpecRecord } from "./spec/conforms";
 import { asMember, exchange, loopbackClient, push } from "./oauth-app";
 import {
   CONSOLE_URL,
@@ -278,6 +280,110 @@ describe("signing a person in to the console", () => {
     );
 
     expect(tokens.body).toMatchObject({ sub: group, member: carol.did });
+  }, 60_000);
+
+  // The spec's "Creating a group": the app starts the OAuth flow with prompt=create, the host authenticates the creator at their PDS, makes the group, and the app gets the new group's session.
+  it("makes a group for an app that asks with prompt=create, and gives it the new group's session", async () => {
+    const scope = "atproto include:org.atgrp.authManageAdmin";
+    const app = loopbackClient(scope, CALLBACK);
+    const { context, cookie } = await consoleSignIn(browser, sandbox, carol);
+
+    await context.close();
+
+    const started = await push(sandbox, app, {
+      redirect_uri: CALLBACK,
+      scope,
+      prompt: "create"
+    });
+    const before = await withCookie(
+      "org.atgrp.internal.getAuthorization",
+      cookie,
+      {
+        params: { requestUri: started.requestUri }
+      }
+    );
+
+    // Not a group she was in before it asked: none yet.
+    expect(before.body).toMatchObject({ prompt: "create", groups: [] });
+    // A field of cumulus's own, which a client reading the reference's lexicon passes over.
+    expect(
+      outputIssues("org.atgrp.internal.getAuthorization", before.body)
+    ).toEqual([]);
+    await expect(
+      withCookie("org.atgrp.internal.approveAuthorization", cookie, {
+        body: { requestUri: started.requestUri, group },
+        origin: CONSOLE_URL
+      })
+    ).resolves.toMatchObject({ status: 403, body: { error: "Forbidden" } });
+
+    // The approval page makes the group, she its founder, by her cookie.
+    const made = await withCookie("org.atgrp.internal.createGroup", cookie, {
+      body: { handle: "made.cumulus.test", displayName: "Made For It" },
+      origin: CONSOLE_URL
+    });
+
+    expect(made.status).toBe(200);
+
+    const created = String(made.body["did"]);
+    const shown = await withCookie(
+      "org.atgrp.internal.getAuthorization",
+      cookie,
+      {
+        params: { requestUri: started.requestUri }
+      }
+    );
+
+    expect(shown.body["groups"]).toMatchObject([
+      {
+        did: created,
+        roles: [{ role: "admin" }, { role: "member" }],
+        withheld: []
+      }
+    ]);
+
+    const approved = await withCookie(
+      "org.atgrp.internal.approveAuthorization",
+      cookie,
+      {
+        body: { requestUri: started.requestUri, group: created },
+        origin: CONSOLE_URL
+      }
+    );
+    const tokens = await exchange(
+      sandbox,
+      started,
+      new URL(String(approved.body["redirectUrl"])),
+      {
+        client_id: app,
+        redirect_uri: CALLBACK
+      }
+    );
+
+    expect(tokens.body).toMatchObject({ sub: created, member: carol.did });
+
+    // The session writes as the new group: its about record, as the spec has one.
+    const about = {
+      $type: "org.atgrp.about",
+      displayName: "Made For It, Renamed"
+    };
+
+    expectSpecRecord("org.atgrp.about", about);
+    await expect(
+      asGroup(
+        sandbox,
+        { token: String(tokens.body["access_token"]), key: started.key },
+        "com.atproto.space.putRecord",
+        {
+          body: {
+            repo: created,
+            space: `at:space/${created}/org.atgrp.meta/self`,
+            collection: "org.atgrp.about",
+            rkey: "self",
+            record: about
+          }
+        }
+      )
+    ).resolves.toMatchObject({ status: 200 });
   }, 60_000);
 
   it("answers a sign-in's return only in the browser that started it", async () => {
