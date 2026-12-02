@@ -5,7 +5,13 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import { Hono, type Context } from "hono";
 import manifest from "../package.json";
-import { getGroupAuth, getSession, manageSpace, revoke } from "./as-group";
+import { getGroupAuth, getSession, manageSpace } from "./as-group";
+import { authorize, par, revoke, serverMetadata, token } from "./oauth";
+import {
+  approveAuthorization,
+  declineAuthorization,
+  getAuthorization
+} from "./authorization";
 import { configFrom, type Config, type Env } from "./config";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import { hostName, isGroupAddress } from "./handles";
@@ -459,6 +465,14 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "org.atgrp.internal.getAuthorization": async (c, config) =>
+    c.json(
+      await getAuthorization(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getAuthorization")
+      )
+    ),
+
   "org.atgrp.listJoinRequests": async (c, config) =>
     c.json(
       await listJoinRequests(
@@ -506,6 +520,12 @@ const procedures: Readonly<Record<string, Method>> = {
     c.json(
       await getGroupAuth(c.env, config, c.req.raw.headers, await input(c))
     ),
+
+  "org.atgrp.internal.approveAuthorization": async (c, config) =>
+    c.json(await approveAuthorization(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.declineAuthorization": async (c, config) =>
+    c.json(await declineAuthorization(asking(c, config), await input(c))),
 
   "org.atgrp.requestJoin": async (c, config) =>
     c.json(await requestJoin(asking(c, config), await input(c))),
@@ -707,14 +727,25 @@ app.get("/.well-known/oauth-protected-resource", (c) => {
   });
 });
 
-// Ending a token: answered the same whether it ended one or not.
-app.post("/oauth/revoke", async (c) => {
-  const form = await c.req.formData().catch(() => new FormData());
+// The host as its groups' authorization server (`src/oauth.ts`).
+app.get("/.well-known/oauth-authorization-server", (c) =>
+  c.json(serverMetadata(configFrom(c.env)))
+);
 
-  await revoke(c.env, configFrom(c.env), form);
+app.post("/oauth/par", async (c) => par(c.env, configFrom(c.env), c.req.raw));
 
-  return c.json({});
-});
+app.get("/oauth/authorize", async (c) =>
+  authorize(c.env, configFrom(c.env), new URL(c.req.url))
+);
+
+app.post("/oauth/token", async (c) =>
+  token(c.env, configFrom(c.env), c.req.raw)
+);
+
+// Ending a grant: answered the same whether it ended one or not.
+app.post("/oauth/revoke", async (c) =>
+  revoke(c.env, configFrom(c.env), c.req.raw)
+);
 
 // A group's handle, as its own address answers it: the DID its account is.
 app.get("/.well-known/atproto-did", async (c) => {

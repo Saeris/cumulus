@@ -20,7 +20,8 @@ const members = {
 };
 
 describe("the group's permission sets", () => {
-  it("are read as the permissions their lexicons list", () => {
+  // The standard's own lexicons, not the reference host's copies, which add its `org.atgrp.internal.*` methods: a set is the spec's upper bound on what an app may be given, and an internal method is never part of it.
+  it("are read as the permissions the spec's lexicons list", () => {
     expect(setOf("include:org.atgrp.authManageMembers")).toBeDefined();
     // Another app's set isn't the host's to read here, nor one with an audience.
     expect(setOf("include:com.example.authFull")).toBeUndefined();
@@ -31,9 +32,10 @@ describe("the group's permission sets", () => {
       "space:org.atgrp.members?authority=self&skey=self&collection=org.atgrp.membership&action=read&action=create&action=update&action=delete",
       "space:org.atgrp.inbox?authority=*&skey=self&collection=org.atgrp.invite&action=read_self&action=create&action=update&action=delete",
       "rpc:org.atgrp.listJoinRequests?aud=*",
-      "rpc:org.atgrp.denyJoinRequest?aud=*",
-      "rpc:org.atgrp.internal.listInvites?aud=*"
+      "rpc:org.atgrp.denyJoinRequest?aud=*"
     ]);
+    // authParticipate is the spec's too, for a person's own sessions.
+    expect(setOf("include:org.atgrp.authParticipate")).toBeDefined();
   });
 
   it("list a permission that both writes and manages as two, the second only reading and managing", () => {

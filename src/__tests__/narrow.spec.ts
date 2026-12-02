@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vite-plus/test";
+import { narrow, type Holding, type Room } from "../narrow";
+import type { Action } from "../rbac";
+import type { OtherSet } from "../scopes";
+
+/**
+ * Narrowing is the first of the spec's two checks: "A user can authorize a permission only if their roles grant it." What an app asks for is an upper bound, and it gets the parts the approving member's roles hold, never more and never a refusal for asking: these pin what each kind of scope gives to whom, as the reference host (`oauth_scope.rs`) gives it.
+ */
+
+const GROUP = "did:plc:club";
+const crud = (): Set<string> => new Set(["create", "update", "delete"]);
+
+const room = (
+  kind: string,
+  writable: [string, Set<string>][] = [],
+  manages: string[] = []
+): Room => ({
+  kind,
+  skey: "self",
+  readable: true,
+  writable: new Map(writable),
+  manages: new Set(manages)
+});
+
+const holding = (
+  actions: readonly Action[],
+  rooms: readonly Room[],
+  repo: readonly string[] = []
+): Holding => ({
+  group: GROUP,
+  actions: new Set(actions),
+  repo,
+  rooms,
+  forHost: (aud) =>
+    aud === "did:web:cumulus.test" || aud.startsWith("did:web:cumulus.test#")
+});
+
+const LABEL = "com.atproto.label.record";
+
+/** What an admin holds of a fresh group: every action, every own record in both spaces. */
+const admin = holding(
+  [
+    "admit",
+    "eject",
+    "group.configure",
+    "invite",
+    "label",
+    "mod.read",
+    "mod.resolve",
+    "role.assign",
+    "space.configure",
+    "space.create",
+    "space.delete"
+  ],
+  [
+    room(
+      "org.atgrp.meta",
+      [
+        ["org.atgrp.about", crud()],
+        ["org.atgrp.config", crud()],
+        [LABEL, crud()]
+      ],
+      ["update", "delete"]
+    ),
+    room(
+      "org.atgrp.members",
+      [
+        ["org.atgrp.rule", crud()],
+        ["org.atgrp.labeler", crud()],
+        ["org.atgrp.role", crud()],
+        ["org.atgrp.membership", crud()],
+        [LABEL, crud()]
+      ],
+      ["update", "delete"]
+    )
+  ],
+  ["*"]
+);
+
+/** A moderator: labels in both spaces, ejecting members, and the moderation queue. */
+const moderator = holding(
+  ["eject", "mod.read", "mod.resolve"],
+  [
+    room("org.atgrp.meta", [[LABEL, crud()]]),
+    room("org.atgrp.members", [
+      [LABEL, crud()],
+      ["org.atgrp.membership", new Set(["delete"])]
+    ])
+  ]
+);
+
+/** A plain member: reads both spaces, writes nothing as the group. */
+const member = holding([], [room("org.atgrp.meta"), room("org.atgrp.members")]);
+
+const none: ReadonlyMap<string, OtherSet> = new Map();
+
+describe("narrowing what an app asks for to what the approving member holds", () => {
+  it("keeps atproto always, and gives a set whole only to roles that hold all of it", () => {
+    const asked = ["atproto", "include:org.atgrp.authManageAdmin"];
+
+    expect(narrow(admin, asked, none)).toEqual(asked);
+    // All a moderator holds of the admin set is the moderation set, so that is what they give, by name.
+    expect(narrow(moderator, asked, none)).toEqual([
+      "atproto",
+      "include:org.atgrp.authModerate"
+    ]);
+    expect(narrow(member, asked, none)).toEqual(["atproto"]);
+  });
+
+  it("gives the spec's methods only to roles holding the action each asks, and never a host's own", () => {
+    const asked = [
+      "atproto",
+      "rpc:org.atgrp.listJoinRequests?aud=*",
+      "rpc:org.atgrp.mod.querySubjects?aud=did:web:cumulus.test%23atgrp",
+      "rpc:org.atgrp.mod.querySubjects?aud=did:web:elsewhere.test%23atgrp",
+      "rpc:org.atgrp.internal.getGroup?aud=*"
+    ];
+
+    expect(narrow(admin, asked, none)).toEqual(asked.slice(0, 3));
+    expect(narrow(moderator, asked, none)).toEqual(["atproto", asked[2]]);
+  });
+
+  it("gives reads of a space the roles read, writes only as far as they write, and files only beside a write", () => {
+    const asked = [
+      "atproto",
+      "space:org.atgrp.meta?action=read",
+      "space:org.atgrp.members?collection=org.atgrp.rule",
+      "space:com.example.forum?action=read",
+      "blob:image/*"
+    ];
+
+    expect(narrow(admin, asked, none)).toEqual(asked);
+    // A member reads both spaces; a space the group hasn't made yet is read only as each credential later allows. They write nothing, so they give no files.
+    expect(narrow(member, asked, none)).toEqual([
+      "atproto",
+      "space:org.atgrp.meta?action=read",
+      "space:com.example.forum?action=read"
+    ]);
+  });
+
+  it("gives the group's repo, other services and the account only to roles that may write all of the repo", () => {
+    const asked = [
+      "atproto",
+      "repo:com.example.post",
+      "rpc:app.bsky.feed.getTimeline?aud=did:web:api.bsky.app%23bsky_appview",
+      "transition:generic",
+      "identity:*",
+      "account:email"
+    ];
+    const poster = holding([], [], ["com.example.post"]);
+
+    expect(narrow(admin, asked, none)).toEqual(asked.slice(0, 4));
+    expect(narrow(poster, asked, none)).toEqual([
+      "atproto",
+      "repo:com.example.post"
+    ]);
+  });
+
+  it("makes space scopes of every type one for each space the roles read", () => {
+    expect(narrow(member, ["atproto", "space:*?action=read"], none)).toEqual([
+      "atproto",
+      `space:org.atgrp.meta?authority=${GROUP}&skey=self&action=read`,
+      `space:org.atgrp.members?authority=${GROUP}&skey=self&action=read`
+    ]);
+  });
+
+  it("gives another app's set whole to roles that write all its collections, and its parts to those that write some", () => {
+    const scope = "include:com.example.authPosts";
+    const sets = new Map<string, OtherSet>([
+      [
+        scope,
+        {
+          type: "permission-set",
+          permissions: [
+            {
+              type: "permission",
+              resource: "repo",
+              collection: ["com.example.post", "com.example.like"]
+            }
+          ]
+        } as unknown as OtherSet
+      ]
+    ]);
+    const poster = holding([], [], ["com.example.post"]);
+
+    expect(narrow(admin, ["atproto", scope], sets)).toEqual(["atproto", scope]);
+    expect(narrow(poster, ["atproto", scope], sets)).toEqual([
+      "atproto",
+      "repo:com.example.post"
+    ]);
+    expect(narrow(member, ["atproto", scope], sets)).toEqual(["atproto"]);
+  });
+});

@@ -28,6 +28,11 @@ import role from "../lexicons/org/atgrp/role.json";
 import rule from "../lexicons/org/atgrp/rule.json";
 import space from "../lexicons/org/atgrp/space.json";
 import getGroupAuth from "../lexicons/org/atgrp/internal/getGroupAuth.json";
+import approveAuthorization from "../lexicons/org/atgrp/internal/approveAuthorization.json";
+import declineAuthorization from "../lexicons/org/atgrp/internal/declineAuthorization.json";
+import getAuthorization from "../lexicons/org/atgrp/internal/getAuthorization.json";
+import getBrand from "../lexicons/org/atgrp/internal/getBrand.json";
+import getViewer from "../lexicons/org/atgrp/internal/getViewer.json";
 import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
 import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
 import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
@@ -73,6 +78,11 @@ export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
   getGroupAuth,
+  approveAuthorization,
+  declineAuthorization,
+  getAuthorization,
+  getBrand,
+  getViewer,
   labelRecord,
   managedspacePolicy,
   memberspacePolicy,

@@ -16,6 +16,7 @@ import {
 } from "./events";
 import { blob, integer, text } from "./sql";
 import type { Pending } from "./repo/engine";
+import { Requests, type Pushed, type Spend } from "./requests";
 import { invalid } from "./xrpc";
 
 /** How long a handle is held for a group being made, before it is free again. */
@@ -77,11 +78,13 @@ const registered = (row: Record<string, SqlStorageValue>): Registered => ({
 
 export class HostDO extends DurableObject<Env> {
   readonly #sql: SqlStorage;
+  readonly #requests: Requests;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#sql = ctx.storage.sql;
     this.#sql.exec(SCHEMA);
+    this.#requests = new Requests(ctx.storage.sql);
 
     // The relays asked to read the firehose as the host first wakes, and every 20 minutes after: a relay that stopped reading reads again only when asked.
     void ctx.blockConcurrencyWhile(async () => {
@@ -203,6 +206,67 @@ export class HostDO extends DurableObject<Env> {
       )
       .toArray()
       .map(registered);
+  }
+
+  // ── Signing in (`src/requests.ts`) ─────────────────────────────────
+
+  /** Keeps a pushed request, once what it may use once is spent: whether it was, `false` for a proof or assertion used before. */
+  pushRequest(pushed: Pushed, spends: readonly Spend[], now: number): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      if (!this.#requests.spend(spends, now)) {
+        return false;
+      }
+
+      this.#requests.push(pushed, now);
+
+      return true;
+    });
+  }
+
+  pendingRequest(id: string, now: number): Pushed | undefined {
+    return this.#requests.pending(id, now);
+  }
+
+  takeRequest(id: string, now: number): boolean {
+    return this.#requests.take(id, now);
+  }
+
+  putLogin(
+    state: string,
+    pending: string,
+    started: number,
+    lapsed: number
+  ): void {
+    this.#requests.putLogin(state, pending, started, lapsed);
+  }
+
+  takeLogin(state: string): { pending: string; started: number } | undefined {
+    return this.#requests.takeLogin(state);
+  }
+
+  signOut(did: string, at: number): void {
+    this.#requests.signOut(did, at);
+  }
+
+  signedOut(did: string): number | undefined {
+    return this.#requests.signedOut(did);
+  }
+
+  lexicon(nsid: string, since: number): string | null | undefined {
+    return this.#requests.lexicon(nsid, since);
+  }
+
+  keepLexicon(nsid: string, doc: string | null, now: number): void {
+    this.#requests.keepLexicon(nsid, doc, now);
+  }
+
+  /** When the group `did` was made here, in milliseconds since the epoch. */
+  createdAt(did: string): number | undefined {
+    const [row] = this.#sql
+      .exec("SELECT created_at FROM grp WHERE did = ?", did)
+      .toArray();
+
+    return row === undefined ? undefined : Date.parse(text(row["created_at"]));
   }
 
   /** The groups here, switched on, that `member` is in, by DID. */

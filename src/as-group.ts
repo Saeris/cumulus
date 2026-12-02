@@ -1,10 +1,10 @@
 /**
- * Acting as the group with a token, over HTTP, as the reference group host answers it (`group_tokens.rs`, `token_writes.rs`, `oauth.rs`): `org.atgrp.internal.getGroupAuth`, which gives a member a token for the group; `com.atproto.server.getSession`, which says who a token acts as; and `/oauth/revoke`, which ends one.
+ * Acting as the group with a token, over HTTP, as the reference group host answers it (`group_tokens.rs`, `token_writes.rs`): `org.atgrp.internal.getGroupAuth`, which gives a member a token for the group; and `com.atproto.server.getSession`, which says who a token acts as. Ending one is `/oauth/revoke`'s (`src/oauth.ts`).
  */
 import type { Config, Env } from "./config";
 import { random, sha256 } from "./dpop";
 import { groupNotFound } from "./group";
-import { groupOfToken, tokenFor } from "./grants";
+import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { spaceAt } from "./rbac";
@@ -103,25 +103,6 @@ export const getSession = async (
     active,
     ...(!active && { status: found?.status ?? "deleted" })
   };
-};
-
-/** Ends the grant of the token a form names (RFC 7009): answered the same whether there was one or not. */
-export const revoke = async (
-  env: Env,
-  config: Config,
-  form: FormData
-): Promise<void> => {
-  const token = form.get("token");
-
-  if (typeof token !== "string") {
-    return;
-  }
-
-  const group = await groupOfToken(config.rotationKey, token);
-
-  if (group !== undefined) {
-    await groupObject(env, group).revokeToken(await sha256(token));
-  }
 };
 
 /** `com.atproto.space.createSpace`, `updateSpace` or `deleteSpace`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */

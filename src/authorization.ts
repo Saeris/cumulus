@@ -1,0 +1,258 @@
+/**
+ * Signing an app in as a group, from the member's side, as the reference group host answers it (`authorization.rs`): the console's approval page reads the request (`getAuthorization`), the member picks the group, and approves (`approveAuthorization`) or declines (`declineAuthorization`). The member is whoever their own service auth or the console's cookie names, so who signed an app in is never a guess, and the grant is theirs: it ends when they are put out.
+ *
+ * What the app gets is narrowed to what the member's roles allow at approval (`src/narrow.ts`), in the group's object, and made concrete there. The request waits in the host's object (`src/requests.ts`) until it is answered: the group keeps the code first, then the request is taken, so a request approved twice, or once and declined, gives one answer.
+ */
+import type { Config, Env } from "./config";
+import { sha256 } from "./dpop";
+import { tokenFor } from "./grants";
+import { groupObject, hostObject } from "./groups";
+import { checkInput } from "./lexicons";
+import { groupNotFound } from "./group";
+import { signedIn, type Asking } from "./membership";
+import { clientOf } from "./oauth-clients";
+import { pendingRequest, redirectTo } from "./oauth";
+import { permissionSets } from "./permission-sets";
+import type { Pushed } from "./requests";
+import { permissionSetOf, type OtherSet } from "./scopes";
+import { answered, XrpcError } from "./xrpc";
+
+const INTERNAL = "org.atgrp.internal";
+
+const expired = (): XrpcError =>
+  new XrpcError(
+    400,
+    "ExpiredRequest",
+    "this sign-in request has expired; go back to the app and try again"
+  );
+
+const forbidden = (message: string): XrpcError =>
+  new XrpcError(403, "Forbidden", message);
+
+/** The request `requestUri` names, while it waits on a member, or `ExpiredRequest`. */
+const pending = async (env: Env, requestUri: string): Promise<Pushed> => {
+  const found = await pendingRequest(env, requestUri);
+
+  if (found === undefined) {
+    throw expired();
+  }
+
+  return found;
+};
+
+/** What the request asks for, each scope. */
+const requested = (request: Pushed): string[] =>
+  request.parameters.scope.split(" ");
+
+/** The group an app named in its `login_hint`, by handle or DID, if it is one here and switched on. */
+const namedGroup = async (
+  env: Env,
+  request: Pushed
+): Promise<string | undefined> => {
+  const hint = request.parameters.login_hint;
+
+  if (hint === undefined) {
+    return undefined;
+  }
+
+  const found = await hostObject(env).find(
+    hint
+      .replace(/^at:\/\//u, "")
+      .replace(/^@/u, "")
+      .toLowerCase()
+  );
+
+  return found?.status === "active" ? found.did : undefined;
+};
+
+/** Whether `url`, which a client's metadata names as its home page or logo, may be shown for the client `id`: https (http too, for a host on http) on the client id's own origin, with no credentials or fragment. */
+const shown = (id: string, url: unknown, httpHere: boolean): boolean => {
+  if (typeof url !== "string") {
+    return false;
+  }
+
+  try {
+    const at = new URL(url);
+    const client = new URL(id);
+
+    return (
+      (at.protocol === "https:" || (httpHere && at.protocol === "http:")) &&
+      at.username === "" &&
+      at.password === "" &&
+      at.hash === "" &&
+      at.origin === client.origin
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** The app as the approval page names it: its id, and its name and home page, as its metadata says. Its logo is left out: the reference draws it from `/img/app`, which this host doesn't serve. */
+const appView = (
+  config: Config,
+  id: string,
+  metadata: Readonly<Record<string, unknown>>
+): Record<string, unknown> => {
+  const httpHere = config.publicUrl.startsWith("http://");
+  const name = metadata["client_name"];
+  const uri = metadata["client_uri"];
+
+  return {
+    clientId: id,
+    ...(typeof name === "string" && { name }),
+    ...(shown(id, uri, httpHere) && { uri })
+  };
+};
+
+/** What each permission set among `scopes`, the standard's or another app's in `sets`, is called and says it is for, once each. */
+const labels = (
+  scopes: readonly string[],
+  sets: Readonly<Record<string, OtherSet>>
+): Array<Record<string, unknown>> =>
+  [...new Set(scopes)].flatMap((scope) => {
+    const set: { title?: unknown; detail?: unknown } | undefined =
+      permissionSetOf(scope) ?? sets[scope];
+
+    return set === undefined || typeof set.detail !== "string"
+      ? []
+      : [
+          {
+            scope,
+            ...(typeof set.title === "string" && { title: set.title }),
+            text: set.detail
+          }
+        ];
+  });
+
+/**
+ * An app's pending request to sign in as a group, as the caller would approve it: the app, what it asked for, and the groups they may sign it in as (the one its `login_hint` names, or every group here where they hold a role), each with what their roles there would let it do.
+ */
+export const getAuthorization = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<Record<string, unknown>> => {
+  const { env, config } = asking;
+  const me = await signedIn(asking, `${INTERNAL}.getAuthorization`);
+  const request = await pending(env, String(params["requestUri"]));
+  const asked = requested(request);
+  const metadata = await clientOf(request.clientId).then(
+    ({ metadata: theirs }) => theirs,
+    () => ({})
+  );
+  const named = await namedGroup(env, request);
+  const groups =
+    named === undefined ? await hostObject(env).groupsOf(me) : [named];
+  const sets = await permissionSets(env, config, asked);
+  const offered = await Promise.all(
+    groups.map(async (group) =>
+      answered(
+        groupObject(env, group).offer(me, asked, sets, config.serviceDid)
+      )
+    )
+  );
+  const granted = offered.flatMap((group) =>
+    group.granted.map((one) => one.scope)
+  );
+  const hint = request.parameters.login_hint;
+
+  return {
+    client: appView(config, request.clientId, metadata),
+    requested: asked.map((scope) => ({ scope })),
+    labels: labels([...asked, ...granted], sets),
+    groups: offered,
+    ...(hint !== undefined && { loginHint: hint })
+  };
+};
+
+/**
+ * Approves an app's pending request to sign in as a group: it gets what the caller's roles there allow of what it asked, and the grant is theirs. The URL to send the browser back to the app with, carrying the code.
+ */
+export const approveAuthorization = async (
+  asking: Asking,
+  body: unknown
+): Promise<{ redirectUrl: string }> => {
+  const lxm = `${INTERNAL}.approveAuthorization`;
+
+  checkInput(lxm, body);
+
+  const { env, config } = asking;
+  const me = await signedIn(asking, lxm);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked both are there
+  const { requestUri, group } = body as { requestUri: string; group: string };
+  const request = await pending(env, requestUri);
+  const found = await hostObject(env).find(group);
+  const named = await namedGroup(env, request);
+
+  if (found?.did !== group) {
+    throw groupNotFound();
+  }
+
+  if (found.status !== "active") {
+    throw new XrpcError(400, "RepoDeactivated", `${group} is deactivated`);
+  }
+
+  if (named !== undefined && named !== group) {
+    throw forbidden("the app asked to sign in as another group");
+  }
+
+  const asked = requested(request);
+  const sets = await permissionSets(env, config, asked);
+  const code = await tokenFor(config.rotationKey, group);
+  const now = Date.now();
+
+  await answered(
+    groupObject(env, group).approve({
+      member: me,
+      requested: asked,
+      sets,
+      serviceDid: config.serviceDid,
+      codeHash: await sha256(code),
+      code: {
+        clientId: request.clientId,
+        clientAuth: request.clientAuth,
+        redirectUri: request.parameters.redirect_uri,
+        codeChallenge: request.parameters.code_challenge,
+        dpopJkt: request.parameters.dpop_jkt
+      },
+      now
+    })
+  );
+
+  // Answered once: a request approved or declined meanwhile gives no code here, and the one kept lapses unexchanged.
+  if (!(await hostObject(env).takeRequest(request.id, now))) {
+    throw expired();
+  }
+
+  return {
+    redirectUrl: redirectTo(config, request.parameters, [["code", code]])
+  };
+};
+
+/** Declines an app's pending request: the URL to send the browser back to it with, carrying `access_denied`. */
+export const declineAuthorization = async (
+  asking: Asking,
+  body: unknown
+): Promise<{ redirectUrl: string }> => {
+  const lxm = `${INTERNAL}.declineAuthorization`;
+
+  checkInput(lxm, body);
+
+  const { env, config } = asking;
+
+  await signedIn(asking, lxm);
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is there
+  const { requestUri } = body as { requestUri: string };
+  const request = await pending(env, requestUri);
+
+  if (!(await hostObject(env).takeRequest(request.id, Date.now()))) {
+    throw expired();
+  }
+
+  return {
+    redirectUrl: redirectTo(config, request.parameters, [
+      ["error", "access_denied"],
+      ["error_description", "the request was declined"]
+    ])
+  };
+};

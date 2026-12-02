@@ -24,7 +24,7 @@ export interface Asking {
 }
 
 /** Who calls `lxm`: by their service auth for this host, or none without it. */
-const caller = async (
+export const caller = async (
   { config, authorization }: Asking,
   lxm: string
 ): Promise<string | undefined> =>
@@ -38,7 +38,10 @@ const caller = async (
       });
 
 /** Who calls `lxm`, who must say. */
-const signedIn = async (asking: Asking, lxm: string): Promise<string> => {
+export const signedIn = async (
+  asking: Asking,
+  lxm: string
+): Promise<string> => {
   const who = await caller(asking, lxm);
 
   if (who === undefined) {

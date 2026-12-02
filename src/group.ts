@@ -47,7 +47,14 @@ import {
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
 import { manageScope, ownScopes, scopesFor } from "./group-tokens";
-import { covers, expanded, Permissions, type SpaceAt } from "./scopes";
+import { managing, narrow, type Holding, type Room } from "./narrow";
+import {
+  covers,
+  expanded,
+  Permissions,
+  type OtherSets,
+  type SpaceAt
+} from "./scopes";
 import {
   holdsAnything,
   type JoinRequest,
@@ -462,6 +469,16 @@ const escalates = (
     }
   }
 };
+
+/** A group as the approval page shows it: `getAuthorization`'s `group`. */
+export interface Offered {
+  readonly did: string;
+  readonly handle: string;
+  readonly roles: Array<{ role: string }>;
+  readonly granted: Array<{ scope: string }>;
+  readonly withheld: Array<{ scope: string }>;
+  readonly displayName?: string;
+}
 
 export class Group {
   readonly #repo: Repo;
@@ -1005,6 +1022,107 @@ export class Group {
     }
 
     return out;
+  }
+
+  /**
+   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the public-repo collections they write, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
+   */
+  holding(member: string, forHost: (aud: string) => boolean): Holding {
+    const group = this.#active();
+    const roles = this.roles(group, member);
+    const granted = this.grants(group);
+    const actions = new Set(actionsFor(granted, roles));
+    const rooms = this.#spaces.uris().flatMap((uri): Room[] => {
+      const policy = this.policy(uri);
+
+      if (policy === undefined) {
+        return [];
+      }
+
+      const writable = policy.writes(roles);
+      const add = (more: Writes): void => {
+        for (const [name, writes] of more) {
+          writable.set(
+            name,
+            new Set([...(writable.get(name) ?? []), ...writes])
+          );
+        }
+      };
+
+      if (uri === metaSpace(group)) {
+        add(metaWrites(granted, roles, group));
+      }
+
+      if (uri === membersSpace(group)) {
+        add(membersWrites(granted, roles, group));
+      }
+
+      const labels = labelWrites(granted, roles, group, policy.space);
+
+      if (![...labels].every((write) => mayWrite(writable, LABEL, write))) {
+        add(new Map([[LABEL, labels]]));
+      }
+
+      const manages = managing(actions);
+
+      for (const op of ["update", "delete"]) {
+        if (policy.manages(roles, op)) {
+          manages.add(op);
+        }
+      }
+
+      return [
+        {
+          kind: policy.space.spaceType,
+          skey: policy.space.skey,
+          readable: policy.canRead(roles),
+          writable,
+          manages
+        }
+      ];
+    });
+
+    return {
+      group,
+      actions,
+      repo: repoCollectionsFor(granted, roles),
+      rooms,
+      forHost
+    };
+  }
+
+  /**
+   * The group as the approval page shows it to `member`, for an app asking `requested` (other apps' sets read as `sets` holds them): its DID and handle, the roles they hold, what the app would get of what it asked and what it would not, and the name its about record gives, if they may read it. They get nothing without a role.
+   */
+  offered(
+    member: string,
+    requested: readonly string[],
+    sets: OtherSets,
+    forHost: (aud: string) => boolean
+  ): Offered {
+    const { did, handle } = this.#group();
+    const roles = this.roles(did, member);
+    const granted =
+      roles.length === 0
+        ? []
+        : narrow(this.holding(member, forHost), requested, sets);
+    const name = this.#reads(metaSpace(did), roles)
+      ? field(
+          this.record(metaSpace(did), collection("about"), "self"),
+          "displayName"
+        )
+      : undefined;
+
+    return {
+      did,
+      handle,
+      roles: roles.map((role) => ({ role })),
+      granted: granted.map((scope) => ({ scope })),
+      withheld: requested
+        .filter((scope) => !granted.includes(scope))
+        .map((scope) => ({ scope })),
+      ...(typeof name === "string" && { displayName: name })
+    };
   }
 
   /** Whether `member`'s roles still let them write anything as the group: what an upload for its records needs. */

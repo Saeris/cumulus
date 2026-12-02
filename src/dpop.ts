@@ -164,8 +164,8 @@ const onSecp256k1 = (xBytes: Uint8Array, yBytes: Uint8Array): boolean => {
   return x < P && y < P && (y * y - (x * x * x + 7n)) % P === 0n;
 };
 
-/** The public key a proof's header carries, its algorithm, and its thumbprint (RFC 7638). */
-const keyOf = async (
+/** The public key a JWK is (a proof's header carries one, and a client's key set lists them), its algorithm, and its thumbprint (RFC 7638). Refused as `invalid_dpop_proof`. */
+export const keyOf = async (
   jwk: unknown
 ): Promise<{
   key: P256PublicKey | InstanceType<typeof Secp256k1PublicKey>;

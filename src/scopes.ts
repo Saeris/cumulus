@@ -1,5 +1,5 @@
 /**
- * Permissions as the group's roles and policies hold them: atproto's permission scopes (`repo:`, `rpc:`, `blob:`, `space:`, `include:`), read by `@atproto/oauth-scopes` as atproto reads them, and the group's own permission sets (`include:org.atgrp.authManageAdmin` and the rest), read from their lexicons as the permissions they list.
+ * Permissions as the group's roles and policies hold them: atproto's permission scopes (`repo:`, `rpc:`, `blob:`, `space:`, `include:`), read by `@atproto/oauth-scopes` as atproto reads them, and the standard's own permission sets (`include:org.atgrp.authManageAdmin` and the rest), read from the spec's lexicons (`spec/upstream`) as the permissions they list: not the reference host's copies, which add its `org.atgrp.internal.*` methods.
  *
  * As the reference group host reads them (`oauth_scope.rs`, `scopes.rs`): a space scope's authority is `self`, the group, unless named; a space scope naming no action grants every one but `read_self`, which `read` holds; and a scope whose grammar atproto doesn't take grants nothing.
  */
@@ -11,10 +11,11 @@ import {
   SpacePermission,
   type SpacePermissionMatch
 } from "@atproto/oauth-scopes";
-import authManageAdmin from "../lexicons/org/atgrp/authManageAdmin.json";
-import authManageBasic from "../lexicons/org/atgrp/authManageBasic.json";
-import authManageMembers from "../lexicons/org/atgrp/authManageMembers.json";
-import authModerate from "../lexicons/org/atgrp/authModerate.json";
+import authManageAdmin from "../spec/upstream/lexicons/org/atgrp/authManageAdmin.json";
+import authManageBasic from "../spec/upstream/lexicons/org/atgrp/authManageBasic.json";
+import authManageMembers from "../spec/upstream/lexicons/org/atgrp/authManageMembers.json";
+import authModerate from "../spec/upstream/lexicons/org/atgrp/authModerate.json";
+import authParticipate from "../spec/upstream/lexicons/org/atgrp/authParticipate.json";
 
 export const NS = "org.atgrp";
 
@@ -34,21 +35,36 @@ interface Listed {
   readonly [param: string]: unknown;
 }
 
-/** The group's own permission sets, by NSID. */
-const SETS: ReadonlyMap<string, readonly Listed[]> = new Map(
-  [authManageAdmin, authManageBasic, authManageMembers, authModerate].map(
-    (doc) => [doc.id, doc.defs.main.permissions]
-  )
+/** A permission set as its lexicon has it: what it is called, what it says it is for, and what it lists. */
+export interface PermissionSet {
+  readonly title?: string;
+  readonly detail?: string;
+  readonly permissions: readonly Listed[];
+}
+
+/** The standard's permission sets, by NSID. */
+const SETS: ReadonlyMap<string, PermissionSet> = new Map(
+  [
+    authManageAdmin,
+    authManageBasic,
+    authManageMembers,
+    authModerate,
+    authParticipate
+  ].map((doc) => [doc.id, doc.defs.main])
 );
 
-/** The permissions of the group's own permission set that `scope` includes, if it is one: `include:org.atgrp.authModerate`. */
-export const setOf = (scope: string): readonly Listed[] | undefined => {
+/** The standard's permission set that `scope` includes, if it is one: `include:org.atgrp.authModerate`. */
+export const permissionSetOf = (scope: string): PermissionSet | undefined => {
   const nsid = IncludeScope.fromString(scope)?.nsid;
 
   return nsid === undefined || scope !== `include:${nsid}`
     ? undefined
     : SETS.get(nsid);
 };
+
+/** The permissions of the standard's permission set that `scope` includes, if it is one. */
+export const setOf = (scope: string): readonly Listed[] | undefined =>
+  permissionSetOf(scope)?.permissions;
 
 const strings = (value: unknown): string[] =>
   Array.isArray(value)
@@ -103,6 +119,46 @@ export const expanded = (scope: string): string[] => {
   return set === undefined ? [scope] : scopesOf(set);
 };
 
+/** Another app's permission set, as its lexicon's `main` has it. */
+export type OtherSet = Parameters<IncludeScope["toPermissions"]>[0];
+
+/** Other apps' permission sets an app asked for, each by the `include:` scope that asked for it. */
+export type OtherSets = ReadonlyMap<string, OtherSet>;
+
+/** The `include:` scope `scope` is, if it is of another app's set: none of the standard's. */
+export const otherInclude = (scope: string): IncludeScope | undefined => {
+  const include = IncludeScope.fromString(scope) ?? undefined;
+
+  return include === undefined || include.nsid.startsWith(`${NS}.`)
+    ? undefined
+    : include;
+};
+
+/**
+ * What the `include:` scope `scope` gives of `set`, another app's, as atproto expands one (its `repo` permissions' collections and its `rpc` permissions' methods within the set's own namespace, an audience inherited as the include names it): a scope for each collection or method. A set's `space` permissions give a group's session nothing, as the reference reads one (`permission_sets.rs`).
+ */
+export const included = (scope: string, set: OtherSet): string[] => {
+  const include = otherInclude(scope);
+
+  if (include === undefined) {
+    return [];
+  }
+
+  return include
+    .toPermissions(set)
+    .flatMap((permission) =>
+      permission instanceof RepoPermission
+        ? permission.collection.map((collection) =>
+            new RepoPermission([collection], permission.action).toString()
+          )
+        : permission instanceof RpcPermission
+          ? permission.lxm.map((lxm) =>
+              new RpcPermission(permission.aud, [lxm]).toString()
+            )
+          : []
+    );
+};
+
 /** A space scope read, with an authority of `self` made `group`. */
 const spaceScope = (
   scope: string,
@@ -115,15 +171,21 @@ const spaceScope = (
 };
 
 /**
- * `granted` made concrete for `group`, as a token is issued with them: each permission set of the group's as the scopes it lists, `authority=self` as the group, and a space scope that names no collection, manages nothing and does more than read made to write every collection (`collection=*`), as atproto's default for a space of no declared collections would leave it writing none. Each once, in order.
+ * `granted` made concrete for `group`, as a token is issued with them: each permission set of the group's as the scopes it lists, another app's as what `sets` holds of it gives, `authority=self` as the group, and a space scope that names no collection, manages nothing and does more than read made to write every collection (`collection=*`), as atproto's default for a space of no declared collections would leave it writing none. Each once, in order.
  */
 export const concrete = (
   granted: readonly string[],
-  group: string
+  group: string,
+  sets: OtherSets = new Map()
 ): string[] => {
   const out: string[] = [];
+  const listed = (scope: string): string[] => {
+    const theirs = sets.get(scope);
 
-  for (const scope of granted.flatMap(expanded)) {
+    return theirs === undefined ? expanded(scope) : included(scope, theirs);
+  };
+
+  for (const scope of granted.flatMap(listed)) {
     let made = scope.replaceAll("authority=self", `authority=${group}`);
     const space = SpacePermission.fromString(made);
     const readOnly =

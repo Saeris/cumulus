@@ -38,7 +38,8 @@ import {
   type GroupView,
   type JoinRequestView,
   type Joined,
-  type NewGroup
+  type NewGroup,
+  type Offered
 } from "./group";
 import type { Committed, Head, NewAccount } from "./repo/engine";
 import { blobKey, Blobs, TEMPORARY_FOR_MS, type BlobRow } from "./blobs";
@@ -47,8 +48,14 @@ import {
   GROUP_AUTH_CLIENT,
   GROUP_TOKEN_MS,
   Grants,
+  sameAuth,
+  type ClientAuth,
+  type Code,
   type Grant
 } from "./grants";
+import { narrow } from "./narrow";
+import { concrete, type OtherSet } from "./scopes";
+import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
 import { Spaces, writerUpdate, type Made } from "./spaces";
 import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
@@ -58,6 +65,35 @@ const RETRY_MS = 5000;
 
 /** How many events are handed over at a time. */
 const BATCH = 100;
+
+/** A code or refresh token refused, as OAuth names it. */
+const invalidGrant = (message: string): XrpcError =>
+  new XrpcError(400, "invalid_grant", message);
+
+/** How long a code waits on its client, as the reference has it. */
+const CODE_MS = 60_000;
+
+/** A request to the token endpoint, as the Worker has checked it: the client and how it authenticated, the DPoP proof's key and `jti`, the client assertion's `jti` if it sent one, each to be spent until it would lapse anyway. */
+interface TokenRequest {
+  readonly clientId: string;
+  readonly clientAuth: ClientAuth;
+  readonly jkt: string;
+  readonly jti: string;
+  readonly spentUntil: number;
+  readonly assertion?:
+    | { readonly jti: string; readonly until: number }
+    | undefined;
+  readonly now: number;
+}
+
+/** A grant's new tokens, by their hashes, and when each lapses: the access token, and the grant itself unrefreshed. */
+interface NewTokens {
+  readonly id: string;
+  readonly accessHash: string;
+  readonly refreshHash: string;
+  readonly accessExpires: number;
+  readonly expiresAt: number;
+}
 
 export class GroupDO extends DurableObject<Env> {
   readonly #repo: Repo;
@@ -393,7 +429,7 @@ export class GroupDO extends DurableObject<Env> {
           accessExpires: expiresAt,
           expiresAt
         },
-        asked.accessHash,
+        { access: asked.accessHash },
         asked.now
       );
 
@@ -409,6 +445,210 @@ export class GroupDO extends DurableObject<Env> {
         "a DPoP proof used before"
       );
     }
+  }
+
+  /** Spends what a request to the token endpoint may use once: its DPoP proof, and its client assertion if it sends one, refused as OAuth names it. */
+  #spendTokenRequest(asked: TokenRequest): void {
+    this.#spendProof(asked.jkt, asked.jti, asked.spentUntil, asked.now);
+
+    const { assertion } = asked;
+
+    if (
+      assertion !== undefined &&
+      !this.#grants.spend(
+        `client:${asked.clientId}`,
+        assertion.jti,
+        assertion.until,
+        asked.now
+      )
+    ) {
+      throw new XrpcError(
+        400,
+        "invalid_client",
+        "a client assertion used before"
+      );
+    }
+  }
+
+  /** The group as the approval page shows it to `member`, for an app asking `requested`, as `Group.offered` has it. */
+  offer(
+    member: string,
+    requested: readonly string[],
+    sets: Readonly<Record<string, OtherSet>>,
+    serviceDid: string
+  ): Answer<Offered> {
+    return answerNow(() =>
+      this.#group.offered(
+        member,
+        requested,
+        new Map(Object.entries(sets)),
+        (aud) => forHost(serviceDid, aud)
+      )
+    );
+  }
+
+  /**
+   * `member` approves an app's request to act as the group: it gets what their roles allow of what it asked (`narrow`), made concrete, and a code to exchange for it within a minute, kept by `codeHash`. `Forbidden` for a member who holds no role, as a group has no password and there is nothing to act with without one. The scope given.
+   */
+  approve(asked: {
+    readonly member: string;
+    readonly requested: readonly string[];
+    readonly sets: Readonly<Record<string, OtherSet>>;
+    readonly serviceDid: string;
+    readonly codeHash: string;
+    readonly code: Omit<Code, "member" | "scope" | "expiresAt">;
+    readonly now: number;
+  }): Answer<{ scope: string }> {
+    return answerNow(() => {
+      const held = this.#group.holding(asked.member, (aud) =>
+        forHost(asked.serviceDid, aud)
+      );
+      const sets = new Map(Object.entries(asked.sets));
+
+      if (this.#group.roles(held.group, asked.member).length === 0) {
+        throw new XrpcError(403, "Forbidden", "you hold no role in this group");
+      }
+
+      const scope = concrete(
+        narrow(held, asked.requested, sets),
+        held.group,
+        sets
+      ).join(" ");
+
+      this.#grants.keepCode(
+        asked.codeHash,
+        {
+          ...asked.code,
+          member: asked.member,
+          scope,
+          expiresAt: asked.now + CODE_MS
+        },
+        asked.now
+      );
+
+      return { scope };
+    });
+  }
+
+  /**
+   * A code exchanged for a grant, as the reference's token endpoint has it: the request's proof and client assertion spent, the code forgotten as it is read, and refused (`invalid_grant`, or `invalid_dpop_key_binding`) unless it is current, the client's, for the same redirect, proved by the PKCE verifier (`challenge`, its S256), bound to the request's DPoP key, and the client authenticates as it did. The grant is kept with its tokens' hashes. What it acts as: its scope and member.
+   */
+  exchangeCode(
+    asked: TokenRequest & {
+      readonly codeHash: string;
+      readonly redirectUri: string | undefined;
+      readonly challenge: string;
+      readonly tokens: NewTokens;
+    }
+  ): Answer<{ scope: string; member: string }> {
+    return answerNow(() => {
+      this.#spendTokenRequest(asked);
+
+      const code = this.#grants.redeemCode(asked.codeHash);
+
+      if (code === undefined) {
+        throw invalidGrant("an unknown code");
+      }
+
+      if (code.expiresAt <= asked.now) {
+        throw invalidGrant("the code has lapsed");
+      }
+
+      if (code.clientId !== asked.clientId) {
+        throw invalidGrant("the code was not issued to this client");
+      }
+
+      if (asked.redirectUri !== code.redirectUri) {
+        throw invalidGrant("redirect_uri is not the request's");
+      }
+
+      if (asked.challenge !== code.codeChallenge) {
+        throw invalidGrant("the code_verifier is not the challenge's");
+      }
+
+      if (code.dpopJkt !== asked.jkt) {
+        throw new XrpcError(
+          400,
+          "invalid_dpop_key_binding",
+          "the DPoP key is not the request's"
+        );
+      }
+
+      if (!sameAuth(code.clientAuth, asked.clientAuth)) {
+        throw invalidGrant("the client authenticates otherwise than it did");
+      }
+
+      this.#grants.issue(
+        {
+          id: asked.tokens.id,
+          member: code.member,
+          clientId: code.clientId,
+          clientAuth: asked.clientAuth,
+          source: "oauth",
+          scope: code.scope,
+          dpopJkt: asked.jkt,
+          accessExpires: asked.tokens.accessExpires,
+          expiresAt: asked.tokens.expiresAt
+        },
+        { access: asked.tokens.accessHash, refresh: asked.tokens.refreshHash },
+        asked.now
+      );
+
+      return { scope: code.scope, member: code.member };
+    });
+  }
+
+  /**
+   * A refresh token exchanged for new tokens, as the reference's token endpoint has it: refused (`invalid_grant`, or `invalid_dpop_key_binding`) unless it is current, the client's, bound to this DPoP key, and the client authenticates as it did, and once refreshed, the old tokens stop working. The scope stays what was approved; each write asks the member's roles again.
+   */
+  refreshGrant(
+    asked: TokenRequest & {
+      readonly refreshHash: string;
+      readonly tokens: NewTokens;
+    }
+  ): Answer<{ scope: string; member: string }> {
+    return answerNow(() => {
+      this.#spendTokenRequest(asked);
+
+      const found = this.#grants.byRefresh(asked.refreshHash, asked.now);
+
+      if (found === undefined) {
+        throw invalidGrant("an unknown or lapsed refresh token");
+      }
+
+      if (found.clientId !== asked.clientId) {
+        throw invalidGrant("the token was not issued to this client");
+      }
+
+      if (found.dpopJkt !== asked.jkt) {
+        throw new XrpcError(
+          400,
+          "invalid_dpop_key_binding",
+          "the DPoP key is not the token's"
+        );
+      }
+
+      if (!sameAuth(found.clientAuth, asked.clientAuth)) {
+        throw invalidGrant("the client authenticates otherwise than it did");
+      }
+
+      if (
+        !this.#grants.rotate(
+          asked.refreshHash,
+          {
+            access: asked.tokens.accessHash,
+            accessExpires: asked.tokens.accessExpires,
+            refresh: asked.tokens.refreshHash,
+            expiresAt: asked.tokens.expiresAt
+          },
+          asked.now
+        )
+      ) {
+        throw invalidGrant("the refresh token was used");
+      }
+
+      return { scope: found.scope, member: found.member };
+    });
   }
 
   /**
@@ -444,9 +684,9 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Ends the grant of the access token hashing to `accessHash`, if there is one, and what it bought of the group's spaces. */
-  async revokeToken(accessHash: string): Promise<void> {
-    if (this.#grants.revokeToken(accessHash)) {
+  /** Ends the grant either of whose tokens (access or refresh) hashes to `hash`, if there is one, and what it bought of the group's spaces. */
+  async revokeToken(hash: string): Promise<void> {
+    if (this.#grants.revokeToken(hash)) {
       await this.#committing(() => {
         this.#endGrantReads();
       });
