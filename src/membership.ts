@@ -193,7 +193,11 @@ export const denyJoinRequest = async (
   const { did, me } = await doing(asking, "POST", lxm, text(body, "group"));
 
   await answered(
-    groupObject(asking.env, did).denyJoinRequest(me, text(body, "member") ?? "")
+    groupObject(asking.env, did).denyJoinRequest(
+      me,
+      text(body, "member") ?? "",
+      asking.config.serviceDid
+    )
   );
 
   return {};
@@ -222,7 +226,8 @@ export const listJoinRequests = async (
     groupObject(asking.env, did).listJoinRequests(
       me,
       before,
-      typeof params["limit"] === "number" ? params["limit"] : 50
+      typeof params["limit"] === "number" ? params["limit"] : 50,
+      asking.config.serviceDid
     )
   );
 };

@@ -25,10 +25,12 @@ const room = (
 const holding = (
   actions: readonly Action[],
   rooms: readonly Room[],
-  repo: readonly string[] = []
+  repo: readonly string[] = [],
+  calls: readonly string[] = []
 ): Holding => ({
   group: GROUP,
   actions: new Set(actions),
+  calls: new Set(calls),
   repo,
   rooms,
   forHost: (aud) =>
@@ -107,7 +109,7 @@ describe("narrowing what an app asks for to what the approving member holds", ()
     expect(narrow(member, asked, none)).toEqual(["atproto"]);
   });
 
-  it("gives the spec's methods only to roles holding the action each asks, and never a host's own", () => {
+  it("gives the spec's methods only to roles holding the action each asks or a permission for the method itself, and never a host's own", () => {
     const asked = [
       "atproto",
       "rpc:org.atgrp.listJoinRequests?aud=*",
@@ -118,6 +120,16 @@ describe("narrowing what an app asks for to what the approving member holds", ()
 
     expect(narrow(admin, asked, none)).toEqual(asked.slice(0, 3));
     expect(narrow(moderator, asked, none)).toEqual(["atproto", asked[2]]);
+
+    // A role whose record grants rpc:org.atgrp.listJoinRequests gives that method, and no other, without admit; of the members set, that method alone.
+    const lister = holding([], [], [], ["org.atgrp.listJoinRequests"]);
+
+    expect(
+      narrow(lister, [...asked, "rpc:org.atgrp.denyJoinRequest?aud=*"], none)
+    ).toEqual(["atproto", asked[1]]);
+    expect(
+      narrow(lister, ["atproto", "include:org.atgrp.authManageMembers"], none)
+    ).toEqual(["atproto", "rpc:org.atgrp.listJoinRequests?aud=*"]);
   });
 
   it("gives reads of a space the roles read, writes only as far as they write, and files only beside a write", () => {

@@ -1217,10 +1217,13 @@ export class GroupDO extends DurableObject<Env> {
 
   async denyJoinRequest(
     by: string,
-    member: string
+    member: string,
+    serviceDid: string
   ): Promise<Answer<undefined>> {
     return this.#changing(() => {
-      this.#group.denyJoinRequest(by, member);
+      this.#group.denyJoinRequest(by, member, (aud) =>
+        forHost(serviceDid, aud)
+      );
 
       return undefined;
     });
@@ -1264,9 +1267,14 @@ export class GroupDO extends DurableObject<Env> {
   async listJoinRequests(
     by: string,
     before: number | undefined,
-    limit: number
+    limit: number,
+    serviceDid: string
   ): Promise<Answer<{ requests: JoinRequestView[]; cursor?: string }>> {
-    return answer(() => this.#group.listJoinRequests(by, before, limit));
+    return answer(() =>
+      this.#group.listJoinRequests(by, before, limit, (aud) =>
+        forHost(serviceDid, aud)
+      )
+    );
   }
 
   async view(viewer: string): Promise<Answer<GroupView>> {

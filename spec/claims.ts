@@ -586,11 +586,9 @@ export const claims: readonly Claim[] = [
       "Each `role` record in the `members` space grants that role the permissions that are not tied to a single existing space: `manage=create`, `rpc:` permissions for the group methods, and grants across all spaces, such as `space:*` for writing labels.",
     clause: "`rpc:` permissions for the group methods",
     binds: "host",
-    status: pending(
-      "the host reading a role record's rpc: permission for one of the spec's methods as letting its holders call that method (and give it to an app), beside the action the method otherwise asks; mapping it to that action would grant more than the method, since admit is also writing memberships"
-    ),
-    fails:
-      "A role record's rpc: permission for listJoinRequests or denyJoinRequest grants its holders nothing: the host asks those methods for `admit`, which it reads from a permission to write memberships (src/rbac.ts actionsOf, scopeOf), as the reference does (rbac.rs); a member holding only rpc:org.atgrp.listJoinRequests?aud=* is refused the method by their own service auth, and narrowing withholds the scope from an app they approve (src/narrow.ts ASKS). The mod.* methods' rpc: permissions are read as their actions (BY_METHOD), but those methods aren't built."
+    status: verified("roles-and-access.spec.ts"),
+    differs:
+      "The reference host asks listJoinRequests and denyJoinRequest for admit alone (group_join.rs doing(…, \"admit\")), which it reads from a permission to write memberships, and narrows an app's rpc: scope for them by that action (oauth_scope.rs), so a role holding only rpc:org.atgrp.listJoinRequests?aud=* grants nothing there. cumulus takes either: the action, or an rpc: permission for the method that the member's roles grant, for this host or any audience (src/rbac.ts callsFor), when the member calls by service auth or the console's cookie, when they approve an app (src/narrow.ts), and again at each call the app makes as the group. The mod.* methods' rpc: permissions were already read as their actions (BY_METHOD), but those methods aren't built."
   },
   {
     id: "roles.role-record-grants-across-spaces",

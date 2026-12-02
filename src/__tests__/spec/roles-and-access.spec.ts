@@ -588,6 +588,53 @@ describe('the section "Roles & Access"', () => {
     await give(bob, ["member"]);
   });
 
+  it(claim("roles.role-record-grants-rpc"), async () => {
+    const LIST = "org.atgrp.listJoinRequests";
+    const DENY = "org.atgrp.denyJoinRequest";
+    const list = async () =>
+      call(sandbox, gina, LIST, { params: { group: group.did } });
+
+    // A plain member may not see who asks to join.
+    await expect(list()).resolves.toMatchObject({ status: 403 });
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        create(ROLE, "lister", { permissions: [`rpc:${LIST}?aud=*`] })
+      ])
+    );
+    await give(gina, ["member", "lister"]);
+
+    // The role's rpc: permission for the method lets her call it, though she can't admit anyone; and only that method.
+    await expect(list()).resolves.toEqual({
+      status: 200,
+      body: { requests: [] }
+    });
+    await expect(
+      call(sandbox, gina, DENY, {
+        body: { group: group.did, member: erin.did }
+      })
+    ).resolves.toMatchObject({ status: 403 });
+
+    // She may give it to an app signed in as the group, which calls it as the group; the other method it asked for is withheld.
+    const session = await groupSession(
+      sandbox,
+      gina,
+      group.did,
+      `atproto rpc:${LIST}?aud=* rpc:${DENY}?aud=*`
+    );
+
+    expect(session.body["scope"]).toBe(`atproto rpc:${LIST}?aud=*`);
+    await expect(asGroup(sandbox, session, LIST, {})).resolves.toEqual({
+      status: 200,
+      body: { requests: [] }
+    });
+
+    // It is hers through the role alone: without it, her app is refused too.
+    await give(gina, ["member"]);
+    await expect(asGroup(sandbox, session, LIST, {})).resolves.toMatchObject({
+      status: 403
+    });
+  });
+
   it(claim("roles.role-record-grants-across-spaces"), async () => {
     // The curator's `space:*?manage=update`, in its role record, reaches every space, none of whose policies names the curator.
     await give(dave, ["member", "curator"]);

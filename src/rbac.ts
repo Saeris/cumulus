@@ -417,6 +417,19 @@ export const repoCollectionsFor = (
     )
   ].toSorted();
 
+/** Whether a holder of `roles` may call `lxm`, one of the host's own methods, by an `rpc:` permission their roles grant across the group, for this host (`ours`) or any audience: as the spec has each role record grant "`rpc:` permissions for the group methods". */
+export const callsFor = (
+  granted: readonly Grant[],
+  roles: readonly string[],
+  group: string,
+  lxm: string,
+  ours: (aud: string) => boolean
+): boolean =>
+  new Permissions(concrete(theirs(granted, roles), group), group).calls(
+    lxm,
+    ours
+  );
+
 /**
  * The writes of `collection` a holder of `roles` may make as `group` in `space` by their roles' permissions across the group, each of the group's permission sets as the permissions it lists. A space's policy may grant more there.
  */
