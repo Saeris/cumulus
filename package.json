@@ -21,6 +21,7 @@
     "@atcute/lexicons": "^2.1.1",
     "@atcute/mst": "^1.1.1",
     "@atcute/tid": "^1.1.4",
+    "@atproto/crypto": "^0.5.9",
     "@atproto/oauth-scopes": "^0.6.0",
     "@atproto/space": "^0.1.0",
     "@saeris/valicon": "^0.4.0",
@@ -29,6 +30,8 @@
   },
   "devDependencies": {
     "@atcute/repo": "^1.1.1",
+    "@atproto/lex-space": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/pds": "0.0.0-spaces-alpha-20261124235736",
     "@atproto/repo": "^0.12.0",
     "@cloudflare/workers-types": "^5.20261119.1",
     "@saeris/configs": "^1.7.0",
@@ -42,10 +45,16 @@
     "wrangler": "4.136.1"
   },
   "resolutions": {
+    "better-sqlite3": "^13.2.0",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
     "vitest": "5.1.1"
   },
   "scripts": {
     "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "dependenciesMeta": {
+    "better-sqlite3": {
+      "built": true
+    }
   }
 }
