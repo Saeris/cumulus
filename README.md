@@ -92,11 +92,29 @@ The integration tests bundle the Worker with Wrangler and run it under Miniflare
 
 Neither `wrangler dev` nor a deploy has been tried yet.
 
+`yarn build`'s bundle is what Terrarium runs as a sandbox's group host in place of the reference's (its `groupHost.worker`, in the release after 0.7.0): under Miniflare at `https://groups.terrarium.test`, its groups' handles under `.groups.test`, given the reference's settings by their names, its two keys made once and kept with the sandbox's state, and the reference's console (v0.8.0) as the approval page.
+
+```ts
+groupHost: {
+  worker: {
+    script: "path/to/cumulus/dist/index.js",
+    compatibilityDate: "2026-09-01",
+    durableObjects: { GROUP: "GroupDO", HOST: "HostDO" },
+    r2Buckets: ["BLOBS"],
+    secrets: ["PLC_ROTATION_KEY", "SIGNING_KEY"]
+  },
+  console: ["node", "path/to/group-host/web/build"]
+}
+```
+
+Terrarium's own Atmosphere Groups suite passes against it so (with `TERRARIUM_GROUP_WORKER` set to that `worker` as JSON), an app signing in as a group through the console's own pages with `signInAsGroup` among it.
+
 ## Not yet
 
 - No app passwords, no `provisionGroup`, no MCP, and no activity log of what grants do; members can't list or end the grants in force (`listGroupTokens`, `revokeGroupToken`). The console's sign-in has no sign-up (`SIGNUP_PDS`) and no account moves, `getBrand` reads none of the reference's branding settings, and the host serves no app logos (`/img/app`) or group avatars on the approval page. A client's metadata is read again at each request, not kept for minutes as the reference keeps it.
 - A role's `rpc:` permission for `listJoinRequests` or `denyJoinRequest` grants nothing alone: those ask `admit`, as in the reference (the register's `roles.role-record-grants-rpc`).
 - No invites: `requestJoin` under an `invite` policy refuses everyone, an invite named is never one waiting, and `getGroupAuth` gives no token for someone's inbox. No labels or moderation queue.
+- `getActorInvites` and `searchActors`, which the reference's console asks for: on every page once someone is signed in, where it shows no invitations without it, and as someone types a name when making a group, where it suggests nobody.
 - `com.atproto.space.getBlob` and `listBlobs` (the group's files in a space, for a credential), and `notifyCredentialsRevoked` arriving here, aren't answered yet; nor is `notifyRepoUpdate` sent to another authority, as the group writes only in its own spaces.
 - Nothing switches a group off yet: its repo reads answer `RepoDeactivated` while the registry says it is, from the `#account` event a later `deactivateGroup` will send.
 - `resolveHandle` resolves only the groups here, not anyone's handle for a signed-in caller as the reference does.
