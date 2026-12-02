@@ -1,36 +1,150 @@
 /**
- * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong.
+ * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
  */
-import type { LexiconDoc } from "@saeris/valicon";
+import type { LexiconDoc, XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
 import * as v from "valibot";
+import about from "../lexicons/org/atgrp/about.json";
+import cancelJoinRequest from "../lexicons/org/atgrp/cancelJoinRequest.json";
+import config from "../lexicons/org/atgrp/config.json";
+import confirmation from "../lexicons/org/atgrp/confirmation.json";
+import declaration from "../lexicons/org/atgrp/declaration.json";
+import defs from "../lexicons/org/atgrp/defs.json";
+import denyJoinRequest from "../lexicons/org/atgrp/denyJoinRequest.json";
 import createGroup from "../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../lexicons/org/atgrp/internal/defs.json";
-import { invalid } from "./xrpc";
+import getActorGroups from "../lexicons/org/atgrp/internal/getActorGroups.json";
+import getGroup from "../lexicons/org/atgrp/internal/getGroup.json";
+import getJoinRequest from "../lexicons/org/atgrp/internal/getJoinRequest.json";
+import listMembers from "../lexicons/org/atgrp/internal/listMembers.json";
+import labeler from "../lexicons/org/atgrp/labeler.json";
+import leaveGroup from "../lexicons/org/atgrp/leaveGroup.json";
+import listJoinRequests from "../lexicons/org/atgrp/listJoinRequests.json";
+import membership from "../lexicons/org/atgrp/membership.json";
+import modDefs from "../lexicons/org/atgrp/mod/defs.json";
+import policy from "../lexicons/org/atgrp/policy.json";
+import requestJoin from "../lexicons/org/atgrp/requestJoin.json";
+import role from "../lexicons/org/atgrp/role.json";
+import rule from "../lexicons/org/atgrp/rule.json";
+import space from "../lexicons/org/atgrp/space.json";
+import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
+import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
+import { invalid, type XrpcError } from "./xrpc";
 
 /** The most JSON input a method reads, as the reference host reads it. */
 export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON imports type their numbers as numbers, not the literal `1` a document's `lexicon` is
-const compiled = compileLexicons([
+const DOCS = [
+  about,
+  cancelJoinRequest,
+  config,
+  confirmation,
   createGroup,
-  internalDefs
-] as unknown as LexiconDoc[]);
+  declaration,
+  defs,
+  denyJoinRequest,
+  getActorGroups,
+  getGroup,
+  getJoinRequest,
+  internalDefs,
+  labelDefs,
+  labeler,
+  leaveGroup,
+  listJoinRequests,
+  listMembers,
+  membership,
+  modDefs,
+  policy,
+  requestJoin,
+  role,
+  rule,
+  space,
+  strongRef
+];
+
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON imports type their numbers as numbers, not the literal `1` a document's `lexicon` is
+export const lexicons = compileLexicons(DOCS as unknown as LexiconDoc[]);
+
+/** A parameter as a query's lexicon declares it. */
+interface Param {
+  readonly type?: string;
+}
+
+/** Each query's parameters, by name, as its document declares them: their types, to read a query string's text as. */
+const PARAMS: ReadonlyMap<string, Readonly<Record<string, Param>>> = new Map(
+  DOCS.flatMap((doc) => {
+    const main: unknown = Reflect.get(doc.defs, "main");
+    const parameters: unknown =
+      typeof main === "object" && main !== null
+        ? Reflect.get(main, "parameters")
+        : undefined;
+    const properties: unknown =
+      typeof parameters === "object" && parameters !== null
+        ? Reflect.get(parameters, "properties")
+        : undefined;
+
+    return typeof properties === "object" && properties !== null
+      ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a lexicon's parameters, each an object with its type
+        [[doc.id, properties as Record<string, Param>] as const]
+      : [];
+  })
+);
 
 /** Where an issue is, as the reference names it: `Input/stewards/0/did`. */
-const where = (issue: v.BaseIssue<unknown>): string => {
+const where = (issue: v.BaseIssue<unknown>, root: string): string => {
   const path = v.getDotPath(issue);
 
-  return path === null ? "Input" : `Input/${path.replaceAll(".", "/")}`;
+  return path === null ? root : `${root}/${path.replaceAll(".", "/")}`;
+};
+
+/** The first of `issues` as a refusal: a parameter missing as the reference says it, anything else where it is and what is wrong. */
+const refusal = (
+  issues: ReadonlyArray<v.BaseIssue<unknown>>,
+  root: string
+): XrpcError => {
+  const [first] = issues;
+
+  if (first === undefined) {
+    return invalid(`${root} is not as its lexicon describes`);
+  }
+
+  // A required parameter missing, as the reference words it (its lexicons.rs test).
+  if (
+    root === "Params" &&
+    first.input === undefined &&
+    first.path?.length === 1
+  ) {
+    return invalid(
+      `Error: Params must have the property "${String(first.path[0].key)}"`
+    );
+  }
+
+  return invalid(`${where(first, root)} ${first.message}`);
+};
+
+/** The method `nsid`'s lexicon, compiled. */
+const method = (nsid: string): XrpcDefinition => {
+  const def = lexicons[nsid]?.["main"];
+
+  if (
+    def?.kind !== "definition" ||
+    (def.type !== "query" &&
+      def.type !== "procedure" &&
+      def.type !== "subscription")
+  ) {
+    throw new Error(`no method lexicon for ${nsid}`);
+  }
+
+  return def;
 };
 
 /**
  * `input` as the procedure `nsid`'s lexicon describes it, or refused as `InvalidRequest`.
  */
 export const checkInput = (nsid: string, input: unknown): void => {
-  const def = compiled[nsid]?.["main"];
+  const def = method(nsid);
 
-  if (def?.kind !== "definition" || def.type !== "procedure") {
+  if (def.type !== "procedure") {
     throw new Error(`no procedure lexicon for ${nsid}`);
   }
 
@@ -43,8 +157,69 @@ export const checkInput = (nsid: string, input: unknown): void => {
   const result = v.safeParse(schema, input);
 
   if (!result.success) {
-    const [first] = result.issues;
+    throw refusal(result.issues, "Input");
+  }
+};
 
-    throw invalid(`${where(first)} ${first.message}`);
+/** A query string's value as its parameter's declared type reads it: an integer or a boolean from its text, which the lexicon then checks. */
+const typed = (type: string | undefined, value: string): unknown => {
+  if (type === "integer" && /^-?\d+$/u.test(value)) {
+    return Number(value);
+  }
+
+  if (type === "boolean" && (value === "true" || value === "false")) {
+    return value === "true";
+  }
+
+  return value;
+};
+
+/**
+ * The query `nsid`'s parameters, read from `params` as its lexicon declares them, or refused as `InvalidRequest`: each it declares, if given; an array, each time it is given.
+ */
+export const checkParams = (
+  nsid: string,
+  params: URLSearchParams
+): Record<string, unknown> => {
+  const def = method(nsid);
+  const read: Record<string, unknown> = {};
+
+  for (const [name, { type }] of Object.entries(PARAMS.get(nsid) ?? {})) {
+    const given = params.getAll(name);
+
+    if (given.length > 0) {
+      read[name] = type === "array" ? given : typed(type, given[0] ?? "");
+    }
+  }
+
+  if (def.parameters !== undefined) {
+    const result = v.safeParse(def.parameters, read);
+
+    if (!result.success) {
+      throw refusal(result.issues, "Params");
+    }
+  }
+
+  return read;
+};
+
+/**
+ * Refuses a record of one of the group's own collections (`org.atgrp.*`) that is not what its lexicon describes; a record of any other collection, or of one of ours with no lexicon here, passes unread, as the reference has it.
+ */
+export const checkRecord = (collection: string, record: unknown): void => {
+  if (!collection.startsWith("org.atgrp.")) {
+    return;
+  }
+
+  const schema = lexicons[collection]?.["main"];
+
+  if (schema?.kind !== "schema") {
+    return;
+  }
+
+  const result = v.safeParse(schema, record);
+
+  if (!result.success) {
+    throw refusal(result.issues, "Record");
   }
 };

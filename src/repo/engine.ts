@@ -24,6 +24,7 @@ import {
   type RepoOp,
   type Unsequenced
 } from "../events";
+import { checkRecord } from "../lexicons";
 import { invalid } from "../xrpc";
 import { writeCar } from "./car";
 import {
@@ -46,7 +47,8 @@ export const SCHEMA = `
     handle TEXT NOT NULL,
     signing_key BLOB NOT NULL,
     kem_key BLOB NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
   );
   CREATE TABLE IF NOT EXISTS head (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -171,13 +173,48 @@ export class Repo {
     sql.exec(SCHEMA);
   }
 
-  /** The account, if it has been made here. */
-  account(): { did: string; handle: string } | undefined {
-    const [row] = this.#sql.exec("SELECT did, handle FROM account").toArray();
+  /** The account, if it has been made here and not deleted since. */
+  account(): { did: string; handle: string; status: string } | undefined {
+    const [row] = this.#sql
+      .exec("SELECT did, handle, status FROM account WHERE status != 'deleted'")
+      .toArray();
 
     return row === undefined
       ? undefined
-      : { did: text(row["did"]), handle: text(row["handle"]) };
+      : {
+          did: text(row["did"]),
+          handle: text(row["handle"]),
+          status: text(row["status"])
+        };
+  }
+
+  /** The DID of the account made here, deleted or not: whose events the outbox holds. */
+  owner(): string | undefined {
+    const [row] = this.#sql.exec("SELECT did FROM account").toArray();
+
+    return row === undefined ? undefined : text(row["did"]);
+  }
+
+  /**
+   * Deletes the account: its keys, its repo and every record and block of it, leaving its DID and its status, `deleted`, and an `#account` event saying so for the host to hand on. Run in the transaction that forgets whatever else the group's object keeps of it.
+   */
+  forget(): void {
+    const account = this.account();
+
+    if (account === undefined) {
+      return;
+    }
+
+    this.#sql.exec(
+      "UPDATE account SET status = 'deleted', signing_key = x'', kem_key = x''"
+    );
+    this.#sql.exec("DELETE FROM head");
+    this.#sql.exec("DELETE FROM mst_block");
+    this.#sql.exec("DELETE FROM record");
+    this.queue([
+      accountEvent(account.did, new Date().toISOString(), "deleted")
+    ]);
+    this.#key = undefined;
   }
 
   head(): Head | undefined {
@@ -265,14 +302,15 @@ export class Repo {
         data,
         commit.block
       );
-      this.#queue(events);
+      this.queue(events);
     });
     this.#key = key;
 
     return { cid: commit.cid, rev, data, block: commit.block };
   }
 
-  #queue(events: readonly Unsequenced[]): void {
+  /** Keeps `events` in the outbox, for the host to sequence: in the transaction of what they say. */
+  queue(events: readonly Unsequenced[]): void {
     for (const { kind, body } of events) {
       this.#sql.exec(
         "INSERT INTO outbox (kind, body) VALUES (?, ?)",
@@ -397,6 +435,9 @@ export class Repo {
       if (unuploaded !== undefined) {
         throw invalid(`blob ${unuploaded} was not uploaded to ${account.did}`);
       }
+
+      // A record of the group's own collections is kept only as its lexicon describes it.
+      checkRecord(write.collection, write.value);
 
       // oxlint-disable-next-line eslint/no-await-in-loop -- each record is hashed in turn, in the batch's order
       const encoded = await encodeRecord(write.collection, write.value);
@@ -526,7 +567,7 @@ export class Repo {
         root,
         commit.block
       );
-      this.#queue([event]);
+      this.queue([event]);
     });
 
     return {

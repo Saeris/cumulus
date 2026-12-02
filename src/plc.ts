@@ -2,6 +2,7 @@ import type { PrivateKey } from "@atcute/crypto";
 import {
   deriveDidFromGenesisOp,
   signOperation,
+  signTombstone,
   type DidKeyString,
   type Operation,
   type UnsignedOperation
@@ -80,4 +81,67 @@ export const publish = async (
       `the PLC directory refused it (${String(response.status)}): ${said}`
     );
   }
+};
+
+/** An entry of a DID's audit log, as the directory answers `/log/audit`: its operation, and that operation's CID. */
+interface Audited {
+  readonly cid: string;
+  readonly nullified?: boolean;
+  readonly operation: {
+    readonly type: string;
+    readonly rotationKeys?: readonly string[];
+  };
+}
+
+/**
+ * Ends `did` in the directory, as only this host's rotation key can: a tombstone after its last operation. Whether it is ended, as it is already when asked again. A DID someone else holds a rotation key to (a steward's recovery key) is theirs to keep, and is left alone, as the reference leaves it. The directory unreachable or refusing is thrown.
+ */
+export const tombstone = async (
+  plcUrl: string,
+  did: string,
+  rotationKey: PrivateKey
+): Promise<boolean> => {
+  const response = await fetch(`${plcUrl}/${did}/log/audit`);
+
+  if (!response.ok) {
+    throw new Error(
+      `the PLC directory gave no log of ${did} (${String(response.status)})`
+    );
+  }
+
+  const log = await response.json<readonly Audited[]>();
+  const last = log.findLast((entry) => entry.nullified !== true);
+
+  if (last === undefined) {
+    throw new Error(`the PLC directory has no operation of ${did}`);
+  }
+
+  if (last.operation.type === "plc_tombstone") {
+    return true;
+  }
+
+  const ours = await rotationKey.exportPublicKey("did");
+
+  if ((last.operation.rotationKeys ?? []).some((key) => key !== ours)) {
+    return false;
+  }
+
+  const ended = await fetch(`${plcUrl}/${did}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(
+      await signTombstone(
+        { type: "plc_tombstone", prev: last.cid },
+        rotationKey
+      )
+    )
+  });
+
+  if (!ended.ok) {
+    throw new Error(
+      `the PLC directory refused ${did}'s tombstone (${String(ended.status)}): ${await ended.text()}`
+    );
+  }
+
+  return true;
 };

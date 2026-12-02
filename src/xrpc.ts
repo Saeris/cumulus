@@ -94,3 +94,52 @@ export const page = (
 
   return limit;
 };
+
+/**
+ * What a Durable Object's method answers over RPC: its value, or the refusal it made, by name. A thrown error loses its name and status crossing RPC, so a refusal crosses as this and is thrown again on the Worker's side.
+ */
+export type Answer<T> =
+  | { readonly value: T }
+  | {
+      readonly refused: {
+        readonly status: number;
+        readonly error: string;
+        readonly message: string;
+      };
+    };
+
+/** `run`'s value, or its refusal, as an answer. Anything else it throws is thrown. */
+export const answer = async <T>(
+  run: () => T | Promise<T>
+): Promise<Answer<T>> => {
+  try {
+    return { value: await run() };
+  } catch (cause) {
+    if (cause instanceof XrpcError) {
+      return {
+        refused: {
+          status: cause.status,
+          error: cause.error,
+          message: cause.message
+        }
+      };
+    }
+
+    throw cause;
+  }
+};
+
+/** An answer's value, or its refusal thrown again. */
+export const answered = async <T>(asked: Promise<Answer<T>>): Promise<T> => {
+  const got = await asked;
+
+  if ("refused" in got) {
+    throw new XrpcError(
+      got.refused.status,
+      got.refused.error,
+      got.refused.message
+    );
+  }
+
+  return got.value;
+};

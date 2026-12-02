@@ -1,6 +1,8 @@
 /**
  * The firehose's events and frames, as `com.atproto.sync.subscribeRepos` carries them: a header (`op` 1 and the event's `t`) then its body, both DRISL; a refusal, a header of `op` -1 and an error body.
  *
+ * A group's object hands the host one more kind of entry through the same outbox, which is not an event and goes on no firehose: `member`, someone holding a membership of the group or no longer, which the host keeps in its index of who is in which group. It is handed over as the events are, so the index loses none and holds none twice.
+ *
  * The event shapes and framing are adapted from Cirrus's `packages/pds/src/repo/sequencer.ts` and `firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane). Changed here: a group's Durable Object makes an event's body, without its `seq`, and the host's sequences it, so the body is kept as bytes and given its `seq` as it is framed, as the reference group host frames it.
  */
 import {
@@ -12,8 +14,8 @@ import {
 } from "@atcute/cbor";
 import { concat } from "@atcute/uint8array";
 
-/** The kinds of event this host sends. */
-export type Kind = "#identity" | "#account" | "#commit";
+/** The kinds of event this host sends, and `member`, an entry of its index of members, which it doesn't. */
+export type Kind = "#identity" | "#account" | "#commit" | "member";
 
 /** An op of a `#commit`: what changed at `path`. */
 export interface RepoOp {
@@ -54,7 +56,12 @@ export interface CommitBody {
 
 /** `kind` as one of the kinds this host sends. */
 export const kindOf = (kind: string): Kind => {
-  if (kind !== "#identity" && kind !== "#account" && kind !== "#commit") {
+  if (
+    kind !== "#identity" &&
+    kind !== "#account" &&
+    kind !== "#commit" &&
+    kind !== "member"
+  ) {
     throw new TypeError(`no event is ${kind}`);
   }
 
@@ -76,10 +83,66 @@ export const identityEvent = (
   body: encode({ did, handle, time } satisfies IdentityBody)
 });
 
-export const accountEvent = (did: string, time: string): Unsequenced => ({
+/** An account's status: active with none, or not, saying why (`deactivated`, `deleted`). */
+export const accountEvent = (
+  did: string,
+  time: string,
+  status?: "deactivated" | "deleted"
+): Unsequenced => ({
   kind: "#account",
-  body: encode({ did, active: true, time } satisfies AccountBody)
+  body: encode(
+    (status === undefined
+      ? { did, active: true, time }
+      : { did, active: false, status, time }) satisfies AccountBody
+  )
 });
+
+/** Someone holding a membership of the group, or no longer: an entry of the host's index of members. */
+export interface MemberBody {
+  readonly member: string;
+  readonly held: boolean;
+}
+
+export const memberEntry = (member: string, held: boolean): Unsequenced => ({
+  kind: "member",
+  body: encode({ member, held } satisfies MemberBody)
+});
+
+/** A body's fields, as a map of what it holds. */
+const fields = (body: Uint8Array): Map<string, unknown> => {
+  const decoded: unknown = decode(body);
+
+  return new Map<string, unknown>(
+    typeof decoded === "object" && decoded !== null
+      ? Object.entries(decoded)
+      : []
+  );
+};
+
+/** What a `member` entry says. */
+export const memberOf = (body: Uint8Array): MemberBody => {
+  const read = fields(body);
+  const member = read.get("member");
+  const held = read.get("held");
+
+  if (typeof member !== "string" || typeof held !== "boolean") {
+    throw new TypeError("a member entry names its member and whether held");
+  }
+
+  return { member, held };
+};
+
+/** The status an `#account` event moves its account to: `active`, or the status it names. */
+export const accountStatus = (body: Uint8Array): string => {
+  const read = fields(body);
+  const status = read.get("status");
+
+  return read.get("active") === true
+    ? "active"
+    : typeof status === "string"
+      ? status
+      : "deactivated";
+};
 
 export const commitEvent = (body: CommitBody): Unsequenced => ({
   kind: "#commit",
@@ -103,14 +166,9 @@ export const frame = (
 
 /** The head a `#commit`'s body moves its repo to. */
 export const commitHead = (body: Uint8Array): { cid: string; rev: string } => {
-  const decoded: unknown = decode(body);
-  const fields = new Map<string, unknown>(
-    typeof decoded === "object" && decoded !== null
-      ? Object.entries(decoded)
-      : []
-  );
-  const commit = fields.get("commit");
-  const rev = fields.get("rev");
+  const read = fields(body);
+  const commit = read.get("commit");
+  const rev = read.get("rev");
 
   if (!isCidLink(commit) || typeof rev !== "string") {
     throw new TypeError("a #commit names its commit and rev");

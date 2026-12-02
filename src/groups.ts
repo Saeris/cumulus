@@ -1,5 +1,5 @@
 /**
- * Starting a group: `org.atgrp.internal.createGroup`, as the reference group host answers it (`group_api.rs`, `group.rs`, `repo.rs`), as far as this host has come.
+ * Starting a group: `org.atgrp.internal.createGroup`, as the reference group host answers it (`group_api.rs`, `group.rs`, `repo.rs`, `lifecycle.rs`): its account, its spaces and what they hold from its first day, and its declaration; and undoing a group half made.
  */
 import {
   P256PrivateKeyExportable,
@@ -12,9 +12,9 @@ import type { GroupDO } from "./group-do";
 import { groupHandle } from "./handles";
 import type { HostDO } from "./host-do";
 import { checkInput } from "./lexicons";
-import { genesis, publish } from "./plc";
+import { genesis, publish, tombstone } from "./plc";
 import { serviceCaller } from "./service-auth";
-import { invalid, XrpcError } from "./xrpc";
+import { answered, invalid, XrpcError } from "./xrpc";
 
 export const CREATE_GROUP = "org.atgrp.internal.createGroup";
 
@@ -109,16 +109,32 @@ const createAccount = async (
 };
 
 /**
- * Starts a group for its founder, whose service auth from their own PDS says who they are. Answers its DID.
+ * Deletes the group at `did`: its DID ended in the directory first, as only this host holds a key to it, then the group forgotten whole, the relays told by its `#account` event, and its handle free again once the host has that event. The directory refusing, the group stays as it was, to be deleted again: a DID nobody else can end would otherwise stay live with nothing behind it.
+ */
+export const deleteGroup = async (
+  env: Env,
+  config: Config,
+  did: string
+): Promise<void> => {
+  await tombstone(
+    config.plcUrl,
+    did,
+    await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
+  );
+  await groupObject(env, did).forget();
+};
+
+/**
+ * Starts a group for its founder, whose service auth from their own PDS says who they are, the founder its first admin beside the stewards it names: its account, its meta and members spaces, what they hold from its first day, and its declaration when anyone may read its meta. Its DID and its two spaces.
  *
- * Not yet (the next slice): the group's `meta` and `members` spaces with their policies, its `about` and `config` records, its `admin` and `member` roles, its labeler, and the founder's and stewards' memberships; so the answer has no `meta` and `members`, which the lexicon requires.
+ * A group half made is no group: should anything fail once its account exists, the account is deleted, so its handle is free again. Should that fail too, what was asked fails as it did, and the log says why the handle stays taken.
  */
 export const createGroup = async (
   env: Env,
   config: Config,
   authorization: string | undefined,
   body: unknown
-): Promise<{ did: string }> => {
+): Promise<{ did: string; meta: string; members: string }> => {
   checkInput(CREATE_GROUP, body);
 
   const founder = await serviceCaller(authorization, {
@@ -140,25 +156,43 @@ export const createGroup = async (
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has just checked it
   const group = body as NewGroup;
-
-  joinPolicy(group.joinPolicy);
-
+  const policy = joinPolicy(group.joinPolicy);
   const did = await createAccount(env, config, group.handle);
+  const object = groupObject(env, did);
 
-  // ── The next slice ──────────────────────────────────────────────────
-  // Here the reference sets the group up (`Host::set_up`): its meta and members spaces, what they hold from its first day, and the founder's and stewards' memberships. Until then a group is its account and its public repo.
+  try {
+    const spaces = await answered(
+      object.setUp({
+        founder,
+        stewards: (group.stewards ?? []).map((steward) => steward.did),
+        displayName: group.displayName,
+        description: group.description,
+        joinPolicy: policy,
+        metaPublicRead: group.metaPublicRead !== false
+      })
+    );
 
-  // Listed only if there is a face to show: a meta anyone may read.
-  if (group.metaPublicRead !== false) {
-    await groupObject(env, did).write([
-      {
-        action: "create",
-        collection: "org.atgrp.declaration",
-        rkey: "self",
-        value: { $type: "org.atgrp.declaration" }
-      }
-    ]);
+    // Listed only if there is a face to show: a meta anyone may read.
+    if (group.metaPublicRead !== false) {
+      await object.write([
+        {
+          action: "create",
+          collection: "org.atgrp.declaration",
+          rkey: "self",
+          value: { $type: "org.atgrp.declaration" }
+        }
+      ]);
+    }
+
+    return { did, ...spaces };
+  } catch (cause) {
+    try {
+      await deleteGroup(env, config, did);
+    } catch (undoing) {
+      // oxlint-disable-next-line no-console -- said in the log: the caller is told why the group failed, not why its undoing did
+      console.warn(`could not undo ${did}, a group half made`, undoing);
+    }
+
+    throw cause;
   }
-
-  return { did };
 };

@@ -8,7 +8,20 @@ import manifest from "../package.json";
 import { configFrom, type Config, type Env } from "./config";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import { hostName, isGroupAddress } from "./handles";
-import { INPUT_AT_MOST } from "./lexicons";
+import { checkParams, INPUT_AT_MOST } from "./lexicons";
+import {
+  cancelJoinRequest,
+  denyJoinRequest,
+  getActorGroups,
+  getGroup,
+  getJoinRequest,
+  leaveGroup,
+  listJoinRequests,
+  listMembers,
+  notifyRepoUpdate,
+  requestJoin,
+  type Asking
+} from "./membership";
 import { recordJson } from "./repo/records";
 import { failure, invalid, page, param, repoNotFound, XrpcError } from "./xrpc";
 
@@ -43,7 +56,7 @@ const open = (response: Response, asked: string | undefined): Response => {
   return answer;
 };
 
-/** The group a request's `repo` or `did` names, by DID or handle, or `RepoNotFound`. */
+/** The group a request's `repo` or `did` names, by DID or handle, or `RepoNotFound` (a deleted one among them); `RepoDeactivated` while it is switched off. */
 const groupNamed = async (
   c: Ctx,
   repo: string
@@ -54,8 +67,23 @@ const groupNamed = async (
     throw repoNotFound(repo);
   }
 
+  if (found.status !== "active") {
+    throw new XrpcError(400, "RepoDeactivated", `${found.did} is deactivated`);
+  }
+
   return found;
 };
+
+/** What each membership method is told of a request. */
+const asking = (c: Ctx, config: Config): Asking => ({
+  env: c.env,
+  config,
+  authorization: c.req.header("authorization")
+});
+
+/** A query's parameters, as its lexicon reads and checks them. */
+const queryOf = (c: Ctx, nsid: string): Record<string, unknown> =>
+  checkParams(nsid, new URL(c.req.url).searchParams);
 
 const car = (bytes: Uint8Array): Response =>
   new Response(bytes, {
@@ -108,8 +136,12 @@ const queries: Readonly<Record<string, Method>> = {
     const described = await groupObject(c.env, did).describe();
     const doc = await fetch(`${config.plcUrl}/${did}`);
 
-    if (!doc.ok || described === undefined) {
-      throw new Error(`no document or repo for ${did}`);
+    if (described === undefined) {
+      throw repoNotFound(did);
+    }
+
+    if (!doc.ok) {
+      throw new Error(`no document for ${did}`);
     }
 
     return c.json({
@@ -176,13 +208,22 @@ const queries: Readonly<Record<string, Method>> = {
       c,
       param(new URL(c.req.url).searchParams, "did")
     );
+    const group = groupObject(c.env, did);
 
-    return car(await groupObject(c.env, did).exportCar());
+    if ((await group.latest()) === undefined) {
+      throw repoNotFound(did);
+    }
+
+    return car(await group.exportCar());
   },
 
   "com.atproto.sync.getRecord": async (c) => {
     const params = new URL(c.req.url).searchParams;
     const { did } = await groupNamed(c, param(params, "did"));
+
+    if ((await groupObject(c.env, did).latest()) === undefined) {
+      throw repoNotFound(did);
+    }
 
     return car(
       await groupObject(c.env, did).proofCar(
@@ -200,24 +241,26 @@ const queries: Readonly<Record<string, Method>> = {
     const latest = await groupObject(c.env, did).latest();
 
     if (latest === undefined) {
-      throw new Error(`${did} has no repo`);
+      throw repoNotFound(did);
     }
 
     return c.json(latest);
   },
 
+  // A repo switched off is still answered for here: that it is, and why.
   "com.atproto.sync.getRepoStatus": async (c) => {
-    const { did } = await groupNamed(
-      c,
-      param(new URL(c.req.url).searchParams, "did")
-    );
-    const latest = await groupObject(c.env, did).latest();
+    const asked = param(new URL(c.req.url).searchParams, "did");
+    const found = await hostObject(c.env).find(asked);
 
-    if (latest === undefined) {
-      throw new Error(`${did} has no repo`);
+    if (found === undefined) {
+      throw repoNotFound(asked);
     }
 
-    return c.json({ did, active: true, rev: latest.rev });
+    return c.json(
+      found.status === "active"
+        ? { did: found.did, active: true, rev: found.rev }
+        : { did: found.did, active: false, status: found.status }
+    );
   },
 
   "com.atproto.sync.listRepos": async (c) => {
@@ -232,11 +275,12 @@ const queries: Readonly<Record<string, Method>> = {
     return c.json(
       paged(
         {
-          repos: repos.map(({ did, head, rev }) => ({
+          repos: repos.map(({ did, head, rev, status }) => ({
             did,
             head,
             rev,
-            active: true
+            active: status === "active",
+            ...(status !== "active" && { status })
           }))
         },
         repos.length === limit ? repos.at(-1)?.did : undefined
@@ -245,7 +289,47 @@ const queries: Readonly<Record<string, Method>> = {
   },
 
   "com.atproto.sync.subscribeRepos": async (c) =>
-    hostObject(c.env).fetch(c.req.raw)
+    hostObject(c.env).fetch(c.req.raw),
+
+  "org.atgrp.internal.getGroup": async (c, config) =>
+    c.json(
+      await getGroup(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getGroup")
+      )
+    ),
+
+  "org.atgrp.internal.listMembers": async (c, config) =>
+    c.json(
+      await listMembers(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listMembers")
+      )
+    ),
+
+  "org.atgrp.internal.getActorGroups": async (c, config) =>
+    c.json(
+      await getActorGroups(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getActorGroups")
+      )
+    ),
+
+  "org.atgrp.internal.getJoinRequest": async (c, config) =>
+    c.json(
+      await getJoinRequest(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getJoinRequest")
+      )
+    ),
+
+  "org.atgrp.listJoinRequests": async (c, config) =>
+    c.json(
+      await listJoinRequests(
+        asking(c, config),
+        queryOf(c, "org.atgrp.listJoinRequests")
+      )
+    )
 };
 
 /** A procedure's JSON input, read whole up to the most any method reads. */
@@ -280,7 +364,22 @@ const procedures: Readonly<Record<string, Method>> = {
         c.req.header("authorization"),
         await input(c)
       )
-    )
+    ),
+
+  "org.atgrp.requestJoin": async (c, config) =>
+    c.json(await requestJoin(asking(c, config), await input(c))),
+
+  "org.atgrp.cancelJoinRequest": async (c, config) =>
+    c.json(await cancelJoinRequest(asking(c, config), await input(c))),
+
+  "org.atgrp.leaveGroup": async (c, config) =>
+    c.json(await leaveGroup(asking(c, config), await input(c))),
+
+  "org.atgrp.denyJoinRequest": async (c, config) =>
+    c.json(await denyJoinRequest(asking(c, config), await input(c))),
+
+  "com.atproto.space.notifyRepoUpdate": async (c, config) =>
+    c.json(await notifyRepoUpdate(asking(c, config), await input(c)))
 };
 
 export const app = new Hono<{ Bindings: Env }>();

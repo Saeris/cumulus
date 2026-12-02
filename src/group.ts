@@ -1,0 +1,1125 @@
+/**
+ * A group as its own Durable Object keeps it: an account with two spaces of its own, `meta` (its about record and config, for whoever it lets read them) and `members` (its roles, its memberships, rules and labeler, for its members), every record in them written by the group, and who may read or write each space its policy, against the reader's roles. As the reference group host has it (`group.rs`, `group_join.rs`, `group_members.rs`, `group_api.rs`, `token_writes.rs`, `authority_api.rs`).
+ *
+ * Everything here runs in the group's object, one call at a time, so what it reads is what it then writes. A write and everything it means (a request decided, the writer set pruned, the host's index of members told) are kept in one transaction.
+ */
+import { isTid } from "@atcute/lexicons/syntax";
+import * as TID from "@atcute/tid";
+import { memberEntry } from "./events";
+import { checkRecord } from "./lexicons";
+import {
+  bookOf,
+  didRkey,
+  keepsAConfigurer,
+  membersRules,
+  membersWrites,
+  rkeyDid,
+  held as heldBy
+} from "./member-writes";
+import {
+  ACTIONS,
+  LABEL,
+  NS,
+  POLICY,
+  Policy,
+  actionsFor,
+  actionsOf,
+  grants,
+  labelWrites,
+  labelWritesIn,
+  mayWrite,
+  membersSpace,
+  metaSpace,
+  metaWrites,
+  repoCollectionsFor,
+  rolesOf,
+  scopeOf,
+  spaceAt,
+  type Action,
+  type Grant,
+  type Writes
+} from "./rbac";
+import type { Repo } from "./repo/engine";
+import { recordJson, type JsonValue, type Write } from "./repo/records";
+import { covers, expanded } from "./scopes";
+import {
+  holdsAnything,
+  type JoinRequest,
+  type Made,
+  type Spaces
+} from "./spaces";
+import { invalid, XrpcError } from "./xrpc";
+
+/** The record a space's policy is published as, in the group's repo there. */
+export const PUBLISHED = "com.atproto.space.policy";
+
+/** The report reasons the labeler every group starts with takes: each of those the proposal names. */
+export const REASONS = [
+  "org.atgrp.mod.defs#reasonSpam",
+  "org.atgrp.mod.defs#reasonViolation",
+  "org.atgrp.mod.defs#reasonMisleading",
+  "org.atgrp.mod.defs#reasonNsfw",
+  "org.atgrp.mod.defs#reasonRude",
+  "org.atgrp.mod.defs#reasonOther"
+];
+
+/** What the group's founders may do, the admin role every group starts with: administering it, labelling, making, changing and ending spaces, writing any record as it, in its repo and in its spaces (so that they may give any permission a space's policy may hold), and giving any role. */
+export const ADMIN_PERMISSIONS = [
+  `include:${NS}.authManageAdmin`,
+  `space:*?collection=${LABEL}`,
+  "space:*?manage=update",
+  "space:*?manage=create&manage=delete",
+  "space:*?collection=*",
+  "repo:*"
+];
+
+const collection = (name: string): string => `${NS}.${name}`;
+
+/** A new group, as its founder asked for it, checked. */
+export interface NewGroup {
+  readonly founder: string;
+  /** Who runs it beside the founder. */
+  readonly stewards: readonly string[];
+  readonly displayName: string;
+  readonly description?: string | undefined;
+  readonly joinPolicy: "open" | "approval" | "invite";
+  /** Whether anyone may read its meta space, beside its members. */
+  readonly metaPublicRead: boolean;
+}
+
+/** A new group's policy for its meta space, readable by anyone if `open`: its members read it. Its admins write its records by their role's permissions across the group. */
+export const metaPolicy = (open: boolean): Record<string, JsonValue> => ({
+  $type: POLICY,
+  grants: [
+    { role: "member", read: true },
+    { role: "admin", read: true }
+  ],
+  ...(open && { publicRead: true })
+});
+
+/** A new group's policy for its members space: its members read it, and write there, so that their confirmations sync. */
+export const membersPolicy = (): Record<string, JsonValue> => ({
+  $type: POLICY,
+  grants: [{ role: "member", read: true, write: true }]
+});
+
+/** What the labeler every group starts with says: the labels the host acts on, and reports about accounts and records, of every reason. */
+const labeler = (): Record<string, JsonValue> => ({
+  $type: collection("labeler"),
+  policies: { labelValues: ["!hide", "!takedown"] },
+  reasonTypes: REASONS,
+  subjectTypes: ["account", "record"]
+});
+
+const create = (name: string, rkey: string, value: unknown): Write => ({
+  action: "create",
+  collection: name,
+  rkey,
+  value
+});
+
+const bad = (error: string, message: string): XrpcError =>
+  new XrpcError(400, error, message);
+
+const forbidden = (message: string): XrpcError =>
+  new XrpcError(403, "Forbidden", message);
+
+export const groupNotFound = (): XrpcError =>
+  bad("GroupNotFound", "no such group here");
+
+const noRequest = (): XrpcError =>
+  bad("JoinRequestNotFound", "no request from them is waiting");
+
+/** A request as the lexicons' `joinRequest` has it. */
+export interface JoinRequestView {
+  readonly member: string;
+  readonly createdAt: string;
+  readonly message?: string;
+}
+
+const requestView = (request: JoinRequest): JoinRequestView => ({
+  member: request.did,
+  createdAt: new Date(request.createdAt).toISOString(),
+  ...(request.message !== undefined && { message: request.message })
+});
+
+/** A record in a space, as a strong reference names it. */
+export interface RecordRef {
+  readonly uri: string;
+  readonly cid: string;
+}
+
+/** What `requestJoin` answers. */
+export type Joined =
+  | { readonly status: "admitted"; readonly membership: RecordRef }
+  | { readonly status: "pending"; readonly request: JoinRequestView };
+
+const objects = (
+  key: string,
+  items: Iterable<string>
+): Array<Record<string, string>> =>
+  [...items].map((item) => Object.fromEntries([[key, item]]));
+
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null
+    ? (Reflect.get(value, key) as unknown)
+    : undefined;
+
+const said = (text: unknown): boolean =>
+  typeof text === "string" && text.trim() !== "";
+
+/** A rule's place among the group's rules, as it says it: last, if it says none. */
+const ruleOrder = (rule: unknown): number => {
+  const kept = field(rule, "order");
+
+  return typeof kept === "number" ? kept : Number.MAX_SAFE_INTEGER;
+};
+
+/** When a rule was written, as it says it. */
+const ruleAt = (rule: unknown): string => {
+  const kept = field(rule, "createdAt");
+
+  return typeof kept === "string" ? kept : "";
+};
+
+/** Strings in the order of their code units, as the reference sorts them. */
+const byCode = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A group in full, as the viewer may see it, but for the people its requests name, which the Worker names from their DID documents. */
+export interface GroupView {
+  readonly group: Record<string, unknown>;
+  readonly roles?: unknown[];
+  readonly bindings?: unknown[];
+  readonly spaces?: unknown[];
+  readonly joinRequests?: JoinRequestView[];
+}
+
+/**
+ * Refuses a write of the group's own records in its meta or members space that the host should not keep: its about record (with a name, a website on the web, and no picture but one of its own uploads, which no route makes yet), config (with a join policy the host knows) and labeler, each kept at `self` and never deleted; a rule with a title, at a TID, so that a label citing it keeps its URI however it changes.
+ */
+const face = (write: Made): void => {
+  const name = write.collection.slice(NS.length + 1);
+  const value = write.action === "delete" ? undefined : write.value;
+
+  if (["about", "config", "labeler"].includes(name)) {
+    if (write.rkey !== "self") {
+      throw invalid(`${write.collection} is kept at self`);
+    }
+
+    if (value === undefined) {
+      throw invalid(`the group keeps its ${write.collection}`);
+    }
+
+    if (name === "about") {
+      if (!said(field(value, "displayName"))) {
+        throw invalid("displayName is required");
+      }
+
+      const website = field(value, "website");
+
+      if (
+        website !== undefined &&
+        !(
+          typeof website === "string" &&
+          (website.startsWith("https://") || website.startsWith("http://"))
+        )
+      ) {
+        throw invalid("website is an http or https address");
+      }
+
+      if (field(value, "avatar") !== undefined) {
+        throw invalid(
+          "avatar is a PNG, JPEG or WebP image of at most 2000000 bytes, as the group's uploadBlob answered it"
+        );
+      }
+    }
+
+    if (name === "config") {
+      const policy = field(value, "joinPolicy");
+
+      if (
+        policy !== undefined &&
+        policy !== "open" &&
+        policy !== "approval" &&
+        policy !== "invite"
+      ) {
+        throw invalid(
+          `joinPolicy is open, approval or invite, not ${typeof policy === "string" ? policy : JSON.stringify(policy)}`
+        );
+      }
+    }
+
+    return;
+  }
+
+  if (name === "rule" && value !== undefined) {
+    if (!isTid(write.rkey)) {
+      throw invalid("a rule is kept at a TID");
+    }
+
+    if (!said(field(value, "title"))) {
+      throw invalid("title is required");
+    }
+  }
+};
+
+/** The permissions a role's editor offers that holders of `roles` hold enough of to give: each action's, then the group's permission sets but `authManageAdmin`, which is `group.configure`'s. */
+const grantable = (
+  granted: readonly Grant[],
+  roles: readonly string[],
+  group: string
+): unknown[] => {
+  const holding = heldBy(granted, roles);
+  const offered = [
+    ...ACTIONS.flatMap((action) => scopeOf(action) ?? []),
+    ...["authManageBasic", "authManageMembers", "authModerate"].map(
+      (set) => `include:${NS}.${set}`
+    )
+  ];
+
+  return offered
+    .filter((scope) =>
+      expanded(scope).every((one) => covers(holding, one, group))
+    )
+    .map((scope) => ({ scope }));
+};
+
+/** The base of a group's view: who it is, and its two spaces. */
+const base = (group: string, handle: string): Record<string, unknown> => ({
+  did: group,
+  handle,
+  address: handle,
+  meta: metaSpace(group),
+  members: membersSpace(group)
+});
+
+/**
+ * Refuses a write the host would not keep, of the group's own meta or members space: in the meta space, its about record and config; in the members space, its rules, labeler, roles and memberships; never a space's published policy, nor the group's index of its spaces, which change only through the host's own methods. Labels come with moderation, which this host doesn't have yet.
+ */
+const guard = (group: string, space: string, writes: readonly Made[]): void => {
+  const allowed =
+    space === metaSpace(group)
+      ? ["about", "config"].map(collection)
+      : space === membersSpace(group)
+        ? ["rule", "labeler", "role", "membership"].map(collection)
+        : undefined;
+
+  for (const write of writes) {
+    if (write.collection === LABEL) {
+      throw invalid(
+        "labels are not written here yet: they come with the host's moderation"
+      );
+    }
+
+    if (
+      (allowed !== undefined && !allowed.includes(write.collection)) ||
+      write.collection === PUBLISHED ||
+      write.collection === collection("space")
+    ) {
+      throw forbidden(
+        `${write.collection} changes through the host's methods, not as a record`
+      );
+    }
+
+    if (allowed !== undefined) {
+      face(write);
+    }
+  }
+};
+
+export class Group {
+  readonly #repo: Repo;
+  readonly #spaces: Spaces;
+  readonly #transaction: <T>(run: () => T) => T;
+
+  constructor(repo: Repo, spaces: Spaces, transaction: <T>(run: () => T) => T) {
+    this.#repo = repo;
+    this.#spaces = spaces;
+    this.#transaction = transaction;
+  }
+
+  /** The group's DID and handle: a group here, made whole, or `GroupNotFound`. */
+  #group(): { did: string; handle: string; status: string } {
+    const account = this.#repo.account();
+
+    if (
+      account === undefined ||
+      this.#spaces.policy(membersSpace(account.did)) === undefined
+    ) {
+      throw groupNotFound();
+    }
+
+    return account;
+  }
+
+  /** The group's DID, refused as `RepoDeactivated` while it is switched off. */
+  #active(): string {
+    const { did, status } = this.#group();
+
+    if (status !== "active") {
+      throw bad("RepoDeactivated", `${did} is deactivated`);
+    }
+
+    return did;
+  }
+
+  /** Refuses anyone unless this is a group here. */
+  ensure(): void {
+    this.#group();
+  }
+
+  /** The group's own record in `space`, as JSON. */
+  record(space: string, name: string, rkey: string): JsonValue | undefined {
+    const found = this.#spaces.record(space, name, rkey);
+
+    return found === undefined ? undefined : recordJson(found.bytes);
+  }
+
+  /** Every record of `name` in the group's repo in `space`, with its key, in key order. */
+  records(space: string, name: string): Array<[string, JsonValue]> {
+    return this.#spaces
+      .records(space, name)
+      .map(({ rkey, bytes }) => [rkey, recordJson(bytes)]);
+  }
+
+  /** The roles `did` holds in the group: none for one not a member. */
+  roles(group: string, did: string): string[] {
+    return rolesOf(
+      this.record(membersSpace(group), collection("membership"), didRkey(did))
+    );
+  }
+
+  /** The group-wide grant of each of the group's roles, by its record. */
+  grants(group: string): Grant[] {
+    return grants(this.records(membersSpace(group), collection("role")));
+  }
+
+  /** The policy of the space at `uri`, if it is one here. */
+  policy(uri: string): Policy | undefined {
+    const kept = this.#spaces.policy(uri);
+    const at = spaceAt(uri);
+
+    return kept === undefined || at === undefined
+      ? undefined
+      : new Policy(kept, at);
+  }
+
+  /** Whether a holder of `roles` reads the space at `uri`, as its policy has it. */
+  #reads(uri: string, roles: readonly string[]): boolean {
+    return this.policy(uri)?.canRead(roles) ?? false;
+  }
+
+  /** Whether `did`'s roles carry `action`. */
+  #may(group: string, did: string, action: Action): boolean {
+    return actionsFor(this.grants(group), this.roles(group, did)).includes(
+      action
+    );
+  }
+
+  /**
+   * Makes `writes` to the group's repo in `space` as one revision: `allow` asked of them as made (puts resolved), then, in one transaction, the records kept, the group's own digest kept in the space's writer set (its authority keeps it at once), the host's index of members told of each membership made or deleted, and `meaning` done. Whether a revision was made: a put of what is there makes none.
+   */
+  async #write(
+    group: string,
+    space: string,
+    writes: readonly Write[],
+    {
+      allow,
+      meaning
+    }: {
+      allow?: (made: readonly Made[]) => void;
+      meaning?: (made: readonly Made[]) => void;
+    } = {}
+  ): Promise<Made[]> {
+    const prepared = await this.#spaces.prepare(space, writes);
+
+    if (prepared.changes.length === 0) {
+      return [];
+    }
+
+    allow?.(prepared.made);
+
+    // Whoever writes, the host keeps a record of the group's own collections only as its lexicon describes it.
+    for (const write of prepared.made) {
+      if (write.action !== "delete") {
+        checkRecord(write.collection, write.value);
+      }
+    }
+
+    return this.#transaction(() => {
+      const commit = this.#spaces.apply(prepared);
+
+      this.#spaces.recordWriter(space, group, commit.rev, commit.data);
+
+      if (space === membersSpace(group)) {
+        this.#repo.queue(
+          prepared.made
+            .filter(
+              (write) =>
+                write.collection === collection("membership") &&
+                write.action !== "update"
+            )
+            .map((write) =>
+              memberEntry(rkeyDid(write.rkey), write.action === "create")
+            )
+        );
+      }
+
+      meaning?.(prepared.made);
+
+      return [...prepared.made];
+    });
+  }
+
+  /**
+   * Makes the group `asked` is, in this object's account, as the reference sets one up: its two spaces under their policies, what they hold from its first day (its about record and config; its admin and member roles, its labeler, and a membership for each of its stewards, its founder first), and each space's policy published there. Its two spaces.
+   */
+  async setUp(asked: NewGroup): Promise<{ meta: string; members: string }> {
+    const account = this.#repo.account();
+
+    if (account === undefined) {
+      throw new Error("no account here to make a group of");
+    }
+
+    const { did } = account;
+    const meta = metaSpace(did);
+    const members = membersSpace(did);
+    const stewards = [...new Set([asked.founder, ...asked.stewards])];
+    const at = new Date().toISOString();
+    const policies: Array<[string, Record<string, JsonValue>]> = [
+      [meta, metaPolicy(asked.metaPublicRead)],
+      [members, membersPolicy()]
+    ];
+
+    this.#transaction(() => {
+      for (const [uri, policy] of policies) {
+        this.#spaces.create(uri, policy);
+      }
+    });
+    await this.#write(did, meta, [
+      create(collection("about"), "self", {
+        $type: collection("about"),
+        displayName: asked.displayName,
+        ...(asked.description !== undefined && {
+          description: asked.description
+        })
+      }),
+      create(collection("config"), "self", {
+        $type: collection("config"),
+        joinPolicy: asked.joinPolicy
+      })
+    ]);
+    await this.#write(did, members, [
+      create(collection("role"), "admin", {
+        $type: collection("role"),
+        displayName: "Admin",
+        description: "Runs the group.",
+        permissions: ADMIN_PERMISSIONS,
+        canAssign: ["*"]
+      }),
+      create(collection("role"), "member", {
+        $type: collection("role"),
+        displayName: "Member",
+        default: true
+      }),
+      create(collection("labeler"), "self", labeler()),
+      ...stewards.map((steward) =>
+        create(collection("membership"), didRkey(steward), {
+          $type: collection("membership"),
+          roles: ["admin", "member"],
+          createdAt: at
+        })
+      )
+    ]);
+
+    // Each policy published; neither space is in the group's index.
+    for (const [uri, policy] of policies) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each space's own revision, in turn
+      await this.#write(did, uri, [
+        create(PUBLISHED, "self", { $type: PUBLISHED, policy })
+      ]);
+    }
+
+    return { meta, members };
+  }
+
+  /** Forgets the group whole: its account and repo, its spaces and what they hold, and the requests waiting, leaving an `#account` event saying it is deleted for the host to hand on. */
+  forget(): void {
+    this.#transaction(() => {
+      this.#spaces.forget();
+      this.#repo.forget();
+    });
+  }
+
+  // ── Writing as the group ───────────────────────────────────────────
+
+  /** Takes `member` out of the writer set of each of the group's spaces their roles let them write in no more; with `all`, of each one. */
+  #pruneWriter(group: string, member: string, all: boolean): void {
+    const roles = this.roles(group, member);
+
+    for (const uri of this.#spaces.uris()) {
+      if (all || !(this.policy(uri)?.writesOwn(roles) ?? false)) {
+        this.#spaces.removeWriter(uri, member);
+      }
+    }
+  }
+
+  /**
+   * Makes `writes` in the group's `space` as the group, as `member` may: each as far as their roles reach, as the reference's token writes are asked once the token's own scope allows them (that part is the next slice's); then the host's rules for what it keeps. In the members space, what a write means is done too: a membership made or changed decides the member's request and prunes the writer set to their roles; one deleted puts them out of every space's writer set and out of the index of members.
+   *
+   * Not yet: the group's activity log, labels and the moderation queue, and ending a member's credentials, app passwords and apps when they are put out, each of which comes with what it belongs to.
+   */
+  async writeAs(
+    member: string,
+    space: string,
+    writes: readonly Write[]
+  ): Promise<readonly Made[]> {
+    const group = this.#active();
+    const policy = this.policy(space);
+    const at = spaceAt(space);
+
+    if (policy === undefined || at === undefined) {
+      throw bad("SpaceNotFound", "the group has no such space");
+    }
+
+    const members = space === membersSpace(group);
+
+    return this.#write(group, space, writes, {
+      allow: (made) => {
+        const roles = this.roles(group, member);
+        const granted = this.grants(group);
+        const writable: Writes = policy.writes(roles);
+
+        // The meta space's own records, as its policy and the group's roles grant them.
+        if (space === metaSpace(group)) {
+          for (const [name, actions] of metaWrites(granted, roles, group)) {
+            writable.set(
+              name,
+              new Set([...(writable.get(name) ?? []), ...actions])
+            );
+          }
+        }
+
+        const labels = labelWrites(granted, roles, group, at);
+        const ours = members ? membersWrites(granted, roles, group) : writable;
+
+        for (const write of made) {
+          const still =
+            write.collection === LABEL
+              ? labels.has(write.action) ||
+                mayWrite(writable, LABEL, write.action)
+              : mayWrite(ours, write.collection, write.action);
+
+          if (!still) {
+            throw forbidden(
+              `${member} may not write ${write.collection} as the group`
+            );
+          }
+        }
+
+        guard(group, space, made);
+
+        for (const write of made) {
+          if (write.action !== "delete") {
+            checkRecord(write.collection, write.value);
+          }
+        }
+
+        if (members) {
+          membersRules({
+            group,
+            roles,
+            granted,
+            before: bookOf(
+              this.records(space, collection("role")),
+              this.records(space, collection("membership"))
+            ),
+            writes: made,
+            asked: (did) => this.#spaces.asked(did) !== undefined
+          });
+        }
+      },
+      meaning: (made) => {
+        if (!members) {
+          return;
+        }
+
+        for (const write of made.filter(
+          (one) => one.collection === collection("membership")
+        )) {
+          const did = rkeyDid(write.rkey);
+
+          if (write.action === "delete") {
+            this.#pruneWriter(group, did, true);
+          } else {
+            this.#spaces.decide(did);
+            // Roles taken away may take writing in a space with them.
+            this.#pruneWriter(group, did, false);
+          }
+        }
+      }
+    });
+  }
+
+  // ── Joining and leaving ────────────────────────────────────────────
+
+  /** `did`'s membership, as a strong reference names it, if they are a member. */
+  #membershipRef(group: string, did: string): RecordRef | undefined {
+    const space = membersSpace(group);
+    const name = collection("membership");
+    const kept = this.#spaces.record(space, name, didRkey(did));
+
+    return kept === undefined
+      ? undefined
+      : { uri: `${space}/${group}/${name}/${didRkey(did)}`, cid: kept.cid };
+  }
+
+  /** `did` admitted with the group's default roles, `member` among them whatever they name, a request they made before waiting no more: their membership. */
+  async #admit(group: string, did: string): Promise<RecordRef> {
+    const marked = this.records(membersSpace(group), collection("role"))
+      .filter(([, role]) => field(role, "default") === true)
+      .map(([key]) => key);
+    const roles = marked.length === 0 ? ["member"] : marked;
+
+    if (!roles.includes("member")) {
+      roles.unshift("member");
+    }
+
+    await this.#write(
+      group,
+      membersSpace(group),
+      [
+        {
+          action: "put",
+          collection: collection("membership"),
+          rkey: didRkey(did),
+          value: {
+            $type: collection("membership"),
+            roles,
+            createdAt: new Date().toISOString()
+          }
+        }
+      ],
+      {
+        meaning: () => {
+          this.#spaces.decide(did);
+        }
+      }
+    );
+
+    const membership = this.#membershipRef(group, did);
+
+    if (membership === undefined) {
+      throw new Error(`${did}'s membership, just written, is not there`);
+    }
+
+    return membership;
+  }
+
+  /**
+   * Asks to join, as `me`: admitted at once to a group open to all, queued for one that approves its members, refused without an invite for one that invites them. A member is answered with their membership; one whose request waits, in a group that is not open, with that request.
+   *
+   * Invites are a later slice's: nobody holds one yet, so an invite named is never one waiting for them. Where one would be redeemed, whatever the policy, is marked below.
+   */
+  async requestJoin(
+    me: string,
+    {
+      message,
+      invite
+    }: { message?: string | undefined; invite?: string | undefined }
+  ): Promise<Joined> {
+    const group = this.#active();
+    const membership = this.#membershipRef(group, me);
+
+    if (membership !== undefined) {
+      return { status: "admitted", membership };
+    }
+
+    // Invites are a later slice's: none waits for anyone yet, so one named is never theirs. Once they arrive, the invite waiting for `me` is redeemed here, whatever the policy, and taken back once they are in.
+    if (invite !== undefined) {
+      throw bad(
+        "InvalidInvite",
+        "that invite is not one from this group to you, waiting"
+      );
+    }
+
+    const policy = field(
+      this.record(metaSpace(group), collection("config"), "self"),
+      "joinPolicy"
+    );
+
+    if (policy === "open") {
+      return { status: "admitted", membership: await this.#admit(group, me) };
+    }
+
+    const asked = this.#spaces.asked(me);
+
+    if (asked !== undefined) {
+      return { status: "pending", request: requestView(asked) };
+    }
+
+    if (policy === "invite") {
+      throw bad("JoinClosed", "this group joins by invite");
+    }
+
+    this.#spaces.ask(me, message, Date.now());
+
+    const made = this.#spaces.asked(me);
+
+    if (made === undefined) {
+      throw new Error(`${me}'s request, just kept, is not there`);
+    }
+
+    return { status: "pending", request: requestView(made) };
+  }
+
+  /** `me`'s own request to join, while it waits. */
+  getJoinRequest(me: string): { request?: JoinRequestView } {
+    this.#group();
+
+    const asked = this.#spaces.asked(me);
+
+    return asked === undefined ? {} : { request: requestView(asked) };
+  }
+
+  /** Withdraws `me`'s own request to join. */
+  cancelJoinRequest(me: string): void {
+    this.#group();
+
+    if (!this.#spaces.decide(me)) {
+      throw noRequest();
+    }
+  }
+
+  /** The requests waiting to join, newest first, those before the cursor `before`, for `by` holding `admit`. */
+  listJoinRequests(
+    by: string,
+    before: number | undefined,
+    limit: number
+  ): { requests: JoinRequestView[]; cursor?: string } {
+    const { did: group } = this.#group();
+
+    if (!this.#may(group, by, "admit")) {
+      throw forbidden("missing admit");
+    }
+
+    const waiting = this.#spaces.asking(before, limit);
+    const last = waiting.at(-1);
+
+    return {
+      requests: waiting.map(requestView),
+      ...(last !== undefined &&
+        waiting.length === limit && { cursor: String(last.seq) })
+    };
+  }
+
+  /** Turns down `member`, who asked, for `by` holding `admit`. They may ask again. */
+  denyJoinRequest(by: string, member: string): void {
+    const { did: group } = this.#group();
+
+    if (!this.#may(group, by, "admit")) {
+      throw forbidden("missing admit");
+    }
+
+    if (!this.#spaces.decide(member)) {
+      throw noRequest();
+    }
+  }
+
+  /** `me` leaves the group: not the last member able to configure it, as nobody could run it again. Their membership goes, and their place among its spaces' writers. Ending what else they hold of it (credentials, apps signed in as it, app passwords) comes with each of those. */
+  async leave(me: string): Promise<void> {
+    const { did: group } = this.#group();
+    const space = membersSpace(group);
+
+    if (this.#membershipRef(group, me) === undefined) {
+      throw bad("NotAMember", "you are not a member");
+    }
+
+    keepsAConfigurer(
+      bookOf(
+        this.records(space, collection("role")),
+        this.records(space, collection("membership"))
+      ),
+      me
+    );
+    await this.#write(
+      group,
+      space,
+      [
+        {
+          action: "delete",
+          collection: collection("membership"),
+          rkey: didRkey(me)
+        }
+      ],
+      {
+        meaning: () => {
+          this.#pruneWriter(group, me, true);
+        }
+      }
+    );
+  }
+
+  // ── The writer set ─────────────────────────────────────────────────
+
+  /**
+   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
+   */
+  notifyRepoUpdate(
+    space: string,
+    repo: string,
+    rev: string,
+    data: Uint8Array
+  ): void {
+    const account = this.#repo.account();
+    const policy = this.policy(space);
+
+    if (account === undefined || policy === undefined) {
+      throw bad("SpaceNotFound", "space not found");
+    }
+
+    if (TID.parse(rev).timestamp / 1000 > Date.now() + 5 * 60 * 1000) {
+      throw bad("FutureRev", "repoRev is in the future");
+    }
+
+    // Nothing writes in the spaces of a group switched off; the group itself always may.
+    const may =
+      account.status === "active" &&
+      (repo === account.did || policy.writesOwn(this.roles(account.did, repo)));
+
+    if (!may) {
+      throw forbidden("the repo may not write in this space");
+    }
+
+    this.#transaction(() => {
+      this.#spaces.recordWriter(space, repo, rev, data);
+    });
+  }
+
+  // ── Reading the group ──────────────────────────────────────────────
+
+  /** The group's rules, in the order they are presented: by `order`, then as written, then by key. */
+  #rules(group: string): unknown[] {
+    return this.records(membersSpace(group), collection("rule"))
+      .toSorted(
+        ([ak, a], [bk, b]) =>
+          ruleOrder(a) - ruleOrder(b) ||
+          byCode(ruleAt(a), ruleAt(b)) ||
+          byCode(ak, bk)
+      )
+      .map(([rkey, rule]) => ({
+        rkey,
+        title: field(rule, "title"),
+        ...(field(rule, "text") !== undefined && { text: field(rule, "text") }),
+        ...(field(rule, "createdAt") !== undefined && {
+          createdAt: field(rule, "createdAt")
+        })
+      }));
+  }
+
+  /** Whether `did` has written their own confirmation in the members space: their repo there holds anything, as its host last told. */
+  #accepted(group: string, did: string): boolean {
+    const writer = this.#spaces.writer(membersSpace(group), did);
+
+    return (
+      writer !== undefined && !writer.removed && holdsAnything(writer.data)
+    );
+  }
+
+  /**
+   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them.
+   */
+  view(viewer: string): GroupView {
+    const { did: group, handle } = this.#group();
+    const meta = metaSpace(group);
+    const members = membersSpace(group);
+    const roles = this.roles(group, viewer);
+    const readsMeta = this.#reads(meta, roles);
+    const readsMembers = this.#reads(members, roles);
+    const granted = this.grants(group);
+    const actions = actionsFor(granted, roles);
+    const view = base(group, handle);
+
+    if (readsMeta) {
+      const about = this.record(meta, collection("about"), "self");
+
+      for (const key of ["displayName", "description", "website"]) {
+        if (field(about, key) !== undefined) {
+          view[key] = field(about, key);
+        }
+      }
+
+      const avatar = field(field(field(about, "avatar"), "ref"), "$link");
+
+      if (typeof avatar === "string") {
+        view["avatar"] = avatar;
+      }
+
+      const policy = field(
+        this.record(meta, collection("config"), "self"),
+        "joinPolicy"
+      );
+
+      if (policy !== undefined) {
+        view["joinPolicy"] = policy;
+      }
+    }
+
+    if (readsMembers) {
+      view["rules"] = this.#rules(group);
+
+      const labels = field(
+        field(this.record(members, collection("labeler"), "self"), "policies"),
+        "labelValueDefinitions"
+      );
+
+      view["labels"] = Array.isArray(labels) ? labels : [];
+    }
+
+    const member = roles.length > 0;
+    const standing: Record<string, unknown> = {
+      member,
+      roles: objects("role", roles),
+      actions
+    };
+
+    if (member) {
+      standing["accepted"] = this.#accepted(group, viewer);
+      standing["grantable"] = grantable(granted, roles, group);
+      standing["labelSpaces"] = this.#spaces
+        .uris()
+        .filter((uri) => {
+          const policy = this.policy(uri);
+
+          return (
+            policy !== undefined &&
+            labelWritesIn(granted, roles, policy).has("create")
+          );
+        })
+        .map((space) => ({ space }));
+    }
+
+    const asked = this.#spaces.asked(viewer);
+
+    if (asked !== undefined && !member) {
+      standing["request"] = requestView(asked);
+    }
+
+    view["viewer"] = standing;
+
+    if (!readsMembers) {
+      return { group: view };
+    }
+
+    view["memberCount"] = this.#spaces.records(
+      members,
+      collection("membership")
+    ).length;
+
+    return {
+      group: view,
+      roles: this.records(members, collection("role")).map(([key, role]) => ({
+        key,
+        ...Object.fromEntries(
+          [
+            ["displayName", "name"],
+            ["description", "description"],
+            ["bot", "bot"],
+            ["default", "default"]
+          ].flatMap(([from = "", to = ""]) =>
+            field(role, from) === undefined ? [] : [[to, field(role, from)]]
+          )
+        )
+      })),
+      bindings: granted.map((grant) => {
+        const one = [grant.role];
+
+        return {
+          role: grant.role,
+          actions: actionsFor(granted, one),
+          canAssign: objects("role", grant.canAssign),
+          repoCollections: objects(
+            "collection",
+            repoCollectionsFor(granted, one)
+          ),
+          permissions: grant.permissions.map((scope) => ({
+            scope,
+            actions: actionsOf([scope])
+          }))
+        };
+      }),
+      // The meta and members spaces; the rest, in its index, come with the space methods.
+      spaces: [meta, members, ...this.#spaces.uris()]
+        .filter((uri, index, all) => all.indexOf(uri) === index)
+        .flatMap((uri) => {
+          const at = spaceAt(uri);
+          const kept = this.#spaces.policy(uri);
+
+          return at === undefined || kept === undefined
+            ? []
+            : [
+                {
+                  uri,
+                  spaceType: at.spaceType,
+                  ...(this.#reads(uri, roles) && { policy: kept })
+                }
+              ];
+        }),
+      ...(actions.includes("admit") && {
+        joinRequests: this.#spaces.asking(undefined, 100).map(requestView)
+      })
+    };
+  }
+
+  /** A group as a list of someone's shows it, to `viewer`, a member: its name and picture as they may read them, and how many are in it. */
+  basic(viewer: string): Record<string, unknown> {
+    const { did: group, handle } = this.#group();
+    const view: Record<string, unknown> = {
+      did: group,
+      handle,
+      address: handle
+    };
+    const meta = metaSpace(group);
+
+    if (this.#reads(meta, this.roles(group, viewer))) {
+      const about = this.record(meta, collection("about"), "self");
+      const name = field(about, "displayName");
+      const avatar = field(field(field(about, "avatar"), "ref"), "$link");
+
+      if (name !== undefined) {
+        view["displayName"] = name;
+      }
+
+      if (typeof avatar === "string") {
+        view["avatar"] = avatar;
+      }
+    }
+
+    view["memberCount"] = this.#spaces.records(
+      membersSpace(group),
+      collection("membership")
+    ).length;
+
+    return view;
+  }
+
+  /** The group's members after `after` (a membership's key), each their DID and roles, in key order, for `viewer`, who must read its members space. */
+  members(
+    viewer: string,
+    after: string
+  ): Array<{ did: string; roles: string[] }> {
+    const { did: group } = this.#group();
+    const space = membersSpace(group);
+
+    if (!this.#reads(space, this.roles(group, viewer))) {
+      throw forbidden("only those who may read its members space see them");
+    }
+
+    return this.records(space, collection("membership"))
+      .filter(([rkey]) => rkey > after)
+      .map(([rkey, membership]) => ({
+        did: rkeyDid(rkey),
+        roles: rolesOf(membership)
+      }));
+  }
+}

@@ -1,11 +1,19 @@
 /**
- * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
+ * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, the index of who is in which group, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
+ *
+ * The registry and the index follow what each group's object hands over (`ingest`): a `#commit` moves its head, an `#account` its status (a deleted group's handle is free again, and its members are in it no more), and a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out.
  *
  * Its firehose follows Cirrus's `packages/pds/src/repo/firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): a backfill from the socket's cursor, then each event as it is sequenced, to every socket the object holds. Changed here: events arrive from the groups' objects (`ingest`), each held once by its group and its id there; a backfill and a broadcast are each one synchronous run, so no event falls between them or is sent twice; and a cursor past the last event is refused as the reference group host refuses it.
  */
 import { DurableObject } from "cloudflare:workers";
 import { configFrom, type Env } from "./config";
-import { commitHead, errorFrame, frame } from "./events";
+import {
+  accountStatus,
+  commitHead,
+  errorFrame,
+  frame,
+  memberOf
+} from "./events";
 import { blob, integer, text } from "./sql";
 import type { Pending } from "./repo/engine";
 import { invalid } from "./xrpc";
@@ -26,7 +34,7 @@ const SCHEMA = `
   );
   CREATE TABLE IF NOT EXISTS grp (
     did TEXT PRIMARY KEY,
-    handle TEXT NOT NULL UNIQUE,
+    handle TEXT UNIQUE,
     status TEXT NOT NULL DEFAULT 'active',
     head TEXT,
     rev TEXT,
@@ -41,6 +49,11 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS delivered (
     did TEXT PRIMARY KEY,
     last_id INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS member_of (
+    member TEXT NOT NULL,
+    grp TEXT NOT NULL,
+    PRIMARY KEY (member, grp)
   );
 `;
 
@@ -167,11 +180,11 @@ export class HostDO extends DurableObject<Env> {
     this.#sql.exec("DELETE FROM grp WHERE did = ?", did);
   }
 
-  /** The group `didOrHandle` names, by its DID or its handle in any case, once its first commit is sequenced. */
+  /** The group `didOrHandle` names, by its DID or its handle in any case, once its first commit is sequenced, and while it isn't deleted. */
   find(didOrHandle: string): Registered | undefined {
     const [row] = this.#sql
       .exec(
-        "SELECT did, handle, status, head, rev FROM grp WHERE (did = ? OR handle = lower(?)) AND head IS NOT NULL",
+        "SELECT did, handle, status, head, rev FROM grp WHERE (did = ? OR handle = lower(?)) AND head IS NOT NULL AND status != 'deleted'",
         didOrHandle,
         didOrHandle
       )
@@ -184,7 +197,7 @@ export class HostDO extends DurableObject<Env> {
   list(cursor: string | undefined, limit: number): Registered[] {
     return this.#sql
       .exec(
-        "SELECT did, handle, status, head, rev FROM grp WHERE did > ? AND head IS NOT NULL ORDER BY did LIMIT ?",
+        "SELECT did, handle, status, head, rev FROM grp WHERE did > ? AND head IS NOT NULL AND status != 'deleted' ORDER BY did LIMIT ?",
         cursor ?? "",
         limit
       )
@@ -192,8 +205,19 @@ export class HostDO extends DurableObject<Env> {
       .map(registered);
   }
 
+  /** The groups here, switched on, that `member` is in, by DID. */
+  groupsOf(member: string): string[] {
+    return this.#sql
+      .exec(
+        "SELECT m.grp FROM member_of m JOIN grp g ON g.did = m.grp WHERE m.member = ? AND g.status = 'active' ORDER BY m.grp",
+        member
+      )
+      .toArray()
+      .map((row) => text(row["grp"]));
+  }
+
   /**
-   * Sequences `did`'s events from its outbox, in order, each once: an event whose id is at or below the last held from `did` is held already, and skipped. A `#commit` moves the group's head as the registry has it. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
+   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
    */
   ingest(did: string, events: readonly Pending[]): number {
     const frames: Uint8Array[] = [];
@@ -204,7 +228,18 @@ export class HostDO extends DurableObject<Env> {
       let last = row === undefined ? 0 : integer(row["last_id"]);
 
       for (const event of [...events].toSorted((a, b) => a.id - b.id)) {
-        if (event.id > last) {
+        if (event.id > last && event.kind === "member") {
+          const { member, held: holding } = memberOf(event.body);
+
+          this.#sql.exec(
+            holding
+              ? "INSERT OR IGNORE INTO member_of (member, grp) VALUES (?, ?)"
+              : "DELETE FROM member_of WHERE member = ? AND grp = ?",
+            member,
+            did
+          );
+          last = event.id;
+        } else if (event.id > last) {
           const seq = integer(
             this.#sql
               .exec(
@@ -225,6 +260,22 @@ export class HostDO extends DurableObject<Env> {
               rev,
               did
             );
+          }
+
+          if (event.kind === "#account") {
+            const status = accountStatus(event.body);
+
+            this.#sql.exec(
+              "UPDATE grp SET status = ? WHERE did = ?",
+              status,
+              did
+            );
+
+            // Deleted, it is gone: its handle is free again, and nobody is in it.
+            if (status === "deleted") {
+              this.#sql.exec("UPDATE grp SET handle = NULL WHERE did = ?", did);
+              this.#sql.exec("DELETE FROM member_of WHERE grp = ?", did);
+            }
           }
 
           frames.push(frame(event.kind, seq, event.body));

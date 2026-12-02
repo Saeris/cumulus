@@ -1,0 +1,416 @@
+/**
+ * Joining, leaving and reading a group, and a repo host telling a group of a write in one of its spaces: the `org.atgrp.*` membership methods and inbound `com.atproto.space.notifyRepoUpdate`, as the reference group host answers them (`group_join.rs`, `group_members.rs`, `group_api.rs`, `actors.rs`, `authority_api.rs`).
+ *
+ * A caller is who their service auth says, for this host and the method: their own PDS signs it for them. The console's session cookie, which the reference also takes when no `Authorization` is sent, is the console sign-in's slice: it goes in `caller`, and every method here takes it from there.
+ */
+import { isDid, isTid } from "@atcute/lexicons/syntax";
+import { fromBase64 } from "@atcute/multibase";
+import type { Config, Env } from "./config";
+import { actorView, resolveHandle } from "./did-resolver";
+import type { GroupView, Joined } from "./group";
+import { groupNotFound } from "./group";
+import { groupObject, hostObject } from "./groups";
+import { checkInput } from "./lexicons";
+import { didRkey } from "./member-writes";
+import { spaceAt } from "./rbac";
+import { serviceCaller } from "./service-auth";
+import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
+
+/** The request's `Authorization`, and what each method is told of the host. */
+export interface Asking {
+  readonly env: Env;
+  readonly config: Config;
+  readonly authorization: string | undefined;
+}
+
+/** Who calls `lxm`: by their service auth for this host, or none without it. */
+const caller = async (
+  { config, authorization }: Asking,
+  lxm: string
+): Promise<string | undefined> =>
+  // The console's session cookie is read here when it arrives, as the reference reads it with no `Authorization` sent.
+  authorization === undefined
+    ? undefined
+    : serviceCaller(authorization, {
+        lxm,
+        serviceDid: config.serviceDid,
+        plcUrl: config.plcUrl
+      });
+
+/** Who calls `lxm`, who must say. */
+const signedIn = async (asking: Asking, lxm: string): Promise<string> => {
+  const who = await caller(asking, lxm);
+
+  if (who === undefined) {
+    throw unauthorized("AuthMissing", "service auth is required");
+  }
+
+  return who;
+};
+
+/** A group here, by its DID, its handle as the registry has it, or `GroupNotFound`, without waking an object for a DID that is no group's. */
+const groupAt = async (
+  env: Env,
+  did: string
+): Promise<{ did: string; handle: string }> => {
+  const found = await hostObject(env).find(did);
+
+  if (found?.did !== did) {
+    throw groupNotFound();
+  }
+
+  return found;
+};
+
+/** A body's text field `key`, which its lexicon has checked. */
+const text = (body: unknown, key: string): string | undefined => {
+  const value: unknown =
+    typeof body === "object" && body !== null
+      ? Reflect.get(body, key)
+      : undefined;
+
+  return typeof value === "string" ? value : undefined;
+};
+
+/** The group a body or a query names, which the method needs. */
+const named = (group: string | undefined): string => {
+  if (group === undefined) {
+    throw invalid("group is required");
+  }
+
+  return group;
+};
+
+export const requestJoin = async (
+  asking: Asking,
+  body: unknown
+): Promise<Joined> => {
+  const lxm = "org.atgrp.requestJoin";
+
+  checkInput(lxm, body);
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(text(body, "group")));
+
+  return answered(
+    groupObject(asking.env, did).requestJoin(me, {
+      message: text(body, "message"),
+      invite: text(body, "invite")
+    })
+  );
+};
+
+export const cancelJoinRequest = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.cancelJoinRequest";
+
+  checkInput(lxm, body);
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(text(body, "group")));
+
+  await answered(groupObject(asking.env, did).cancelJoinRequest(me));
+
+  return {};
+};
+
+export const leaveGroup = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.leaveGroup";
+
+  checkInput(lxm, body);
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(text(body, "group")));
+
+  await answered(groupObject(asking.env, did).leave(me));
+
+  return {};
+};
+
+export const denyJoinRequest = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.denyJoinRequest";
+
+  checkInput(lxm, body);
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(text(body, "group")));
+
+  await answered(
+    groupObject(asking.env, did).denyJoinRequest(me, text(body, "member") ?? "")
+  );
+
+  return {};
+};
+
+export const listJoinRequests = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const lxm = "org.atgrp.listJoinRequests";
+  const me = await signedIn(asking, lxm);
+  const group =
+    typeof params["group"] === "string" ? params["group"] : undefined;
+  const { did } = await groupAt(asking.env, named(group));
+  const cursor =
+    typeof params["cursor"] === "string" ? params["cursor"] : undefined;
+  const before = cursor === undefined ? undefined : Number.parseInt(cursor, 10);
+
+  if (
+    before !== undefined &&
+    (!Number.isSafeInteger(before) || String(before) !== cursor)
+  ) {
+    throw new XrpcError(400, "InvalidCursor", "a cursor this host gave");
+  }
+
+  return answered(
+    groupObject(asking.env, did).listJoinRequests(
+      me,
+      before,
+      typeof params["limit"] === "number" ? params["limit"] : 50
+    )
+  );
+};
+
+export const getJoinRequest = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const me = await signedIn(asking, "org.atgrp.internal.getJoinRequest");
+  const { did } = await groupAt(asking.env, String(params["group"]));
+
+  return answered(groupObject(asking.env, did).getJoinRequest(me));
+};
+
+/**
+ * One group in full, as the caller may see it. To no one signed in, only its DID and handle, whatever its meta space's policy says.
+ */
+export const getGroup = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<GroupView> => {
+  const { did, handle } = await groupAt(asking.env, String(params["group"]));
+  const me = await caller(asking, "org.atgrp.internal.getGroup");
+
+  if (me === undefined) {
+    return { group: { did, handle } };
+  }
+
+  // RPC types a view's open records as unknown: it is the GroupView the object answered.
+  const view = await answered<GroupView>(groupObject(asking.env, did).view(me));
+
+  if (view.joinRequests === undefined) {
+    return view;
+  }
+
+  return {
+    ...view,
+    joinRequests: await Promise.all(
+      view.joinRequests.map(async (request) => ({
+        ...request,
+        actor: await actorView(asking.config.plcUrl, request.member)
+      }))
+    )
+  };
+};
+
+/**
+ * A group's members, each with their roles, to one who may read its members space: a page at a time, in the order of their DIDs (the keys of their memberships), those after the cursor; with `q`, only those whose handle or DID holds it, in any case. Each page's people are named from their DID documents at once, a page and one more at a time, until a page and one are found.
+ */
+export const listMembers = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const { did } = await groupAt(asking.env, String(params["group"]));
+  const group = groupObject(asking.env, did);
+
+  await answered(group.ensure());
+
+  const me = await signedIn(asking, "org.atgrp.internal.listMembers");
+  const limit = typeof params["limit"] === "number" ? params["limit"] : 50;
+  const after = typeof params["cursor"] === "string" ? params["cursor"] : "";
+  const q =
+    typeof params["q"] === "string" ? params["q"].trim().toLowerCase() : "";
+  const left = await answered(group.members(me, after));
+  const found: Array<{ key: string; view: unknown }> = [];
+
+  for (
+    let start = 0;
+    start < left.length && found.length <= limit;
+    start += limit + 1
+  ) {
+    const some = left.slice(start, start + limit + 1);
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a page at a time, until a page and one are found
+    const actors = await Promise.all(
+      some.map(async ({ did: member }) =>
+        actorView(asking.config.plcUrl, member)
+      )
+    );
+
+    some.forEach(({ did: member, roles }, index) => {
+      const actor = actors[index] ?? { did: member };
+
+      if (
+        actor.did.toLowerCase().includes(q) ||
+        (actor.handle ?? "").toLowerCase().includes(q)
+      ) {
+        found.push({
+          key: didRkey(member),
+          view: { actor, roles: roles.map((role) => ({ role })) }
+        });
+      }
+    });
+  }
+
+  const more = found.length > limit;
+  const page = found.slice(0, limit);
+  const last = page.at(-1);
+
+  return {
+    members: page.map(({ view }) => view),
+    ...(more && last !== undefined && { cursor: last.key })
+  };
+};
+
+/**
+ * The groups here someone is in: every one of the caller's own, and of anyone else's only those the caller is in too, a group's members being its members' alone to know. By DID, a page at a time, from the host's index of members.
+ */
+export const getActorGroups = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const me = await signedIn(asking, "org.atgrp.internal.getActorGroups");
+  const asked = String(params["actor"]).replace(/^@/u, "").toLowerCase();
+  const actor = asked.startsWith("did:") ? asked : await resolveHandle(asked);
+
+  if (actor === undefined) {
+    throw new XrpcError(400, "ActorNotFound", "no such actor");
+  }
+
+  const limit = typeof params["limit"] === "number" ? params["limit"] : 50;
+  const after = typeof params["cursor"] === "string" ? params["cursor"] : "";
+  const host = hostObject(asking.env);
+  const mine = new Set(await host.groupsOf(me));
+  const theirs = (await host.groupsOf(actor))
+    .filter((group) => mine.has(group) && group > after)
+    .toSorted();
+  const page = theirs.slice(0, limit);
+  const groups = await Promise.all(
+    page.map(async (group) =>
+      answered(groupObject(asking.env, group).basic(me))
+    )
+  );
+
+  return {
+    groups,
+    ...(theirs.length > limit && { cursor: page.at(-1) })
+  };
+};
+
+/** A `{ $bytes }` value's bytes, as atproto's JSON writes them: base64, unpadded or padded. */
+const bytesOf = (value: unknown): Uint8Array | undefined => {
+  const encoded: unknown =
+    typeof value === "object" &&
+    value !== null &&
+    Object.keys(value).length === 1
+      ? Reflect.get(value, "$bytes")
+      : undefined;
+
+  if (typeof encoded !== "string") {
+    return undefined;
+  }
+
+  try {
+    return fromBase64(encoded.replace(/[=]+$/u, ""));
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * A repo host says a repo of one of its accounts was written in a space of a group here: kept in the space's writer set if the space lets the account write, by the service auth of the account itself, for the space's authority.
+ */
+export const notifyRepoUpdate = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "com.atproto.space.notifyRepoUpdate";
+  const uri = text(body, "space");
+
+  if (uri === undefined) {
+    throw invalid("space is required");
+  }
+
+  const space = spaceAt(uri);
+
+  if (space === undefined || !isDid(space.authority)) {
+    throw invalid(`not a space: ${uri}`);
+  }
+
+  const issuer = await serviceCaller(asking.authorization, {
+    lxm,
+    serviceDid: asking.config.serviceDid,
+    plcUrl: asking.config.plcUrl,
+    audience: (aud) =>
+      aud === space.authority || aud === `${space.authority}#atproto_pds`
+        ? undefined
+        : new XrpcError(
+            403,
+            "Forbidden",
+            "notifyRepoUpdate is not for this space's authority"
+          )
+  });
+  const repo = text(body, "repo");
+  const rev = text(body, "repoRev");
+
+  if (repo === undefined) {
+    throw invalid("repo is required");
+  }
+
+  if (rev === undefined || !isTid(rev)) {
+    throw invalid("repoRev is a TID");
+  }
+
+  const data = bytesOf(
+    typeof body === "object" && body !== null
+      ? Reflect.get(body, "data")
+      : undefined
+  );
+
+  if (data === undefined) {
+    throw invalid("data is bytes");
+  }
+
+  // A repo host speaks for its own accounts alone.
+  if (issuer !== repo) {
+    throw new XrpcError(
+      403,
+      "Forbidden",
+      "notifyRepoUpdate's issuer is not the repo"
+    );
+  }
+
+  const found = await hostObject(asking.env).find(space.authority);
+
+  if (found?.did !== space.authority) {
+    throw new XrpcError(400, "SpaceNotFound", "space not found");
+  }
+
+  await answered(
+    groupObject(asking.env, space.authority).notifyRepoUpdate(
+      uri,
+      repo,
+      rev,
+      data
+    )
+  );
+
+  return {};
+};

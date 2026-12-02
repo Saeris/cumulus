@@ -4,13 +4,17 @@
  * Adapted from Cirrus's `packages/pds/src/did-resolver.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane). Its cache is left out: Cirrus keeps documents in `caches.default`, which always misses on celld, and nothing here reads a document often enough yet to need another home for one.
  */
 import type { DidDocument } from "@atcute/identity";
+import { getAtprotoHandle } from "@atcute/identity";
 import {
   CompositeDidDocumentResolver,
+  CompositeHandleResolver,
+  DohJsonHandleResolver,
   PlcDidDocumentResolver,
-  WebDidDocumentResolver
+  WebDidDocumentResolver,
+  WellKnownHandleResolver
 } from "@atcute/identity-resolver";
 import type { Did } from "@atcute/lexicons/syntax";
-import { isDid } from "@atcute/lexicons/syntax";
+import { isDid, isHandle } from "@atcute/lexicons/syntax";
 
 /** How long a document may take to read before it counts as not found. */
 const TIMEOUT_MS = 3000;
@@ -48,4 +52,42 @@ export const resolveDid = async (
   } catch {
     return undefined;
   }
+};
+
+/** Where a handle's `_atproto` TXT record is read, over DNS-over-HTTPS: a Worker has no resolver of its own. */
+const DOH_URL = "https://cloudflare-dns.com/dns-query";
+
+/** The DID `handle` names, by its DNS record or its `/.well-known/atproto-did`, whichever answers first; `undefined` where neither does. */
+export const resolveHandle = async (
+  handle: string
+): Promise<string | undefined> => {
+  if (!isHandle(handle)) {
+    return undefined;
+  }
+
+  const resolver = new CompositeHandleResolver({
+    methods: {
+      dns: new DohJsonHandleResolver({ dohUrl: DOH_URL, fetch: fetchNow }),
+      http: new WellKnownHandleResolver({ fetch: fetchNow })
+    }
+  });
+
+  try {
+    return await resolver.resolve(handle, {
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+  } catch {
+    return undefined;
+  }
+};
+
+/** A person as a view names them: their DID, and the handle their DID document names, when it can be read. */
+export const actorView = async (
+  plcUrl: string,
+  did: string
+): Promise<{ did: string; handle?: string }> => {
+  const doc = await resolveDid(plcUrl, did);
+  const handle = doc === undefined ? undefined : getAtprotoHandle(doc);
+
+  return typeof handle === "string" ? { did, handle } : { did };
 };

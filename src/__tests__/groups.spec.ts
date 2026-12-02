@@ -112,21 +112,24 @@ describe("the host", () => {
       ).json<DidDocument>();
     }, 60_000);
 
-    it("answers its DID, and nothing it hasn't made yet", async () => {
+    it("answers its DID and its two spaces, as the lexicon describes the answer", async () => {
       const response = await createGroup(sandbox, sandbox.accounts["bob"]!, {
         handle: `cyclists${HANDLE_DOMAIN}`,
         displayName: "Cyclists"
       });
       const body = await response.json<Record<string, unknown>>();
+      const made = String(body["did"]);
 
-      expect(body["did"]).toMatch(/^did:plc:[a-z2-7]{24}$/u);
-      // The lexicon's `meta` and `members` come with the group's spaces, in the next slice: until then the answer is its DID alone, and the lexicon finds exactly those two missing.
-      expect(Object.keys(body)).toEqual(["did"]);
+      expect(made).toMatch(/^did:plc:[a-z2-7]{24}$/u);
+      // As the reference answers: the spaces a client reads the group's face and members from.
+      expect(body).toEqual({
+        did: made,
+        meta: `at:space/${made}/org.atgrp.meta/self`,
+        members: `at:space/${made}/org.atgrp.members/self`
+      });
       expect(
-        v
-          .safeParse(output("org.atgrp.internal.createGroup"), body)
-          .issues?.map((issue) => v.getDotPath(issue))
-      ).toEqual(["meta", "members"]);
+        v.safeParse(output("org.atgrp.internal.createGroup"), body).success
+      ).toBe(true);
     });
 
     it("is in the directory, named by its handle, with this host as its PDS", () => {

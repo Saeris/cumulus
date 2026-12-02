@@ -8,7 +8,7 @@ import { getAtprotoVerificationMaterial } from "@atcute/identity";
 import { fromBase64Url } from "@atcute/multibase";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import { resolveDid } from "./did-resolver";
-import { unauthorized } from "./xrpc";
+import { unauthorized, type XrpcError } from "./xrpc";
 
 /** How far a token's expiry may lag this clock, in seconds. */
 const SKEW = 5;
@@ -83,15 +83,21 @@ export const parseJwt = (
 };
 
 /**
- * The account calling `lxm` by the service auth in `authorization`, which must be for the host at `serviceDid` and for `lxm`, unexpired, and signed with the issuer's `#atproto` key.
+ * The account calling `lxm` by the service auth in `authorization`, which must be for `lxm`, unexpired, signed with the issuer's `#atproto` key, and for the host at `serviceDid`; or, where `audience` is given, for an audience it takes, its refusal of any other said as it says it (a space's authority, not the host, is who a repo host tells of a write).
  */
 export const serviceCaller = async (
   authorization: string | null | undefined,
   {
     lxm,
     serviceDid,
-    plcUrl
-  }: { lxm: string; serviceDid: string; plcUrl: string }
+    plcUrl,
+    audience
+  }: {
+    lxm: string;
+    serviceDid: string;
+    plcUrl: string;
+    audience?: (aud: string) => XrpcError | undefined;
+  }
 ): Promise<string> => {
   const token = authorization?.startsWith("Bearer ")
     ? authorization.slice(7)
@@ -107,11 +113,18 @@ export const serviceCaller = async (
     throw unauthorized("BadJwtLexiconMethod", `a token not for ${lxm}`);
   }
 
-  if (!forHost(serviceDid, claims.aud)) {
-    throw unauthorized(
-      "BadJwtAudience",
-      `a token for ${claims.aud}, not this host`
-    );
+  const refused =
+    audience === undefined
+      ? forHost(serviceDid, claims.aud)
+        ? undefined
+        : unauthorized(
+            "BadJwtAudience",
+            `a token for ${claims.aud}, not this host`
+          )
+      : audience(claims.aud);
+
+  if (refused !== undefined) {
+    throw refused;
   }
 
   if (claims.exp < Math.floor(Date.now() / 1000) - SKEW) {

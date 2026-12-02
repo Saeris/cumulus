@@ -140,20 +140,20 @@ const frames = async (
   return read;
 };
 
-/** A rule record, as a group's repo might hold one. */
-const rule = (title: string): Record<string, unknown> => ({
-  $type: "org.atgrp.rule",
+/** A record of a collection the host has no lexicon of, so these ask the write path alone, not what a lexicon says a record is. */
+const note = (title: string): Record<string, unknown> => ({
+  $type: "com.example.note",
   title,
   createdAt: "2026-11-03T00:00:00.000Z"
 });
 
-/** A page of the group's rules, one at a time. */
+/** A page of the group's notes, one at a time. */
 const page = async (
   query: string
 ): Promise<{ records: { uri: string }[]; cursor?: string }> =>
   (
     await sandbox.fetch(
-      `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=org.atgrp.rule&limit=1${query}`
+      `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=com.example.note&limit=1${query}`
     )
   ).json<{ records: { uri: string }[]; cursor?: string }>();
 
@@ -294,39 +294,39 @@ describe("the host's commits", () => {
       const first = await write([
         {
           action: "create",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "a",
-          value: rule("Ride safe")
+          value: note("Ride safe")
         },
         {
           action: "create",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "b",
-          value: rule("Be kind")
+          value: note("Be kind")
         },
         {
           action: "put",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "c",
-          value: rule("No spam")
+          value: note("No spam")
         }
       ]);
       const second = await write([
         {
           action: "put",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "b",
-          value: rule("Be kinder")
+          value: note("Be kinder")
         },
-        { action: "delete", collection: "org.atgrp.rule", rkey: "c" },
+        { action: "delete", collection: "com.example.note", rkey: "c" },
         // Made and taken back in one batch: the record never shows, but its op does.
         {
           action: "create",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "d",
-          value: rule("Brief")
+          value: note("Brief")
         },
-        { action: "delete", collection: "org.atgrp.rule", rkey: "d" }
+        { action: "delete", collection: "com.example.note", rkey: "d" }
       ]);
       const [one, two] = await frames(subscription, 2);
 
@@ -336,10 +336,10 @@ describe("the host's commits", () => {
         TID.parse(first.rev).timestamp
       );
       expect(first.ops.map(({ action, path }) => `${action} ${path}`)).toEqual([
-        "create org.atgrp.rule/a",
-        "create org.atgrp.rule/b",
+        "create com.example.note/a",
+        "create com.example.note/b",
         // A put where there is none is a create.
-        "create org.atgrp.rule/c"
+        "create com.example.note/c"
       ]);
 
       const before = one!.body as unknown as CommitBody;
@@ -358,10 +358,10 @@ describe("the host's commits", () => {
         ])
       ).toEqual([
         // A put where there is one is an update, and an update or a delete names what it replaced.
-        ["update", "org.atgrp.rule/b", true],
-        ["delete", "org.atgrp.rule/c", true],
-        ["create", "org.atgrp.rule/d", false],
-        ["delete", "org.atgrp.rule/d", true]
+        ["update", "com.example.note/b", true],
+        ["delete", "com.example.note/c", true],
+        ["create", "com.example.note/d", false],
+        ["delete", "com.example.note/d", true]
       ]);
 
       const { data } = await check(before);
@@ -371,7 +371,7 @@ describe("the host's commits", () => {
 
       const listed = await (
         await sandbox.fetch(
-          `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=org.atgrp.rule`
+          `/xrpc/com.atproto.repo.listRecords?repo=${did}&collection=com.example.note`
         )
       ).json<{ records: { uri: string; value: { title: string } }[] }>();
 
@@ -407,9 +407,9 @@ describe("the host's commits", () => {
       const unchanged = await write([
         {
           action: "put",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "a",
-          value: rule("Ride safe")
+          value: note("Ride safe")
         }
       ]);
 
@@ -428,50 +428,50 @@ describe("the host's commits", () => {
         [
           {
             action: "create",
-            collection: "org.atgrp.rule",
+            collection: "com.example.note",
             rkey: "a",
-            value: rule("Twice")
+            value: note("Twice")
           }
         ],
-        "there is a record already at org.atgrp.rule/a"
+        "there is a record already at com.example.note/a"
       ],
       [
         "an update where there is none",
         [
           {
             action: "update",
-            collection: "org.atgrp.rule",
+            collection: "com.example.note",
             rkey: "zz",
-            value: rule("Nowhere")
+            value: note("Nowhere")
           }
         ],
-        "there is no record at org.atgrp.rule/zz"
+        "there is no record at com.example.note/zz"
       ],
       [
         "a delete where there is none",
-        [{ action: "delete", collection: "org.atgrp.rule", rkey: "zz" }],
-        "there is no record at org.atgrp.rule/zz"
+        [{ action: "delete", collection: "com.example.note", rkey: "zz" }],
+        "there is no record at com.example.note/zz"
       ],
       [
         "a record of another collection's $type",
         [
           {
             action: "create",
-            collection: "org.atgrp.rule",
+            collection: "com.example.note",
             rkey: "e",
             value: { $type: "org.atgrp.about" }
           }
         ],
-        "a record in org.atgrp.rule has $type org.atgrp.rule"
+        "a record in com.example.note has $type com.example.note"
       ],
       [
         "a number atproto's data model doesn't hold",
         [
           {
             action: "create",
-            collection: "org.atgrp.rule",
+            collection: "com.example.note",
             rkey: "e",
-            value: { ...rule("Pi"), order: 3.14 }
+            value: { ...note("Pi"), order: 3.14 }
           }
         ],
         "Input/record/order is a number atproto's data model doesn't hold: integers only"
@@ -483,7 +483,7 @@ describe("the host's commits", () => {
             action: "create",
             collection: "not a collection",
             rkey: "e",
-            value: rule("Lost")
+            value: note("Lost")
           }
         ],
         "not a collection/e is not a record's path"
@@ -492,9 +492,9 @@ describe("the host's commits", () => {
         "more writes than one commit may hold",
         Array.from({ length: 201 }, (_, index) => ({
           action: "create",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: `r${String(index)}`,
-          value: rule("Many")
+          value: note("Many")
         })),
         "a commit is 1 to 200 writes"
       ]
@@ -572,13 +572,13 @@ describe("the host's commits", () => {
       await sandbox.call("GROUP", emptied, "write", [
         {
           action: "create",
-          collection: "org.atgrp.rule",
+          collection: "com.example.note",
           rkey: "a",
-          value: rule("Once")
+          value: note("Once")
         }
       ]);
       await sandbox.call("GROUP", emptied, "write", [
-        { action: "delete", collection: "org.atgrp.rule", rkey: "a" }
+        { action: "delete", collection: "com.example.note", rkey: "a" }
       ]);
 
       const [made, unmade] = (await frames(subscription, 2)) as [Frame, Frame];
