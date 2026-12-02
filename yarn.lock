@@ -5584,6 +5584,7 @@ __metadata:
     "@atcute/repo": "npm:^1.1.1"
     "@atcute/tid": "npm:^1.1.4"
     "@atproto/crypto": "npm:^0.5.9"
+    "@atproto/lex-schema": "npm:0.0.0-spaces-alpha-20261124235736"
     "@atproto/lex-space": "npm:0.0.0-spaces-alpha-20261124235736"
     "@atproto/oauth-scopes": "npm:^0.6.0"
     "@atproto/pds": "npm:0.0.0-spaces-alpha-20261124235736"

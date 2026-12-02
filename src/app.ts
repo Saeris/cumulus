@@ -36,6 +36,13 @@ import {
   uploadBlob
 } from "./token-writes";
 import { blobKey } from "./blobs";
+import {
+  authorizeSpaceSync,
+  getDelegationToken,
+  getSpace,
+  listWriters,
+  spaceRead
+} from "./space-reads";
 import { failure, invalid, page, param, repoNotFound, XrpcError } from "./xrpc";
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -345,6 +352,81 @@ const queries: Readonly<Record<string, Method>> = {
   "com.atproto.server.getSession": async (c, config) =>
     c.json(await getSession(c.env, config, c.req.raw.headers)),
 
+  "com.atproto.space.getRecord": async (c, config) =>
+    spaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.getRecord",
+      queryOf(c, "com.atproto.space.getRecord")
+    ),
+
+  "com.atproto.space.listRecords": async (c, config) =>
+    spaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.listRecords",
+      queryOf(c, "com.atproto.space.listRecords")
+    ),
+
+  "com.atproto.space.getRepo": async (c, config) =>
+    spaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.getRepo",
+      queryOf(c, "com.atproto.space.getRepo")
+    ),
+
+  "com.atproto.space.getLatestCommit": async (c, config) =>
+    spaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.getLatestCommit",
+      queryOf(c, "com.atproto.space.getLatestCommit")
+    ),
+
+  "com.atproto.space.listRepoOps": async (c, config) =>
+    spaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.listRepoOps",
+      queryOf(c, "com.atproto.space.listRepoOps")
+    ),
+
+  "com.atproto.space.listWriters": async (c, config) =>
+    c.json(
+      await listWriters(
+        c.env,
+        config,
+        c.req.raw.headers,
+        new URL(c.req.url).searchParams
+      )
+    ),
+
+  "com.atproto.space.getDelegationToken": async (c, config) =>
+    c.json(
+      await getDelegationToken(
+        c.env,
+        config,
+        c.req.raw.headers,
+        new URL(c.req.url).searchParams
+      )
+    ),
+
+  "com.atproto.space.getSpace": async (c, config) =>
+    c.json(
+      await getSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        new URL(c.req.url).searchParams
+      )
+    ),
+
   "org.atgrp.internal.getGroup": async (c, config) =>
     c.json(
       await getGroup(
@@ -479,6 +561,9 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.repo.uploadBlob": async (c, config) =>
     c.json(await uploadBlob(c.env, config, c.req.raw)),
+
+  "com.atproto.space.authorizeSpaceSync": async (c, config) =>
+    c.json(await authorizeSpaceSync(c.env, config, await input(c))),
 
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
     c.json(await notifyRepoUpdate(asking(c, config), await input(c)))

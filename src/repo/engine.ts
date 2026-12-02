@@ -269,6 +269,18 @@ export class Repo {
         };
   }
 
+  /** The account's P-256 KEM key, raw: what a space's syncer agrees a secret with. */
+  kemKey(): Uint8Array<ArrayBuffer> {
+    const [row] = this.#sql.exec("SELECT kem_key FROM account").toArray();
+
+    return blob(row?.["kem_key"]);
+  }
+
+  /** The account's signing key: what signs its commits, and its space credentials and delegation tokens. */
+  async signer(): Promise<Secp256k1PrivateKey> {
+    return this.#signingKey();
+  }
+
   async #signingKey(): Promise<Secp256k1PrivateKey> {
     if (this.#key === undefined) {
       const [row] = this.#sql.exec("SELECT signing_key FROM account").toArray();

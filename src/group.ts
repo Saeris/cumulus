@@ -48,6 +48,7 @@ import {
   holdsAnything,
   type JoinRequest,
   type Made,
+  type SpaceCommit,
   type Spaces
 } from "./spaces";
 import { invalid, XrpcError } from "./xrpc";
@@ -473,6 +474,85 @@ export class Group {
     return kept === undefined || at === undefined
       ? undefined
       : new Policy(kept, at);
+  }
+
+  // ── The group as its spaces' authority and repo host ───────────────
+
+  /** Whether `did` may read the space at `uri`: anyone, if it is public; the group always; else those its policy lets by their roles. */
+  reads(uri: string, did: string): boolean {
+    const account = this.#repo.account();
+
+    return (
+      account !== undefined &&
+      (did === account.did || this.#reads(uri, this.roles(account.did, did)))
+    );
+  }
+
+  /** Whether `member` may `op` (`update`, `delete`) the space at `uri`: by their roles across the group, or a grant in its policy. */
+  mayManage(uri: string, member: string, op: "update" | "delete"): boolean {
+    const account = this.#repo.account();
+    const policy = this.policy(uri);
+
+    if (account === undefined || policy === undefined) {
+      return false;
+    }
+
+    const roles = this.roles(account.did, member);
+    const action = op === "update" ? "space.configure" : "space.delete";
+
+    return (
+      actionsFor(this.grants(account.did), roles).includes(action) ||
+      policy.manages(roles, op)
+    );
+  }
+
+  /** The policy of the space at `uri`, as kept. */
+  keptPolicy(uri: string): unknown {
+    return this.#spaces.policy(uri);
+  }
+
+  /** The repos in `space`'s writer set now. */
+  writersOf(space: string): string[] {
+    return this.#spaces
+      .writers(space)
+      .filter((writer) => !writer.removed)
+      .map((writer) => writer.did);
+  }
+
+  head(space: string): SpaceCommit | undefined {
+    return this.#spaces.head(space);
+  }
+
+  spaceRev(space: string): string | undefined {
+    return this.#spaces.spaceRev(space);
+  }
+
+  rawRecord(
+    space: string,
+    name: string,
+    rkey: string
+  ): { cid: string; bytes: Uint8Array<ArrayBuffer> } | undefined {
+    return this.#spaces.record(space, name, rkey);
+  }
+
+  listSpaceRecords(
+    ...asked: Parameters<Spaces["listRecords"]>
+  ): ReturnType<Spaces["listRecords"]> {
+    return this.#spaces.listRecords(...asked);
+  }
+
+  allSpaceRecords(space: string): ReturnType<Spaces["allRecords"]> {
+    return this.#spaces.allRecords(space);
+  }
+
+  spaceOps(...asked: Parameters<Spaces["ops"]>): ReturnType<Spaces["ops"]> {
+    return this.#spaces.ops(...asked);
+  }
+
+  writerLog(
+    ...asked: Parameters<Spaces["writerLog"]>
+  ): ReturnType<Spaces["writerLog"]> {
+    return this.#spaces.writerLog(...asked);
   }
 
   /** Whether a holder of `roles` reads the space at `uri`, as its policy has it. */

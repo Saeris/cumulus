@@ -6,6 +6,31 @@
  * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
+import { concat } from "@atcute/uint8array";
+import { P256Keypair } from "@atproto/crypto";
+import {
+  createCommitMacHeaders,
+  createDelegationToken,
+  createRecordMacHeaders,
+  createSpaceCredential,
+  decapsulate,
+  parseSpaceToken,
+  spaceHostAud,
+  writeRepoStar
+} from "@atproto/space";
+import { confirmRegistration, deliverNotice } from "./notices";
+import { Credentials, type Registration } from "./credentials";
+import { spaceAt } from "./rbac";
+import { recordJson } from "./repo/records";
+import {
+  asDid,
+  asSpace,
+  commitJson,
+  type MacAsked,
+  type SpaceCommitJson,
+  type SpaceReadAnswer,
+  type SpaceReadAsked
+} from "./space-reads";
 import type { Env } from "./config";
 import {
   Group,
@@ -25,7 +50,7 @@ import {
   type Grant
 } from "./grants";
 import type { JsonValue, Write } from "./repo/records";
-import { Spaces, type Made } from "./spaces";
+import { Spaces, writerUpdate, type Made } from "./spaces";
 import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
 
 /** How long after a failed hand-over the outbox is tried again. */
@@ -39,6 +64,7 @@ export class GroupDO extends DurableObject<Env> {
   readonly #group: Group;
   readonly #grants: Grants;
   readonly #blobs: Blobs;
+  readonly #credentials: Credentials;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -51,9 +77,12 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs
     );
     this.#grants = new Grants(ctx.storage.sql);
+    this.#credentials = new Credentials(ctx.storage.sql);
     this.#group = new Group(
       this.#repo,
-      new Spaces(ctx.storage.sql, this.#blobs),
+      new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
+        this.#credentials.changed(space, update, update.spaceRev, Date.now());
+      }),
       (run) => ctx.storage.transactionSync(run),
       (member) => {
         this.#putOut(member);
@@ -113,9 +142,111 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Ends what someone put out holds of the group beyond its records: every grant they approved. */
+  /** Ends what someone put out holds of the group beyond its records: every grant they approved, and the credentials it issued them, revoked here and told to the host of each writer of those spaces elsewhere. */
   #putOut(member: string): void {
+    const now = Date.now();
+
     this.#grants.revokeMember(member);
+    this.#revoke(this.#credentials.takeIssuedTo(member, now), now);
+    this.#endGrantReads();
+  }
+
+  /** Revokes `issued`, each its space, jti and lapse: at once for the group's own repos, and as word owed, as the group, to the PDS of each writer elsewhere in those spaces. */
+  #revoke(
+    issued: ReadonlyArray<{ space: string; jti: string; expiresAt: number }>,
+    now: number
+  ): void {
+    const group = this.#repo.owner();
+    const bySpace = Map.groupBy(issued, ({ space }) => space);
+
+    for (const [space, held] of bySpace) {
+      const jtis = held.map(({ jti }) => jti);
+
+      this.#credentials.revoke(
+        space,
+        jtis,
+        Math.max(...held.map(({ expiresAt }) => expiresAt))
+      );
+
+      for (const writer of this.#group.writersOf(space)) {
+        if (writer !== group) {
+          this.#credentials.owe(
+            "notifyCredentialsRevoked",
+            space,
+            writer,
+            "",
+            { space, credentials: jtis },
+            false,
+            now
+          );
+        }
+      }
+    }
+  }
+
+  /** Ends what grants bought of the group's spaces that they read no more, the grant gone or its member no longer reading there: their credentials revoked, and their syncers' registrations withdrawn. */
+  #endGrantReads(): void {
+    const now = Date.now();
+    const reads = (grant: string, space: string): boolean => {
+      const held = this.#grants.byId(grant, now);
+
+      return held !== undefined && this.#group.reads(space, held.member);
+    };
+    const gone = this.#credentials
+      .bought(now)
+      .filter(({ grant, space }) => !reads(grant, space));
+
+    for (const { space, jti } of gone) {
+      this.#credentials.forgetBought(space, jti);
+    }
+
+    this.#revoke(gone, now);
+
+    for (const { space, to, grant } of this.#credentials.boundTo()) {
+      if (!reads(grant, space)) {
+        this.#credentials.unregister(space, to);
+      }
+    }
+  }
+
+  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
+  async #sendNotices(): Promise<void> {
+    const group = this.#repo.owner();
+    const now = Date.now();
+
+    if (group === undefined) {
+      return;
+    }
+
+    for (
+      let due = this.#credentials.due(now, BATCH);
+      due.length > 0;
+      due = this.#credentials.due(now, BATCH)
+    ) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
+      await Promise.all(
+        due.map(async (notice) => {
+          const told = await deliverNotice(
+            this.env,
+            group,
+            await this.#repo.signer(),
+            notice
+          );
+
+          if (told === "retry" && notice.retries && notice.deliverBy > now) {
+            this.#credentials.later(notice, now);
+          } else {
+            this.#credentials.done(notice.id);
+          }
+        })
+      );
+    }
+
+    const next = this.#credentials.nextDue();
+
+    if (next !== undefined) {
+      await this.#rearm(next);
+    }
   }
 
   /** Deletes the files of blobs no record holds any more, and of uploads no record took within a day: on a failure, the alarm tries again. */
@@ -164,6 +295,7 @@ export class GroupDO extends DurableObject<Env> {
 
     await this.#deliver();
     await this.#dropFiles();
+    await this.#sendNotices();
 
     return done;
   }
@@ -172,6 +304,7 @@ export class GroupDO extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     await this.#deliver();
     await this.#dropFiles();
+    await this.#sendNotices();
 
     const sweep = this.#blobs.nextSweep();
 
@@ -208,6 +341,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#group.forget();
       this.#grants.forget();
       this.#blobs.forget();
+      this.#credentials.forget();
     });
   }
 
@@ -310,9 +444,13 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Ends the grant of the access token hashing to `accessHash`, if there is one. */
-  revokeToken(accessHash: string): void {
-    this.#grants.revokeToken(accessHash);
+  /** Ends the grant of the access token hashing to `accessHash`, if there is one, and what it bought of the group's spaces. */
+  async revokeToken(accessHash: string): Promise<void> {
+    if (this.#grants.revokeToken(accessHash)) {
+      await this.#committing(() => {
+        this.#endGrantReads();
+      });
+    }
   }
 
   /** Writes `writes` in the group's `space` as the group with a token `member` approved: as far as its scope reaches, and their roles now let them. The writes as made. */
@@ -322,9 +460,14 @@ export class GroupDO extends DurableObject<Env> {
     writes: readonly Write[],
     token: TokenWrite
   ): Promise<Answer<readonly Made[]>> {
-    return this.#changing(async () =>
-      this.#group.writeAs(member, space, writes, token)
-    );
+    return this.#changing(async () => {
+      const made = await this.#group.writeAs(member, space, writes, token);
+
+      // Who reads less now ends what their grants bought.
+      this.#endGrantReads();
+
+      return made;
+    });
   }
 
   /** Writes `writes` to the group's public repo as one commit with a token `member` approved, as `Group.writePublic` has it. */
@@ -376,6 +519,393 @@ export class GroupDO extends DurableObject<Env> {
   /** The blobs records in `space` reference, after `cursor`. */
   listBlobs(space: string, cursor: string, limit: number): string[] {
     return this.#blobs.list(space, cursor, limit);
+  }
+
+  /** The group's DID, while it is switched on: refused as `RepoDeactivated` otherwise. */
+  #active(): string {
+    const account = this.#repo.account();
+
+    if (account === undefined) {
+      throw new XrpcError(400, "RepoNotFound", "no such repo here");
+    }
+
+    if (account.status !== "active") {
+      throw new XrpcError(
+        400,
+        "RepoDeactivated",
+        `${account.did} is deactivated`
+      );
+    }
+
+    return account.did;
+  }
+
+  /** The MAC headers of `asked`, a MAC a reader asked for, over `vouched`: a record's URI and CID, or a commit. */
+  async #mac(
+    asked: MacAsked,
+    vouched: { uri: string; cid: string } | SpaceCommitJson
+  ): Promise<Record<string, string>> {
+    const sharedSecret = decapsulate(
+      await P256Keypair.import(this.#repo.kemKey()),
+      asDid(asked.keyShare)
+    );
+    const params = { ...asked, keyShare: asDid(asked.keyShare), sharedSecret };
+
+    return "uri" in vouched
+      ? createRecordMacHeaders(
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space, as the host wrote it
+          vouched.uri as never,
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a CID, which the MAC writes as its text
+          vouched.cid as never,
+          params
+        ).headers
+      : createCommitMacHeaders(
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
+          vouched.commit as never,
+          params
+        ).headers;
+  }
+
+  /**
+   * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued: refused if the credential was revoked since. Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
+   */
+  async spaceRead(asked: SpaceReadAsked): Promise<Answer<SpaceReadAnswer>> {
+    return answer(async () => {
+      const group = this.#active();
+      const { space } = asked;
+
+      if (this.#credentials.revoked(space, asked.jti, Date.now())) {
+        throw new XrpcError(
+          401,
+          "CredentialRevoked",
+          "space credential has been revoked"
+        );
+      }
+
+      const uri = (collection: string, rkey: string): string =>
+        `${space}/${group}/${collection}/${rkey}`;
+      const commit = (): SpaceCommitJson => {
+        const head = this.#group.head(space);
+
+        if (head === undefined) {
+          throw new XrpcError(400, "RepoNotFound", `no repo in ${space}`);
+        }
+
+        return commitJson(group, head);
+      };
+
+      switch (asked.kind) {
+        case "getRecord": {
+          const found = this.#group.rawRecord(
+            space,
+            asked.collection,
+            asked.rkey
+          );
+          const at = uri(asked.collection, asked.rkey);
+
+          if (found === undefined) {
+            throw new XrpcError(400, "RecordNotFound", `no record ${at}`);
+          }
+
+          return {
+            body: { uri: at, cid: found.cid, value: recordJson(found.bytes) },
+            headers: await this.#mac(asked.mac, { uri: at, cid: found.cid })
+          };
+        }
+        case "listRecords": {
+          const prefix = `${space}/${group}/`;
+
+          if (asked.cursor !== undefined && !asked.cursor.startsWith(prefix)) {
+            throw new XrpcError(
+              400,
+              "InvalidCursor",
+              "the cursor is not a record of this repo"
+            );
+          }
+
+          const records = this.#group.listSpaceRecords(
+            space,
+            asked.collection,
+            asked.cursor?.slice(prefix.length) ?? "",
+            asked.limit
+          );
+          const last = records.at(-1);
+
+          return {
+            body: {
+              records: records.map(({ collection, rkey, cid, bytes }) => ({
+                collection,
+                rkey,
+                cid,
+                ...(!asked.excludeValues && { value: recordJson(bytes) })
+              })),
+              ...(last !== undefined &&
+                records.length === asked.limit && {
+                  cursor: uri(last.collection, last.rkey)
+                })
+            },
+            headers: {}
+          };
+        }
+        case "getLatestCommit": {
+          const made = commit();
+
+          return {
+            body: { commit: made.json },
+            headers: await this.#mac(asked.mac, made)
+          };
+        }
+        case "listRepoOps": {
+          const made = commit();
+          const ops = this.#group.spaceOps(space, asked.after, asked.limit);
+          const last = ops.at(-1);
+
+          return {
+            body: {
+              ops: ops.map((op) => ({
+                rev: op.rev,
+                collection: op.collection,
+                rkey: op.rkey,
+                cid: op.cid,
+                prev: op.prev,
+                ...(op.bytes !== undefined &&
+                  !asked.excludeValues && { value: recordJson(op.bytes) })
+              })),
+              commit: made.json,
+              ...(last !== undefined &&
+                ops.length === asked.limit && {
+                  cursor: `${last.rev}/${String(last.idx)}`
+                })
+            },
+            headers: await this.#mac(asked.mac, made)
+          };
+        }
+        case "getRepo": {
+          const made = commit();
+          const chunks: Uint8Array[] = [];
+
+          for await (const chunk of writeRepoStar(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
+            made.commit as never,
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records the host kept, by their paths
+            this.#group.allSpaceRecords(space) as never
+          )) {
+            chunks.push(chunk);
+          }
+
+          return {
+            bytes: concat(chunks),
+            headers: await this.#mac(asked.mac, made)
+          };
+        }
+        default: {
+          throw new Error("no such read");
+        }
+      }
+    });
+  }
+
+  /** A page of the writer set of `space`, for a credential (`jti`) for this group as its authority. */
+  listWriters(asked: {
+    readonly space: string;
+    readonly jti: string;
+    readonly cursor: string;
+    readonly limit: number;
+  }): Answer<{ repos: unknown[]; cursor?: string }> {
+    return answerNow(() => {
+      this.#active();
+
+      if (this.#group.policy(asked.space) === undefined) {
+        throw new XrpcError(400, "SpaceNotFound", "space not found");
+      }
+
+      if (this.#credentials.revoked(asked.space, asked.jti, Date.now())) {
+        throw new XrpcError(
+          401,
+          "CredentialRevoked",
+          "space credential has been revoked"
+        );
+      }
+
+      const changes = this.#group.writerLog(
+        asked.space,
+        asked.cursor,
+        asked.limit
+      );
+      const last = changes.at(-1);
+
+      return {
+        repos: changes.map(({ writer, prev }) => writerUpdate(writer, prev)),
+        ...(last !== undefined && { cursor: last.writer.spaceRev })
+      };
+    });
+  }
+
+  /**
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token (spent here) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts.
+   */
+  async authorizeSync(asked: {
+    readonly space: string;
+    readonly credentialKey: string;
+    readonly delegation?:
+      | { readonly iss: string; readonly jti: string; readonly exp: number }
+      | undefined;
+    readonly notify?: Registration | undefined;
+  }): Promise<Answer<{ credential: string; spaceRev?: string }>> {
+    return answer(async () => {
+      const group = this.#active();
+      const { space, delegation, notify } = asked;
+      const now = Date.now();
+
+      if (this.#credentials.wasDeleted(space)) {
+        throw new XrpcError(400, "SpaceDeleted", "the space was deleted");
+      }
+
+      const policy = this.#group.policy(space);
+
+      if (policy === undefined) {
+        throw new XrpcError(400, "SpaceNotFound", "space not found");
+      }
+
+      const user = delegation?.iss;
+      const grant =
+        delegation === undefined
+          ? undefined
+          : this.#credentials.delegationGrant(delegation.jti);
+      let may =
+        user === undefined
+          ? policy.publicRead
+          : user === group || this.#group.reads(space, user);
+
+      if (grant !== undefined && may) {
+        const held = this.#grants.byId(grant, now);
+
+        may = held !== undefined && this.#group.reads(space, held.member);
+      }
+
+      if (!may) {
+        if (notify !== undefined) {
+          this.#credentials.unregister(space, notify);
+        }
+
+        throw new XrpcError(400, "SpaceNotFound", "space not found");
+      }
+
+      if (
+        delegation !== undefined &&
+        !this.#grants.spend(
+          `delegation:${delegation.iss}`,
+          delegation.jti,
+          delegation.exp * 1000,
+          now
+        )
+      ) {
+        throw new XrpcError(
+          400,
+          "InvalidDelegationToken",
+          "the delegation token was used already"
+        );
+      }
+
+      if (
+        notify !== undefined &&
+        !this.#credentials.registered(space, notify)
+      ) {
+        await confirmRegistration(space, notify);
+      }
+
+      const credential = await createSpaceCredential({
+        iss: asDid(group),
+        sub: asSpace(space),
+        keyId: asDid(asked.credentialKey),
+        keypair: await this.#repo.signer()
+      });
+      const { payload } = parseSpaceToken("credential", credential);
+      const expiresAt = payload.exp * 1000;
+
+      this.#credentials.issued(
+        space,
+        payload.jti,
+        expiresAt,
+        user === group ? undefined : user,
+        grant
+      );
+
+      if (notify !== undefined) {
+        this.#credentials.register(space, notify, expiresAt, grant);
+      }
+
+      // Read once registered, so any change after it is told.
+      const spaceRev = this.#group.spaceRev(space);
+
+      return { credential, ...(spaceRev !== undefined && { spaceRev }) };
+    });
+  }
+
+  /** A delegation token the group signs for one of its spaces, for a grant whose member reads it now: kept as the grant's, so what it buys ends with the grant or its member's reading. */
+  async delegationToken(asked: {
+    readonly member: string;
+    readonly grant: string;
+    readonly space: string;
+  }): Promise<Answer<string>> {
+    return answer(async () => {
+      const group = this.#active();
+
+      if (
+        spaceAt(asked.space)?.authority !== group ||
+        this.#group.policy(asked.space) === undefined
+      ) {
+        throw new XrpcError(
+          400,
+          "SpaceNotFound",
+          "the group has no such space"
+        );
+      }
+
+      if (!this.#group.reads(asked.space, asked.member)) {
+        throw new XrpcError(403, "NotAuthorized", "you do not read this space");
+      }
+
+      const token = await createDelegationToken({
+        iss: asDid(group),
+        sub: asSpace(asked.space),
+        aud: spaceHostAud(asDid(group)),
+        keypair: await this.#repo.signer()
+      });
+      const { payload } = parseSpaceToken("delegation", token);
+
+      this.#credentials.delegated(payload.jti, asked.grant, payload.exp * 1000);
+
+      return token;
+    });
+  }
+
+  /** The group's `space` and its policy, for `member`, who reads it or may change it. */
+  getSpace(
+    member: string,
+    space: string
+  ): Answer<{ space: string; policy: unknown }> {
+    return answerNow(() => {
+      const group = this.#active();
+      const policy = this.#group.policy(space);
+
+      if (spaceAt(space)?.authority !== group || policy === undefined) {
+        throw new XrpcError(
+          400,
+          "SpaceNotFound",
+          "the group has no such space"
+        );
+      }
+
+      if (
+        !this.#group.reads(space, member) &&
+        !this.#group.mayManage(space, member, "update")
+      ) {
+        throw new XrpcError(403, "NotAuthorized", "you do not read this space");
+      }
+
+      return { space, policy: this.#group.keptPolicy(space) };
+    });
   }
 
   async requestJoin(

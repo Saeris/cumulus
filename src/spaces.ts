@@ -3,6 +3,7 @@
  *
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
+import { toBase64 } from "@atcute/multibase";
 import { LtHash } from "@atproto/space";
 import type { BlobRow } from "./blobs";
 import { spaceAt } from "./rbac";
@@ -100,6 +101,59 @@ export interface Writer {
   readonly removed: boolean;
 }
 
+/** A change to a space's writer set, as `listWriters` lists it and a syncer is told it: a repo written at `repoRev` (its digest `data`), or taken out, at the space's revision `spaceRev`, after `prevSpaceRev`. */
+export type WriterUpdate =
+  | {
+      readonly $type: "com.atproto.space.defs#repoWrite";
+      readonly repo: string;
+      readonly repoRev: string;
+      readonly data: { readonly $bytes: string };
+      readonly spaceRev: string;
+      readonly prevSpaceRev?: string;
+    }
+  | {
+      readonly $type: "com.atproto.space.defs#repoRemoved";
+      readonly repo: string;
+      readonly spaceRev: string;
+      readonly prevSpaceRev?: string;
+    };
+
+/** Hears of a change to a space's writer set. */
+export type WriterChange = (space: string, update: WriterUpdate) => void;
+
+/** A writer, as `listWriters` lists it. */
+export const writerUpdate = (
+  writer: Writer,
+  prev: string | undefined
+): WriterUpdate =>
+  writer.removed
+    ? {
+        $type: "com.atproto.space.defs#repoRemoved",
+        repo: writer.did,
+        spaceRev: writer.spaceRev,
+        ...(prev !== undefined && { prevSpaceRev: prev })
+      }
+    : {
+        $type: "com.atproto.space.defs#repoWrite",
+        repo: writer.did,
+        repoRev: writer.repoRev,
+        data: { $bytes: toBase64(writer.data) },
+        spaceRev: writer.spaceRev,
+        ...(prev !== undefined && { prevSpaceRev: prev })
+      };
+
+/** An op of the group's repo in a space, as `listRepoOps` lists it. */
+export interface SpaceOp {
+  readonly rev: string;
+  readonly idx: number;
+  readonly collection: string;
+  readonly rkey: string;
+  readonly cid: string | null;
+  readonly prev: string | null;
+  /** The record it put, while the record there is still that one. */
+  readonly bytes?: Uint8Array<ArrayBuffer>;
+}
+
 /** A request to join, waiting. */
 export interface JoinRequest {
   readonly seq: number;
@@ -142,10 +196,13 @@ const joinRequest = (row: Record<string, SqlStorageValue>): JoinRequest => {
 export class Spaces {
   readonly #sql: SqlStorage;
   readonly #blobs: BlobKeeper;
+  readonly #changed: WriterChange;
 
-  constructor(sql: SqlStorage, blobs: BlobKeeper) {
+  /** `changed` hears of each change to a space's writer set, in the transaction that makes it, as `listWriters` lists it. */
+  constructor(sql: SqlStorage, blobs: BlobKeeper, changed: WriterChange) {
     this.#sql = sql;
     this.#blobs = blobs;
+    this.#changed = changed;
     sql.exec(SCHEMA);
   }
 
@@ -377,8 +434,8 @@ export class Spaces {
     return { space, rev, data: hash.digest() };
   }
 
-  /** The revision after the last a change to `space`'s writer set was made at. */
-  #nextSpaceRev(space: string): string {
+  /** The revision the last change to `space`'s writer set was made at, if any was. */
+  spaceRev(space: string): string | undefined {
     const [row] = this.#sql
       .exec(
         "SELECT MAX(space_rev) AS rev FROM space_writer WHERE space = ?",
@@ -387,7 +444,21 @@ export class Spaces {
       .toArray();
     const last = row?.["rev"];
 
-    return nextRev(typeof last === "string" ? last : undefined);
+    return typeof last === "string" ? last : undefined;
+  }
+
+  /** The revision after the last a change to `space`'s writer set was made at. */
+  #nextSpaceRev(space: string): string {
+    return nextRev(this.spaceRev(space));
+  }
+
+  /** Tells of the change to `did`'s place in `space`'s writer set just made, after `prev`. */
+  #tell(space: string, did: string, prev: string | undefined): void {
+    const writer = this.writer(space, did);
+
+    if (writer !== undefined) {
+      this.#changed(space, writerUpdate(writer, prev));
+    }
   }
 
   /** The repo `did` written in `space` at `repoRev`, its digest `data`: kept in the writer set unless it knows a later revision. Whether it was kept. */
@@ -403,6 +474,8 @@ export class Spaces {
       return false;
     }
 
+    const prev = this.spaceRev(space);
+
     this.#sql.exec(
       "INSERT OR REPLACE INTO space_writer (space, did, repo_rev, data, space_rev, removed) VALUES (?, ?, ?, ?, ?, 0)",
       space,
@@ -411,6 +484,7 @@ export class Spaces {
       data,
       this.#nextSpaceRev(space)
     );
+    this.#tell(space, did, prev);
 
     return true;
   }
@@ -423,12 +497,15 @@ export class Spaces {
       return false;
     }
 
+    const prev = this.spaceRev(space);
+
     this.#sql.exec(
       "UPDATE space_writer SET removed = 1, space_rev = ? WHERE space = ? AND did = ?",
       this.#nextSpaceRev(space),
       space,
       did
     );
+    this.#tell(space, did, prev);
 
     return true;
   }
@@ -443,6 +520,120 @@ export class Spaces {
       .toArray();
 
     return row === undefined ? undefined : writerOf(row);
+  }
+
+  /** A page of `space`'s writer set, removals among it, in the order of its changes, those after `cursor` (a space revision): each with the revision of the change before it. */
+  writerLog(
+    space: string,
+    cursor: string,
+    limit: number
+  ): Array<{ writer: Writer; prev: string | undefined }> {
+    return this.#sql
+      .exec(
+        "SELECT * FROM (SELECT did, repo_rev, data, space_rev, removed, LAG(space_rev) OVER (ORDER BY space_rev) AS prev FROM space_writer WHERE space = ?) WHERE space_rev > ? ORDER BY space_rev LIMIT ?",
+        space,
+        cursor,
+        limit
+      )
+      .toArray()
+      .map((row) => {
+        const prev = row["prev"];
+
+        return {
+          writer: writerOf(row),
+          prev: typeof prev === "string" ? prev : undefined
+        };
+      });
+  }
+
+  /** The ops of the group's repo in `space` after `after` (a revision and an index in it), a page at a time, each with the record it put while it is still the one there. */
+  ops(
+    space: string,
+    after: { rev: string; idx: number },
+    limit: number
+  ): SpaceOp[] {
+    return this.#sql
+      .exec(
+        "SELECT o.rev, o.idx, o.collection, o.rkey, o.cid, o.prev, r.value FROM space_op o LEFT JOIN space_record r ON r.space = o.space AND r.collection = o.collection AND r.rkey = o.rkey AND r.cid = o.cid WHERE o.space = ? AND (o.rev > ? OR (o.rev = ? AND o.idx > ?)) ORDER BY o.rev, o.idx LIMIT ?",
+        space,
+        after.rev,
+        after.rev,
+        after.idx,
+        limit
+      )
+      .toArray()
+      .map((row) => {
+        const cid = row["cid"];
+        const prev = row["prev"];
+        const value = row["value"];
+
+        return {
+          rev: text(row["rev"]),
+          idx: integer(row["idx"]),
+          collection: text(row["collection"]),
+          rkey: text(row["rkey"]),
+          cid: typeof cid === "string" ? cid : null,
+          prev: typeof prev === "string" ? prev : null,
+          ...(value instanceof ArrayBuffer && { bytes: blob(value) })
+        };
+      });
+  }
+
+  /** Every record the group has in `space`, of every collection, in path order. */
+  allRecords(space: string): Array<{
+    collection: string;
+    rkey: string;
+    cid: string;
+    bytes: Uint8Array<ArrayBuffer>;
+  }> {
+    return this.#sql
+      .exec(
+        "SELECT collection, rkey, cid, value FROM space_record WHERE space = ?",
+        space
+      )
+      .toArray()
+      .map((row) => ({
+        collection: text(row["collection"]),
+        rkey: text(row["rkey"]),
+        cid: text(row["cid"]),
+        bytes: blob(row["value"])
+      }))
+      .toSorted((a, b) => {
+        const left = `${a.collection}/${a.rkey}`;
+        const right = `${b.collection}/${b.rkey}`;
+
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
+  }
+
+  /** A page of the group's records in `space`, of `collection` if one is named, in key order, those after `cursor` (a path). */
+  listRecords(
+    space: string,
+    collection: string | undefined,
+    cursor: string,
+    limit: number
+  ): Array<{
+    collection: string;
+    rkey: string;
+    cid: string;
+    bytes: Uint8Array<ArrayBuffer>;
+  }> {
+    return this.#sql
+      .exec(
+        "SELECT collection, rkey, cid, value FROM space_record WHERE space = ? AND (? IS NULL OR collection = ?) AND collection || '/' || rkey > ? ORDER BY collection || '/' || rkey LIMIT ?",
+        space,
+        collection ?? null,
+        collection ?? null,
+        cursor,
+        limit
+      )
+      .toArray()
+      .map((row) => ({
+        collection: text(row["collection"]),
+        rkey: text(row["rkey"]),
+        cid: text(row["cid"]),
+        bytes: blob(row["value"])
+      }));
   }
 
   /** `space`'s writer set, removals among it, in the order of its changes. */
