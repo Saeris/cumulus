@@ -70,7 +70,7 @@ export class HostDO extends DurableObject<Env> {
     this.#sql = ctx.storage.sql;
     this.#sql.exec(SCHEMA);
 
-    // The relays asked to read the firehose as the host first wakes, before anything is written, and every 20 minutes after.
+    // The relays asked to read the firehose as the host first wakes, and every 20 minutes after: a relay that stopped reading reads again only when asked.
     void ctx.blockConcurrencyWhile(async () => {
       if (
         this.#crawlers().length > 0 &&
