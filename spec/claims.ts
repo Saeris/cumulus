@@ -541,7 +541,7 @@ export const claims: readonly Claim[] = [
     differs:
       "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. cumulus's src/member-writes.ts has the same rules.",
     fails:
-      "src/member-writes.ts refuses any membership without `member` (MemberRole) and any role deleted while someone holds it (RoleInUse), so a group with members can never delete its member role, nor make a member who holds anything but member. Known, and being changed."
+      "src/member-writes.ts refuses any membership without `member` (MemberRole, 'everyone in the group holds member') and any role deleted while someone holds it (RoleInUse, 'member stays while someone holds it'), both shown in the sandbox while this register was written, so a group with members can never delete its member role, nor give a member roles without it. Known, and being changed."
   },
   {
     id: "roles.every-space-has-policy",
@@ -806,7 +806,7 @@ export const claims: readonly Claim[] = [
       "src/member-writes.ts's role rule asking a role made in the batch to be in the writer's canAssign union too, as it does a role already there"
     ),
     fails:
-      "In a role write, a role the batch makes is exempt from the canAssign check (src/member-writes.ts role(), `!made && !assigns(union, key)`), so a member who may write roles but whose canAssign union is only [member] may make a new role with grants (permissions they hold) for a role ID outside their union; shown in the sandbox while this register was written, where such a writer made `newrole`. Policy updates do hold every changed grant to the union (src/group.ts escalates)."
+      "In a role write, a role the batch makes is exempt from the canAssign check (src/member-writes.ts role(), `!made && !assigns(union, key)`): a member whose roles write roles and whose canAssign union is [member] alone made a new role `outsider` granting a permission he holds (space:org.atgrp.members?skey=self&collection=org.atgrp.rule), which the host kept, while the same member changing the grant of an existing role outside his union, `trusted`, was refused NotAssignable (both shown in the sandbox while this register was written). Policy updates do hold every changed grant to the union (src/group.ts escalates)."
   },
   {
     id: "writing.add-held-permissions-only",
