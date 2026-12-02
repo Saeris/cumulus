@@ -7,6 +7,7 @@ import { groupNotFound } from "./group";
 import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
+import { isInbox } from "./invites";
 import { spaceAt } from "./rbac";
 import { acting, proved, tokenAnswered } from "./resource";
 import { serviceCaller } from "./service-auth";
@@ -16,7 +17,7 @@ import { answered, invalid, XrpcError } from "./xrpc";
 export const GET_GROUP_AUTH = "org.atgrp.internal.getGroupAuth";
 
 /**
- * A token to act as the group in one of its spaces, for the caller's DPoP key, as far as their roles there let them write: `getGroupAuth`. The caller is who their service auth says; the group must be here and switched on; the space one of its own (someone's inbox, where the reference also issues one to invite them, comes with invites).
+ * A token to act as the group in one of its spaces, for the caller's DPoP key, as far as their roles there let them write: `getGroupAuth`. The caller is who their service auth says; the group must be here and switched on; the space one of its own, or someone's inbox, where a member whose roles hold `invite` is given one to write the group's invite to them, as the reference issues one.
  */
 export const getGroupAuth = async (
   env: Env,
@@ -43,7 +44,9 @@ export const getGroupAuth = async (
     throw new XrpcError(400, "RepoDeactivated", `${group} is deactivated`);
   }
 
-  if (spaceAt(space)?.authority !== group) {
+  const at = spaceAt(space);
+
+  if (at === undefined || (at.authority !== group && !isInbox(at))) {
     throw invalid("not one of this group's spaces");
   }
 

@@ -30,8 +30,6 @@ export type Coverage =
 
 const OAUTH =
   "OAuth: the host as the group's authorization server, and its per-write checks";
-const INVITES =
-  "invites: org.atgrp.invite written into an invitee's inbox space";
 const MODERATION =
   "moderation: labels, the labeler record, the queue and org.atgrp.mod.*";
 /** Labels are a space type's collection the host refuses for now. */
@@ -65,7 +63,16 @@ export const coverage: Readonly<Record<string, Coverage>> = {
       "glance.space-members"
     ]
   },
-  "org.atgrp.inbox": { kind: "space type", status: "not yet", needs: INVITES },
+  "org.atgrp.inbox": {
+    kind: "space type",
+    status: "implemented",
+    how: "someone's own space, at their PDS, which is its authority: the host neither makes nor hosts one, but writes the group's invites in the group's own repo there (src/group.ts #writeInvite), keeps that repo with its repos in its own spaces (src/spaces.ts, prepare `elsewhere`) and serves it to a reader holding a credential the invitee's PDS issued (src/space-reads.ts), and owes the invitee's PDS com.atproto.space.notifyRepoUpdate of each write, sent at once and again by the group's alarm until it lands or a day passes (src/notices.ts, src/credentials.ts). getGroupAuth gives a member whose roles hold `invite` a token for someone's inbox (src/as-group.ts)",
+    evidence: [
+      "invites.group-writes-invite",
+      "invites.host-notifies-pds",
+      "glance.record-invite"
+    ]
+  },
 
   // Records
   "org.atgrp.declaration": {
@@ -152,7 +159,17 @@ export const coverage: Readonly<Record<string, Coverage>> = {
       "glance.record-confirmation-not-access"
     ]
   },
-  "org.atgrp.invite": { kind: "record", status: "not yet", needs: INVITES },
+  "org.atgrp.invite": {
+    kind: "record",
+    status: "implemented",
+    how: "written as the group, in the group's repo in the invitee's inbox, by com.atproto.space.createRecord, putRecord, deleteRecord or applyWrites (one write at a time) with a session whose scope holds it, for a member whose roles hold `invite` at that write (src/group.ts #writeInvite); checked against its lexicon, at a TID, for someone not a member, lapsing (expiresAt) at a time to come; one waiting to each person, kept in the host's own list beside it (src/invites.ts), which is what redeems it. Deleting it revokes it; requestJoin redeems it, whatever the join policy, and takes it back; the group's alarm takes it back when it lapses",
+    evidence: [
+      "invites.group-writes-invite",
+      "invites.crud",
+      "invites.delete-revokes",
+      "glance.record-invite"
+    ]
+  },
 
   // The space policy
   "org.atgrp.policy": {
@@ -200,7 +217,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.requestJoin": {
     kind: "method",
     status: "implemented",
-    how: "POST /xrpc/org.atgrp.requestJoin (src/membership.ts), by the caller's own service auth; its input checked against lexicons/ by Valicon. Admits at once under `open` (writing the membership in the members space), queues a request under `approval`, refuses one under `invite` (JoinClosed): invites are not redeemed yet, so a named invite is InvalidInvite"
+    how: "POST /xrpc/org.atgrp.requestJoin (src/membership.ts), by the caller's own service auth; its input checked against lexicons/ by Valicon. Admits at once under `open` (writing the membership in the members space), queues a request under `approval`, refuses one under `invite` (JoinClosed); and admits at once, whatever the policy, someone whose invite from the group waits, taking it back, as the reference does whether or not they name it; an invite named that isn't the group's to them, waiting (revoked, lapsed, or someone else's), is InvalidInvite"
   },
 
   "org.atgrp.cancelJoinRequest": {

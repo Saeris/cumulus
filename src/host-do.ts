@@ -1,7 +1,7 @@
 /**
  * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, the index of who is in which group, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
  *
- * The registry and the index follow what each group's object hands over (`ingest`): a `#commit` moves its head, an `#account` its status (a deleted group's handle is free again, and its members are in it no more), and a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out.
+ * The registry and the indexes follow what each group's object hands over (`ingest`): a `#commit` moves its head, an `#account` its status (a deleted group's handle is free again, and its members and invitees are in it no more), a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out, and an `invite` entry, which goes on none either, does the same in the index of whom it has invited.
  *
  * Its firehose follows Cirrus's `packages/pds/src/repo/firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): a backfill from the socket's cursor, then each event as it is sequenced, to every socket the object holds. Changed here: events arrive from the groups' objects (`ingest`), each held once by its group and its id there; a backfill and a broadcast are each one synchronous run, so no event falls between them or is sent twice; and a cursor past the last event is refused as the reference group host refuses it.
  */
@@ -12,6 +12,7 @@ import {
   commitHead,
   errorFrame,
   frame,
+  inviteOf,
   memberOf
 } from "./events";
 import { blob, integer, text } from "./sql";
@@ -55,6 +56,11 @@ const SCHEMA = `
     member TEXT NOT NULL,
     grp TEXT NOT NULL,
     PRIMARY KEY (member, grp)
+  );
+  CREATE TABLE IF NOT EXISTS invited_by (
+    invitee TEXT NOT NULL,
+    grp TEXT NOT NULL,
+    PRIMARY KEY (invitee, grp)
   );
 `;
 
@@ -269,6 +275,17 @@ export class HostDO extends DurableObject<Env> {
     return row === undefined ? undefined : Date.parse(text(row["created_at"]));
   }
 
+  /** The groups here, switched on, whose invite to `invitee` waits, as their objects last said, by DID. */
+  invitersOf(invitee: string): string[] {
+    return this.#sql
+      .exec(
+        "SELECT i.grp FROM invited_by i JOIN grp g ON g.did = i.grp WHERE i.invitee = ? AND g.status = 'active' ORDER BY i.grp",
+        invitee
+      )
+      .toArray()
+      .map((row) => text(row["grp"]));
+  }
+
   /** The groups here, switched on, that `member` is in, by DID. */
   groupsOf(member: string): string[] {
     return this.#sql
@@ -281,7 +298,7 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
+   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else, as an `invite` entry changes the index of invites. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
    */
   ingest(did: string, events: readonly Pending[]): number {
     const frames: Uint8Array[] = [];
@@ -292,7 +309,18 @@ export class HostDO extends DurableObject<Env> {
       let last = row === undefined ? 0 : integer(row["last_id"]);
 
       for (const event of [...events].toSorted((a, b) => a.id - b.id)) {
-        if (event.id > last && event.kind === "member") {
+        if (event.id > last && event.kind === "invite") {
+          const { invitee, held: holding } = inviteOf(event.body);
+
+          this.#sql.exec(
+            holding
+              ? "INSERT OR IGNORE INTO invited_by (invitee, grp) VALUES (?, ?)"
+              : "DELETE FROM invited_by WHERE invitee = ? AND grp = ?",
+            invitee,
+            did
+          );
+          last = event.id;
+        } else if (event.id > last && event.kind === "member") {
           const { member, held: holding } = memberOf(event.body);
 
           this.#sql.exec(
@@ -339,6 +367,7 @@ export class HostDO extends DurableObject<Env> {
             if (status === "deleted") {
               this.#sql.exec("UPDATE grp SET handle = NULL WHERE did = ?", did);
               this.#sql.exec("DELETE FROM member_of WHERE grp = ?", did);
+              this.#sql.exec("DELETE FROM invited_by WHERE grp = ?", did);
             }
           }
 

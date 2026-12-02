@@ -312,6 +312,101 @@ export const manage = async (
   return asGroup(sandbox, token, nsid, { body });
 };
 
+// ── Invites ────────────────────────────────────────────────────────
+
+/** `person`'s inbox, where groups write their invites to them. */
+export const inboxOf = (did: string): string => spaceOf(did, "org.atgrp.inbox");
+
+/** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. The PDS's answer. */
+export const makeInbox = async (
+  sandbox: Sandbox,
+  person: Account
+): Promise<Answer> =>
+  answerOf(
+    await sandbox.terrarium.fetch(
+      new Request(`${person.endpoint}/xrpc/com.atproto.space.createSpace`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${await session(sandbox, person)}`
+        },
+        body: JSON.stringify({
+          spaceType: "org.atgrp.inbox",
+          skey: "self",
+          policy: {
+            $type: "com.atproto.memberspace.policy",
+            publicWrite: true
+          }
+        })
+      })
+    )
+  );
+
+/** An invite as the group writes one, now, with `extra` beside its date. */
+export const inviteRecord = (
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  $type: "org.atgrp.invite",
+  createdAt: new Date().toISOString(),
+  ...extra
+});
+
+/** `steward`'s app inviting `invitee` to `group`: a group token for the invitee's inbox, and `com.atproto.space.createRecord` there as the group. The answer, or the refusal of the token itself. */
+export const invite = async (
+  sandbox: Sandbox,
+  steward: Account,
+  group: string,
+  invitee: string,
+  record: Record<string, unknown> = inviteRecord()
+): Promise<Answer> => {
+  const inbox = inboxOf(invitee);
+  let token: Token;
+
+  try {
+    token = await groupToken(sandbox, steward, group, inbox);
+  } catch (cause) {
+    return { status: 403, body: { error: "NoToken", message: String(cause) } };
+  }
+
+  return asGroup(sandbox, token, "com.atproto.space.createRecord", {
+    body: {
+      repo: group,
+      space: inbox,
+      collection: "org.atgrp.invite",
+      record
+    }
+  });
+};
+
+/** `steward`'s app taking the group's invite at `uri` back: `com.atproto.space.deleteRecord` as the group, in the invitee's inbox. */
+export const uninvite = async (
+  sandbox: Sandbox,
+  steward: Account,
+  group: string,
+  uri: string
+): Promise<Answer> => {
+  const [inbox = "", rkey = ""] = [
+    uri.split(`/${group}/`)[0],
+    uri.split("/").pop()
+  ];
+  const token = await groupToken(sandbox, steward, group, inbox);
+
+  return asGroup(sandbox, token, "com.atproto.space.deleteRecord", {
+    body: { repo: group, space: inbox, collection: "org.atgrp.invite", rkey }
+  });
+};
+
+/** `person` asking to join `group`, naming the invite at `uri` if given. */
+export const redeem = async (
+  sandbox: Sandbox,
+  person: Account,
+  group: string,
+  uri?: string
+): Promise<Answer> =>
+  call(sandbox, person, "org.atgrp.requestJoin", {
+    body: { group, ...(uri !== undefined && { invite: uri }) }
+  });
+
 // ── Reading a group's spaces as any reader does ────────────────────
 
 /** Every collection the conformance tests read in a group's spaces, of any shape: the host's records are checked against the spec's lexicons, not here. */
@@ -325,6 +420,7 @@ const COLLECTIONS = [
   "org.atgrp.labeler",
   "org.atgrp.space",
   "com.atproto.space.policy",
+  "org.atgrp.invite",
   "com.example.forum.post",
   "com.example.forum.settings",
   "com.example.forum.pin"

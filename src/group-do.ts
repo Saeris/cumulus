@@ -6,6 +6,7 @@
  * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
+import { toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
 import {
@@ -57,7 +58,8 @@ import { narrow } from "./narrow";
 import { concrete, type OtherSet } from "./scopes";
 import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
-import { Spaces, writerUpdate, type Made } from "./spaces";
+import { Invites } from "./invites";
+import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
 import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
 
 /** How long after a failed hand-over the outbox is tried again. */
@@ -122,6 +124,10 @@ export class GroupDO extends DurableObject<Env> {
       (run) => ctx.storage.transactionSync(run),
       (member) => {
         this.#putOut(member);
+      },
+      new Invites(ctx.storage.sql),
+      (commit) => {
+        this.#oweAuthority(commit);
       }
     );
     // Events kept before this object last stopped, still to hand over.
@@ -175,6 +181,42 @@ export class GroupDO extends DurableObject<Env> {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("handing events to the host failed", cause);
       await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+    }
+  }
+
+  /** Owes the authority of a space elsewhere (an invitee's inbox, at their PDS) word of `commit`, the group's write to its own repo there, as the group's repo host tells it: `notifyRepoUpdate`, tried now and again by the alarm until it lands or a day has passed. */
+  #oweAuthority(commit: SpaceCommit): void {
+    const group = this.#repo.owner();
+    const authority = spaceAt(commit.space)?.authority;
+
+    if (group === undefined || authority === undefined) {
+      return;
+    }
+
+    this.#credentials.owe(
+      "notifyRepoUpdate",
+      commit.space,
+      authority,
+      "",
+      {
+        space: commit.space,
+        repo: group,
+        repoRev: commit.rev,
+        data: { $bytes: toBase64(commit.data) }
+      },
+      true,
+      Date.now()
+    );
+  }
+
+  /** Takes back the invites lapsed by now, one write at a time with the rest, and sets the alarm for the next to lapse. */
+  async #sweepInvites(): Promise<void> {
+    await this.#serially(async () => this.#group.sweepInvites(Date.now()));
+
+    const next = this.#group.nextLapse();
+
+    if (next !== undefined) {
+      await this.#rearm(next);
     }
   }
 
@@ -333,11 +375,18 @@ export class GroupDO extends DurableObject<Env> {
     await this.#dropFiles();
     await this.#sendNotices();
 
+    const lapse = this.#group.nextLapse();
+
+    if (lapse !== undefined) {
+      await this.#rearm(lapse);
+    }
+
     return done;
   }
 
-  /** Hands the outbox over, deletes the files owed deletion, and sets itself for the next upload to lapse. */
+  /** Takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
   override async alarm(): Promise<void> {
+    await this.#sweepInvites();
     await this.#deliver();
     await this.#dropFiles();
     await this.#sendNotices();
@@ -1232,6 +1281,36 @@ export class GroupDO extends DurableObject<Env> {
   async leave(me: string): Promise<Answer<undefined>> {
     return this.#changing(async () => {
       await this.#group.leave(me);
+
+      return undefined;
+    });
+  }
+
+  /** The group's invites waiting, for `by`, who must hold `invite` or the method's `rpc:` permission. */
+  async listInvites(
+    by: string,
+    before: number | undefined,
+    limit: number,
+    serviceDid: string
+  ): Promise<Answer<ReturnType<Group["listInvites"]>>> {
+    return answer(() =>
+      this.#group.listInvites(by, before, limit, (aud) =>
+        forHost(serviceDid, aud)
+      )
+    );
+  }
+
+  /** The group's invite to `me`, if one waits, as `getActorInvites` shows it. */
+  async actorInvite(
+    me: string
+  ): Promise<Answer<Record<string, unknown> | undefined>> {
+    return answer(() => this.#group.actorInvite(me));
+  }
+
+  /** `me` turns down the group's invite. */
+  async declineInvite(me: string): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.declineInvite(me);
 
       return undefined;
     });

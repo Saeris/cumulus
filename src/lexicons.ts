@@ -13,10 +13,15 @@ import defs from "../lexicons/org/atgrp/defs.json";
 import denyJoinRequest from "../lexicons/org/atgrp/denyJoinRequest.json";
 import createGroup from "../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../lexicons/org/atgrp/internal/defs.json";
+import declineInvite from "../lexicons/org/atgrp/internal/declineInvite.json";
 import getActorGroups from "../lexicons/org/atgrp/internal/getActorGroups.json";
+import getActorInvites from "../lexicons/org/atgrp/internal/getActorInvites.json";
 import getGroup from "../lexicons/org/atgrp/internal/getGroup.json";
 import getJoinRequest from "../lexicons/org/atgrp/internal/getJoinRequest.json";
+import listInvites from "../lexicons/org/atgrp/internal/listInvites.json";
 import listMembers from "../lexicons/org/atgrp/internal/listMembers.json";
+import inbox from "../lexicons/org/atgrp/inbox.json";
+import invite from "../lexicons/org/atgrp/invite.json";
 import labeler from "../lexicons/org/atgrp/labeler.json";
 import leaveGroup from "../lexicons/org/atgrp/leaveGroup.json";
 import listJoinRequests from "../lexicons/org/atgrp/listJoinRequests.json";
@@ -125,15 +130,20 @@ const DOCS = [
   confirmation,
   createGroup,
   declaration,
+  declineInvite,
   defs,
   denyJoinRequest,
   getActorGroups,
+  getActorInvites,
   getGroup,
   getJoinRequest,
+  inbox,
   internalDefs,
+  invite,
   labelDefs,
   labeler,
   leaveGroup,
+  listInvites,
   listJoinRequests,
   listMembers,
   membership,

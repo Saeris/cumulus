@@ -36,8 +36,6 @@ export type Claim =
   | (Said & { readonly binds: "app" | "pds" });
 
 // What has to exist first, named once so each pending claim says it the same way.
-const INVITES =
-  "invites: org.atgrp.invite written into an invitee's inbox space, and their PDS told";
 const MODERATION =
   "moderation: labels, the labeler record, the queue and the org.atgrp.mod.* methods";
 const MIGRATION = "migration of a group to another host";
@@ -184,7 +182,7 @@ export const claims: readonly Claim[] = [
     clause: "It understands the Atmosphere Groups records and methods",
     binds: "host",
     status: pending(
-      "the records and methods spec/coverage.ts lists as not yet or partly implemented: the inbox and invites, labels, the labeler's meaning, the mod.* methods, and authParticipate"
+      "the records and methods spec/coverage.ts lists as not yet or partly implemented: labels, the labeler's meaning, the mod.* methods, and authParticipate"
     )
   },
   {
@@ -660,13 +658,22 @@ export const claims: readonly Claim[] = [
     status: verified("writing.spec.ts")
   },
   {
-    id: "writing.group-authors-invites-labels",
+    id: "writing.group-authors-invites",
     section: WRITING,
     quote:
       "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
-    clause: "invites, and labels",
+    clause: "invites",
     binds: "host",
-    status: pending(`${INVITES}; ${MODERATION}`)
+    status: verified("writing.spec.ts")
+  },
+  {
+    id: "writing.group-authors-labels",
+    section: WRITING,
+    quote:
+      "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
+    clause: "and labels",
+    binds: "host",
+    status: pending(MODERATION)
   },
   {
     id: "writing.group-sets-policy",
@@ -1121,7 +1128,7 @@ export const claims: readonly Claim[] = [
     section: INVITE,
     quote: "Invites usually should not be broadcast publicly.",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("invites.spec.ts")
   },
   {
     id: "invites.user-hosts-inbox",
@@ -1139,7 +1146,7 @@ export const claims: readonly Claim[] = [
       "Instead, each user who wants to receive group invites hosts an `inbox` space under their own account, and a group writes an `invite` record into that space.",
     clause: "a group writes an `invite` record into that space",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("invites.spec.ts")
   },
   {
     id: "invites.app-makes-inbox",
@@ -1156,7 +1163,7 @@ export const claims: readonly Claim[] = [
     clause:
       "When a group writes an invite, its host notifies the user's PDS with `com.atproto.space.notifyRepoUpdate`",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("invites.spec.ts")
   },
   {
     id: "invites.pds-forwards",
@@ -1186,14 +1193,14 @@ export const claims: readonly Claim[] = [
     quote:
       "The group writes and deletes invite records in its own repo through the standard CRUD methods.",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("invites.spec.ts")
   },
   {
     id: "invites.delete-revokes",
     section: INVITE,
     quote: "Deleting an invite revokes it.",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("invites.spec.ts")
   },
 
   // ── Migration ───────────────────────────────────────────────────────
@@ -1377,7 +1384,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.invite` | inbox | inviting group | tid | An invitation delivered into the invitee's own space. |",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("at-a-glance.spec.ts")
   },
 
   // ── At a glance: permission sets ────────────────────────────────────
@@ -1417,7 +1424,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageMembers` | `membership` in `members`; `invite` in invitees' `inbox` spaces | `listJoinRequests`, `denyJoinRequest` |",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-moderate",
@@ -1433,7 +1440,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageAdmin` | everything above, plus `config` in `meta`; `labeler` and `role` in `members`; the `meta` and `members` policies | everything above |",
     binds: "host",
-    status: pending(`${MODERATION}; ${INVITES}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.grant-labels-anywhere",
@@ -1521,7 +1528,7 @@ export const claims: readonly Claim[] = [
       "| `requestJoin` | member service auth | — | Creates a private join request, or redeems an invite, for a non-member. |",
     clause: "or redeems an invite, for a non-member",
     binds: "host",
-    status: pending(INVITES)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-cancel-join-request",

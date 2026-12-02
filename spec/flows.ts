@@ -25,9 +25,6 @@ export interface Flow {
   readonly steps: readonly Step[];
 }
 
-const INVITES =
-  "invites: the group's repo in an invitee's inbox space, served at the host";
-
 export const flows: readonly Flow[] = [
   {
     example: "read-a-group",
@@ -232,7 +229,7 @@ export const flows: readonly Flow[] = [
           "space: at:space/<person>/org.atgrp.inbox/self, repo: the group's DID, with a credential the person's PDS issued for their delegation token",
         expects:
           "the group's repo in the person's inbox: its org.atgrp.invite, valid under the spec's lexicon, if it invited them",
-        needs: INVITES
+        needs: null
       },
       {
         from: "person's PDS",
@@ -251,7 +248,7 @@ export const flows: readonly Flow[] = [
           "{ group, message? }, sent on by the person's PDS for atproto-proxy: <host did>#atgrp, with service auth for aud <host did>#atgrp and lxm org.atgrp.requestJoin",
         expects:
           "{ status: admitted, membership } (an open group, or a waiting invite) or { status: pending, request } (approval), valid under the spec's lexicon; JoinClosed for an invite-only group without an invite",
-        needs: INVITES
+        needs: null
       },
       {
         from: "app",

@@ -1,5 +1,5 @@
 /**
- * What a group keeps as the authority of its spaces, beside the spaces themselves (`spaces.ts`), as the reference group host keeps it (`authority.rs`, `store.rs`): the credentials it issued to each user (so a member put out has theirs revoked) and those revoked, until they would have lapsed anyway; the delegation tokens it signed for a grant (`getDelegationToken`), and the credentials those bought, which end with the grant or with its member's reading; the syncers registered to hear of a space's changes, while their credential lasts; and the word it owes others, kept until it is delivered or given up: `notifySpaceUpdate` to a syncer, `notifyCredentialsRevoked` to a writer's PDS.
+ * What a group keeps as the authority of its spaces, beside the spaces themselves (`spaces.ts`), as the reference group host keeps it (`authority.rs`, `store.rs`): the credentials it issued to each user (so a member put out has theirs revoked) and those revoked, until they would have lapsed anyway; the delegation tokens it signed for a grant (`getDelegationToken`), and the credentials those bought, which end with the grant or with its member's reading; the syncers registered to hear of a space's changes, while their credential lasts; and the word it owes others, kept until it is delivered or given up: `notifySpaceUpdate` to a syncer, `notifyCredentialsRevoked` to a writer's PDS, and, as a writer itself in a space elsewhere (an invitee's inbox), `notifyRepoUpdate` to that space's authority.
  */
 import { integer, text } from "./sql";
 
@@ -69,18 +69,33 @@ export const SYNCER_RETRIES_MS = [
 ];
 export const SYNCER_DELIVER_FOR_MS = 72 * 60 * 60_000;
 
+/** Word of the group's own write owed to a space's authority elsewhere is tried for a day, the wait before each retry from ten seconds, doubling, up to an hour: as the reference's `DELIVER_FOR` and `retry_delay` have it. */
+export const REPO_UPDATE_DELIVER_FOR_MS = 24 * 60 * 60_000;
+const FIRST_RETRY_MS = 10_000;
+const LAST_RETRY_MS = 60 * 60_000;
+
+/** The wait before retry number `attempts` (from 1) of word of a write owed to a space's authority. */
+export const repoUpdateRetryMs = (attempts: number): number =>
+  Math.min(
+    FIRST_RETRY_MS * 2 ** Math.min(Math.max(attempts - 1, 0), 20),
+    LAST_RETRY_MS
+  );
+
 /** A syncer registered for a space: its endpoint and the token it is told with. */
 export interface Registration {
   readonly endpoint: string;
   readonly token: string;
 }
 
-/** Word owed to someone: `notifySpaceUpdate` to a syncer's endpoint, or `notifyCredentialsRevoked` to a writer, by its DID. */
+/** Word owed to someone: `notifySpaceUpdate` to a syncer's endpoint, `notifyCredentialsRevoked` to a writer, by its DID, or `notifyRepoUpdate` to the authority of a space elsewhere the group wrote in, by its DID. */
 export interface Notice {
   readonly id: number;
-  readonly kind: "notifySpaceUpdate" | "notifyCredentialsRevoked";
+  readonly kind:
+    | "notifySpaceUpdate"
+    | "notifyCredentialsRevoked"
+    | "notifyRepoUpdate";
   readonly space: string;
-  /** The endpoint, or the writer's DID. */
+  /** The endpoint, the writer's DID, or the space's authority's. */
   readonly target: string;
   /** The syncer's token; empty for a writer. */
   readonly token: string;
@@ -91,12 +106,15 @@ export interface Notice {
   readonly deliverBy: number;
 }
 
+const KINDS: ReadonlyArray<Notice["kind"]> = [
+  "notifySpaceUpdate",
+  "notifyCredentialsRevoked",
+  "notifyRepoUpdate"
+];
+
 const noticeOf = (row: Record<string, SqlStorageValue>): Notice => ({
   id: integer(row["id"]),
-  kind:
-    text(row["kind"]) === "notifySpaceUpdate"
-      ? "notifySpaceUpdate"
-      : "notifyCredentialsRevoked",
+  kind: KINDS.find((kind) => kind === text(row["kind"])) ?? "notifySpaceUpdate",
   space: text(row["space"]),
   target: text(row["target"]),
   token: text(row["token"]),
@@ -371,7 +389,7 @@ export class Credentials {
     this.#sql.exec("DELETE FROM space_deleted WHERE uri = ?", space);
   }
 
-  /** Owes `target` word of `body`, tried now and, with `retries`, again until it lands or three days have passed. */
+  /** Owes `target` word of `body`, tried now and, with `retries`, again until it lands or three days have passed (a day, for word of the group's own write in a space elsewhere, which word of a later write of the same repo in the same space replaces). */
   owe(
     kind: Notice["kind"],
     space: string,
@@ -381,6 +399,17 @@ export class Credentials {
     retries: boolean,
     now: number
   ): void {
+    const repoUpdate = kind === "notifyRepoUpdate";
+
+    if (repoUpdate) {
+      this.#sql.exec(
+        "DELETE FROM notice WHERE kind = ? AND space = ? AND target = ?",
+        kind,
+        space,
+        target
+      );
+    }
+
     this.#sql.exec(
       "INSERT INTO notice (kind, space, target, token, body, retries, next_at, deliver_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       kind,
@@ -390,7 +419,7 @@ export class Credentials {
       JSON.stringify(body),
       retries ? 1 : 0,
       now,
-      now + SYNCER_DELIVER_FOR_MS
+      now + (repoUpdate ? REPO_UPDATE_DELIVER_FOR_MS : SYNCER_DELIVER_FOR_MS)
     );
   }
 
@@ -414,9 +443,11 @@ export class Credentials {
   /** Tries the notice again after its next wait. */
   later(notice: Notice, now: number): void {
     const wait =
-      SYNCER_RETRIES_MS[
-        Math.min(notice.attempts, SYNCER_RETRIES_MS.length - 1)
-      ] ?? SYNCER_RETRIES_MS[0];
+      notice.kind === "notifyRepoUpdate"
+        ? repoUpdateRetryMs(notice.attempts + 1)
+        : SYNCER_RETRIES_MS[
+            Math.min(notice.attempts, SYNCER_RETRIES_MS.length - 1)
+          ];
 
     this.#sql.exec(
       "UPDATE notice SET attempts = attempts + 1, next_at = ? WHERE id = ?",

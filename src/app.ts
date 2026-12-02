@@ -28,10 +28,13 @@ import { checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
   cancelJoinRequest,
   denyJoinRequest,
+  declineInvite,
   getActorGroups,
+  getActorInvites,
   getGroup,
   getJoinRequest,
   leaveGroup,
+  listInvites,
   listJoinRequests,
   listMembers,
   notifyRepoUpdate,
@@ -468,6 +471,22 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "org.atgrp.internal.getActorInvites": async (c, config) =>
+    c.json(
+      await getActorInvites(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getActorInvites")
+      )
+    ),
+
+  "org.atgrp.internal.listInvites": async (c, config) =>
+    c.json(
+      await listInvites(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listInvites")
+      )
+    ),
+
   "org.atgrp.internal.getJoinRequest": async (c, config) =>
     c.json(
       await getJoinRequest(
@@ -635,7 +654,10 @@ const procedures: Readonly<Record<string, Method>> = {
     c.json(await authorizeSpaceSync(c.env, config, await input(c))),
 
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
-    c.json(await notifyRepoUpdate(asking(c, config), await input(c)))
+    c.json(await notifyRepoUpdate(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.declineInvite": async (c, config) =>
+    c.json(await declineInvite(asking(c, config), await input(c)))
 };
 
 export const app = new Hono<{ Bindings: Env }>();

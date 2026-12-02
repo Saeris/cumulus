@@ -169,18 +169,24 @@ const spaceUri = (
   rkey: string
 ): string => `${space}/${group}/${collection}/${rkey}`;
 
-/** A space record's view: its URI, CID and validation. */
+/** A space record's view: its URI, CID and validation. The record is the one made, if it was made at another key than asked (an invite written while the group's other one to the same person waits is that one, answered), and the one asked otherwise. */
 const spaceRecord = async (
   space: string,
   group: string,
   body: unknown,
-  rkey: string
+  rkey: string,
+  made: readonly Made[]
 ): Promise<Record<string, unknown>> => {
   const collection = text(body, "collection");
+  const [first] = made;
+  const other =
+    first !== undefined && first.action !== "delete" && first.rkey !== rkey
+      ? first
+      : undefined;
 
   return {
-    uri: spaceUri(space, group, collection, rkey),
-    cid: await cidOf(collection, field(body, "record")),
+    uri: spaceUri(space, group, collection, other?.rkey ?? rkey),
+    cid: await cidOf(collection, other?.value ?? field(body, "record")),
     validationStatus: validationOf(collection)
   };
 };
@@ -193,7 +199,7 @@ export const spaceCreateRecord = async (
 ): Promise<Record<string, unknown>> => {
   const asked = field(body, "rkey");
   const rkey = typeof asked === "string" ? asked : TID.now();
-  const { space, group } = await spaceWrites(
+  const { space, group, made } = await spaceWrites(
     env,
     config,
     headers,
@@ -210,7 +216,7 @@ export const spaceCreateRecord = async (
     false
   );
 
-  return spaceRecord(space, group, body, rkey);
+  return spaceRecord(space, group, body, rkey, made);
 };
 
 export const spacePutRecord = async (
@@ -220,7 +226,7 @@ export const spacePutRecord = async (
   body: unknown
 ): Promise<Record<string, unknown>> => {
   const rkey = text(body, "rkey");
-  const { space, group } = await spaceWrites(
+  const { space, group, made } = await spaceWrites(
     env,
     config,
     headers,
@@ -237,7 +243,7 @@ export const spacePutRecord = async (
     true
   );
 
-  return spaceRecord(space, group, body, rkey);
+  return spaceRecord(space, group, body, rkey, made);
 };
 
 export const spaceDeleteRecord = async (

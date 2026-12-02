@@ -15,7 +15,7 @@ import {
 import { concat } from "@atcute/uint8array";
 
 /** The kinds of event this host sends, and `member`, an entry of its index of members, which it doesn't. */
-export type Kind = "#identity" | "#account" | "#commit" | "member";
+export type Kind = "#identity" | "#account" | "#commit" | "member" | "invite";
 
 /** An op of a `#commit`: what changed at `path`. */
 export interface RepoOp {
@@ -60,7 +60,8 @@ export const kindOf = (kind: string): Kind => {
     kind !== "#identity" &&
     kind !== "#account" &&
     kind !== "#commit" &&
-    kind !== "member"
+    kind !== "member" &&
+    kind !== "invite"
   ) {
     throw new TypeError(`no event is ${kind}`);
   }
@@ -108,6 +109,17 @@ export const memberEntry = (member: string, held: boolean): Unsequenced => ({
   body: encode({ member, held } satisfies MemberBody)
 });
 
+/** Someone the group has invited, whose invite waits, or no longer: an entry of the host's index of invites, which `getActorInvites` reads. */
+export interface InviteBody {
+  readonly invitee: string;
+  readonly held: boolean;
+}
+
+export const inviteEntry = (invitee: string, held: boolean): Unsequenced => ({
+  kind: "invite",
+  body: encode({ invitee, held } satisfies InviteBody)
+});
+
 /** A body's fields, as a map of what it holds. */
 const fields = (body: Uint8Array): Map<string, unknown> => {
   const decoded: unknown = decode(body);
@@ -130,6 +142,19 @@ export const memberOf = (body: Uint8Array): MemberBody => {
   }
 
   return { member, held };
+};
+
+/** What an `invite` entry says. */
+export const inviteOf = (body: Uint8Array): InviteBody => {
+  const read = fields(body);
+  const invitee = read.get("invitee");
+  const held = read.get("held");
+
+  if (typeof invitee !== "string" || typeof held !== "boolean") {
+    throw new TypeError("an invite entry names its invitee and whether held");
+  }
+
+  return { invitee, held };
 };
 
 /** The status an `#account` event moves its account to: `active`, or the status it names. */

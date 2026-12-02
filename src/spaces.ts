@@ -1,5 +1,5 @@
 /**
- * The spaces a group hosts as their authority, and its own repo in each, in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atproto/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
+ * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atproto/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
  *
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
@@ -321,9 +321,15 @@ export class Spaces {
 
   /**
    * `writes` to the group's repo in `space`, checked against what is there as the writes before each leave it, and encoded: a `put` made a create or an update, or left out if it puts what is there. A create needs its path free, an update or a delete a record there, and a record its collection's `$type` and only the data model's values; a record may reference no blob, as no route uploads one yet.
+   *
+   * The space is one of the group's own unless `elsewhere`: a space someone else is the authority of (an invitee's inbox), where the group keeps only its own repo, and whose policy is not the group's to know.
    */
-  async prepare(space: string, writes: readonly Write[]): Promise<Prepared> {
-    if (this.policy(space) === undefined) {
+  async prepare(
+    space: string,
+    writes: readonly Write[],
+    elsewhere = false
+  ): Promise<Prepared> {
+    if (!elsewhere && this.policy(space) === undefined) {
       throw new XrpcError(400, "SpaceNotFound", "space not found");
     }
 

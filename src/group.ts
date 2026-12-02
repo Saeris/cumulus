@@ -7,7 +7,7 @@ import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
 import { SpacePermission } from "@atproto/oauth-scopes";
 import type { BlobRow } from "./blobs";
-import { memberEntry } from "./events";
+import { inviteEntry, memberEntry } from "./events";
 import { checkRecord } from "./lexicons";
 import {
   bookOf,
@@ -63,6 +63,16 @@ import {
   type SpaceCommit,
   type Spaces
 } from "./spaces";
+import {
+  INVITE,
+  inboxOf,
+  inviteUri,
+  inviteView,
+  invitingScope,
+  isInbox,
+  type Invite,
+  type Invites
+} from "./invites";
 import { invalid, XrpcError } from "./xrpc";
 
 /** The kinds of image a group's avatar may be, and the most it may be, as its about record's lexicon has it. */
@@ -486,18 +496,24 @@ export class Group {
   readonly #spaces: Spaces;
   readonly #transaction: <T>(run: () => T) => T;
   readonly #putOut: (member: string) => void;
+  readonly #invites: Invites;
+  readonly #owe: (commit: SpaceCommit) => void;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. */
   constructor(
     repo: Repo,
     spaces: Spaces,
     transaction: <T>(run: () => T) => T,
-    putOut: (member: string) => void
+    putOut: (member: string) => void,
+    invites: Invites,
+    owe: (commit: SpaceCommit) => void
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
     this.#transaction = transaction;
     this.#putOut = putOut;
+    this.#invites = invites;
+    this.#owe = owe;
   }
 
   /** The group's DID and handle: a group here, made whole, or `GroupNotFound`. */
@@ -674,6 +690,8 @@ export class Group {
 
   /**
    * Makes `writes` to the group's repo in `space` as one revision: `allow` asked of them as made (puts resolved), then, in one transaction, the records kept, the group's own digest kept in the space's writer set (its authority keeps it at once), the host's index of members told of each membership made or deleted, and `meaning` done. Whether a revision was made: a put of what is there makes none.
+   *
+   * In a space `elsewhere`, someone else's (an invitee's inbox), the space's authority is owed word of the commit instead, as the reference's `tell_authority` owes it: the write is made whether or not word of it lands.
    */
   async #write(
     group: string,
@@ -681,13 +699,15 @@ export class Group {
     writes: readonly Write[],
     {
       allow,
-      meaning
+      meaning,
+      elsewhere = false
     }: {
       allow?: (made: readonly Made[]) => void;
       meaning?: (made: readonly Made[]) => void;
+      elsewhere?: boolean;
     } = {}
   ): Promise<Made[]> {
-    const prepared = await this.#spaces.prepare(space, writes);
+    const prepared = await this.#spaces.prepare(space, writes, elsewhere);
 
     if (prepared.changes.length === 0) {
       return [];
@@ -705,7 +725,11 @@ export class Group {
     return this.#transaction(() => {
       const commit = this.#spaces.apply(prepared);
 
-      this.#spaces.recordWriter(space, group, commit.rev, commit.data);
+      if (elsewhere) {
+        this.#owe(commit);
+      } else {
+        this.#spaces.recordWriter(space, group, commit.rev, commit.data);
+      }
 
       if (space === membersSpace(group)) {
         this.#repo.queue(
@@ -802,6 +826,7 @@ export class Group {
   /** Forgets the group whole: its account and repo, its spaces and what they hold, and the requests waiting, leaving an `#account` event saying it is deleted for the host to hand on. */
   forget(): void {
     this.#transaction(() => {
+      this.#invites.forgetAll();
       this.#spaces.forget();
       this.#repo.forget();
     });
@@ -834,6 +859,11 @@ export class Group {
     const group = this.#active();
     const policy = this.policy(space);
     const at = spaceAt(space);
+
+    // Someone's inbox, where the group writes its invite to them.
+    if (at !== undefined && at.authority !== group && isInbox(at)) {
+      return this.#writeInvite(group, member, at, writes, token);
+    }
 
     if (policy === undefined || at === undefined) {
       throw bad("SpaceNotFound", "the group has no such space");
@@ -983,6 +1013,19 @@ export class Group {
   ): { scope: string; collections: string[]; repoCollections: string[] } {
     const group = this.#active();
     const at = spaceAt(space);
+
+    // Someone's inbox: the invites a member who may invite writes there as the group, and nothing else, as the reference's `inbox_auth` has it.
+    if (at !== undefined && at.authority !== group && isInbox(at)) {
+      if (!this.#may(group, member, "invite")) {
+        throw forbidden("no role of yours may invite");
+      }
+
+      return {
+        scope: invitingScope(at),
+        collections: [INVITE],
+        repoCollections: []
+      };
+    }
 
     if (at === undefined || at.authority !== group) {
       throw invalid("not one of this group's spaces");
@@ -1566,9 +1609,7 @@ export class Group {
   }
 
   /**
-   * Asks to join, as `me`: admitted at once to a group open to all, queued for one that approves its members, refused without an invite for one that invites them. A member is answered with their membership; one whose request waits, in a group that is not open, with that request.
-   *
-   * Invites are a later slice's: nobody holds one yet, so an invite named is never one waiting for them. Where one would be redeemed, whatever the policy, is marked below.
+   * Asks to join, as `me`: admitted at once to a group open to all, queued for one that approves its members, refused without an invite for one that invites them. An invite waiting for them admits them whatever the policy, named or not, and is taken back once they are in; one named that isn't the group's invite to them, waiting, is refused (`InvalidInvite`). A member is answered with their membership; one whose request waits, in a group that is not open, with that request.
    */
   async requestJoin(
     me: string,
@@ -1584,12 +1625,25 @@ export class Group {
       return { status: "admitted", membership };
     }
 
-    // Invites are a later slice's: none waits for anyone yet, so one named is never theirs. Once they arrive, the invite waiting for `me` is redeemed here, whatever the policy, and taken back once they are in.
-    if (invite !== undefined) {
+    const waiting = await this.#waitingInvite(group, me);
+
+    if (
+      invite !== undefined &&
+      (waiting === undefined || inviteUri(group, waiting) !== invite)
+    ) {
       throw bad(
         "InvalidInvite",
         "that invite is not one from this group to you, waiting"
       );
+    }
+
+    // An invite is approval given before: redeemed whatever the policy, and taken back once they are a member.
+    if (waiting !== undefined) {
+      const admitted = await this.#admit(group, me);
+
+      await this.#takeBack(group, waiting);
+
+      return { status: "admitted", membership: admitted };
     }
 
     const policy = field(
@@ -1713,6 +1767,261 @@ export class Group {
         }
       }
     );
+  }
+
+  // ── Invites ────────────────────────────────────────────────────────
+
+  /** Takes `invite` back: its record out of the group's repo in the invitee's inbox (their PDS owed word of it), and out of the host's list and its index of invites. */
+  async #takeBack(group: string, invite: Invite): Promise<void> {
+    const inbox = inboxOf(invite.invitee);
+    const forget = (): void => {
+      this.#invites.forget(invite.invitee);
+      this.#repo.queue([inviteEntry(invite.invitee, false)]);
+    };
+
+    if (this.#spaces.record(inbox, INVITE, invite.rkey) === undefined) {
+      this.#transaction(forget);
+
+      return;
+    }
+
+    await this.#write(
+      group,
+      inbox,
+      [{ action: "delete", collection: INVITE, rkey: invite.rkey }],
+      { elsewhere: true, meaning: forget }
+    );
+  }
+
+  /** The group's invite to `did`, if one waits and has not lapsed. One lapsed is taken back. */
+  async #waitingInvite(
+    group: string,
+    did: string
+  ): Promise<Invite | undefined> {
+    const invite = this.#invites.to(did);
+
+    if (invite?.expiresAt !== undefined && invite.expiresAt <= Date.now()) {
+      await this.#takeBack(group, invite);
+
+      return undefined;
+    }
+
+    return invite;
+  }
+
+  /**
+   * Writes an invite in the group's repo in someone's inbox, or deletes one, as `member`, as the reference's `write_invite` has it: one write at a time, of an `org.atgrp.invite` at a TID, as far as the token's scope reaches and for a member whose roles hold `invite` now. The invitee's PDS, the inbox's authority, is owed word of it.
+   *
+   * A group has one invite to each person at a time. Written while one waits, it is that one answered, unless it is written at that one's key, which replaces it. An invite is for someone not yet a member, and lapses, if it does, at a time still to come. Deleted, it is taken back, which revokes it. The host's own list of invites, which redeems them, keeps in step.
+   */
+  async #writeInvite(
+    group: string,
+    member: string,
+    at: SpaceAt,
+    writes: readonly Write[],
+    token: TokenWrite | undefined
+  ): Promise<readonly Made[]> {
+    const [write, ...more] = writes;
+
+    if (write === undefined || more.length > 0) {
+      throw invalid("an inbox takes one invite write at a time");
+    }
+
+    if (write.collection !== INVITE || at.skey !== "self") {
+      throw invalid(`an inbox, at self, holds ${INVITE} records, and no other`);
+    }
+
+    const inbox = spaceUri(at.authority, at.spaceType, at.skey);
+    const asked =
+      write.action === "put"
+        ? this.#spaces.record(inbox, INVITE, write.rkey) === undefined
+          ? "create"
+          : "update"
+        : write.action;
+
+    if (
+      token !== undefined &&
+      !new Permissions(token.scope.split(" "), group).space(at, INVITE, asked)
+    ) {
+      throw scopeMissing(
+        `space:${at.spaceType}?collection=${INVITE}&action=${asked}`
+      );
+    }
+
+    if (!this.#may(group, member, "invite")) {
+      throw token === undefined
+        ? forbidden(`${member} may not invite anyone`)
+        : noLonger(INVITE);
+    }
+
+    const invitee = at.authority;
+    const waiting = await this.#waitingInvite(group, invitee);
+
+    if (write.action === "delete") {
+      if (waiting?.rkey !== write.rkey) {
+        throw bad("InviteNotFound", "no invite to them waits");
+      }
+
+      await this.#takeBack(group, waiting);
+
+      return [write];
+    }
+
+    checkRecord(INVITE, write.value);
+
+    if (!isTid(write.rkey)) {
+      throw invalid("an invite is kept at a TID");
+    }
+
+    if (this.#membershipRef(group, invitee) !== undefined) {
+      throw invalid("they are a member already");
+    }
+
+    const lapses = field(write.value, "expiresAt");
+    const expiresAt =
+      typeof lapses === "string" ? Date.parse(lapses) : undefined;
+
+    // One that has lapsed already could admit nobody.
+    if (expiresAt !== undefined && expiresAt <= Date.now()) {
+      throw invalid("expiresAt is a time to come");
+    }
+
+    if (waiting !== undefined && waiting.rkey !== write.rkey) {
+      const kept = this.#spaces.record(inbox, INVITE, waiting.rkey);
+
+      return [
+        {
+          action: "create",
+          collection: INVITE,
+          rkey: waiting.rkey,
+          value: kept === undefined ? {} : recordJson(kept.bytes)
+        }
+      ];
+    }
+
+    const message = field(write.value, "message");
+    const made: Made = {
+      action: waiting === undefined ? "create" : "update",
+      collection: INVITE,
+      rkey: write.rkey,
+      value: write.value
+    };
+
+    await this.#write(group, inbox, [made], {
+      elsewhere: true,
+      meaning: () => {
+        this.#invites.keep({
+          invitee,
+          rkey: write.rkey,
+          by: member,
+          message: typeof message === "string" ? message : undefined,
+          createdAt: Date.now(),
+          expiresAt
+        });
+        this.#repo.queue([inviteEntry(invitee, true)]);
+      }
+    });
+
+    return [made];
+  }
+
+  /** Takes back the invites lapsed by `now`, a round at a time, saying how many. One whose group is switched off waits until it is on again. */
+  async sweepInvites(now: number): Promise<number> {
+    const account = this.#repo.account();
+
+    if (account?.status !== "active") {
+      return 0;
+    }
+
+    let swept = 0;
+
+    for (
+      let lapsed = this.#invites.lapsed(now, 50);
+      lapsed.length > 0;
+      lapsed = this.#invites.lapsed(now, 50)
+    ) {
+      for (const invite of lapsed) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each taken back as a revision of its own, in turn
+        await this.#takeBack(account.did, invite);
+        swept += 1;
+      }
+    }
+
+    return swept;
+  }
+
+  /** When the next invite lapses, if one does: the alarm takes it back then. */
+  nextLapse(): number | undefined {
+    return this.#invites.nextLapse();
+  }
+
+  /** The group's invites waiting, newest first, those before the cursor `before`, for `by` holding `invite` or their roles' `rpc:` permission for the method, for this host (`ours`). */
+  listInvites(
+    by: string,
+    before: number | undefined,
+    limit: number,
+    ours: (aud: string) => boolean
+  ): { invites: Array<Record<string, unknown>>; cursor?: string } {
+    const { did: group } = this.#group();
+    const lxm = `${NS}.internal.listInvites`;
+
+    if (
+      !this.#may(group, by, "invite") &&
+      !callsFor(this.grants(group), this.roles(group, by), group, lxm, ours)
+    ) {
+      throw forbidden("missing invite");
+    }
+
+    const waiting = this.#invites.waiting(before, Date.now(), limit);
+    const last = waiting.at(-1);
+
+    return {
+      invites: waiting.map((invite) => inviteView(group, invite)),
+      ...(last !== undefined &&
+        waiting.length === limit && { cursor: String(last.seq) })
+    };
+  }
+
+  /** The group's invite to `me`, waiting and not lapsed, as `getActorInvites` shows it: the group by its name and picture, whatever its meta space's policy, as it chose to invite them. */
+  actorInvite(me: string): Record<string, unknown> | undefined {
+    const { did: group, handle, status } = this.#group();
+    const invite = this.#invites.to(me);
+
+    if (
+      status !== "active" ||
+      invite === undefined ||
+      (invite.expiresAt !== undefined && invite.expiresAt <= Date.now())
+    ) {
+      return undefined;
+    }
+
+    const about = this.record(metaSpace(group), collection("about"), "self");
+    const name = field(about, "displayName");
+    const avatar = field(field(field(about, "avatar"), "ref"), "$link");
+
+    return {
+      group: {
+        did: group,
+        handle,
+        address: handle,
+        ...(typeof name === "string" && { displayName: name }),
+        ...(typeof avatar === "string" && { avatar })
+      },
+      createdAt: new Date(invite.createdAt).toISOString(),
+      ...(invite.message !== undefined && { message: invite.message })
+    };
+  }
+
+  /** `me` turns down the group's invite: it goes from the host's list and their inbox. The group may invite them again. */
+  async declineInvite(me: string): Promise<void> {
+    const group = this.#active();
+    const invite = this.#invites.to(me);
+
+    if (invite === undefined) {
+      throw bad("InviteNotFound", "no invite to you waits");
+    }
+
+    await this.#takeBack(group, invite);
   }
 
   // ── The writer set ─────────────────────────────────────────────────

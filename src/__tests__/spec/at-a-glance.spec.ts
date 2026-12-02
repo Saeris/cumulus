@@ -1,8 +1,9 @@
 // oxlint-disable vitest/valid-title -- each test is titled by the claim it verifies, from spec/claims.ts
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Account } from "@saeris/terrarium";
+import { isTid } from "@atcute/lexicons/syntax";
 import { concrete } from "../../scopes";
-import { asGroup } from "../as-group";
+import { asGroup, groupToken } from "../as-group";
 import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
 import {
@@ -16,7 +17,11 @@ import {
   confirm,
   create,
   eventually,
+  inboxOf,
+  invite,
+  inviteRecord,
   makeGroup,
+  makeInbox,
   manage,
   mayRead,
   membersOf,
@@ -31,6 +36,7 @@ import {
   update,
   writeAs,
   writers,
+  type Answer,
   type Group
 } from "./groups";
 import { claim } from "./claim";
@@ -40,6 +46,13 @@ import { claim } from "./claim";
  */
 
 const POLICY = "org.atgrp.policy";
+
+/** Fails the setting up of a test unless `answer` is a success. */
+const ok = (what: string, { status, body }: Answer): void => {
+  if (status !== 200) {
+    throw new Error(`${what} refused: ${JSON.stringify(body)}`);
+  }
+};
 
 /** The scopes a session's token response says it carries, in order. */
 const scopesIn = (body: Record<string, unknown>): string[] =>
@@ -52,6 +65,8 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
   let bob: Account;
   let carol: Account;
   let dave: Account;
+  let erin: Account;
+  let frank: Account;
   let members: string;
   let meta: string;
 
@@ -64,12 +79,19 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
       .filter(([path]) => path.startsWith(`${collection}/`))
       .map(([path, value]) => [path.slice(collection.length + 1), value]);
 
-  /** A role alice makes now, with `permissions`, and gives dave alone beside member. */
-  const daveHolds = async (role: string, permissions: string[]) => {
+  /** A role alice makes now, with `permissions` (and the roles it may assign, if any), and gives dave alone beside member. */
+  const daveHolds = async (
+    role: string,
+    permissions: string[],
+    canAssign?: string[]
+  ) => {
     expect(
       (
         await writeAs(sandbox, alice, group.did, members, [
-          create("org.atgrp.role", role, { permissions })
+          create("org.atgrp.role", role, {
+            permissions,
+            ...(canAssign !== undefined && { canAssign })
+          })
         ])
       ).status
     ).toBe(200);
@@ -84,8 +106,10 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
 
   beforeAll(async () => {
     sandbox = await startSandbox({
-      accounts: ["alice", "bob", "carol", "dave"]
+      accounts: ["alice", "bob", "carol", "dave", "erin", "frank"]
     });
+    erin = sandbox.accounts["erin"]!;
+    frank = sandbox.accounts["frank"]!;
     [alice, bob, carol, dave] = ["alice", "bob", "carol", "dave"].map(
       (name) => sandbox.accounts[name]!
     ) as [Account, Account, Account, Account];
@@ -693,5 +717,138 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     expect(scopesIn(session.body)).toEqual(
       asSet("include:org.atgrp.authModerate")
     );
+  });
+
+  // ── Invites ────────────────────────────────────────────────────────
+
+  it(claim("glance.record-invite"), async () => {
+    ok("erin's inbox", await makeInbox(sandbox, erin));
+
+    // A key that isn't a TID is refused.
+    const token = await groupToken(
+      sandbox,
+      alice,
+      group.did,
+      inboxOf(erin.did)
+    );
+    const atSelf = await asGroup(
+      sandbox,
+      token,
+      "com.atproto.space.putRecord",
+      {
+        body: {
+          repo: group.did,
+          space: inboxOf(erin.did),
+          collection: "org.atgrp.invite",
+          rkey: "self",
+          record: inviteRecord()
+        }
+      }
+    );
+
+    expect(atSelf).toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+
+    // In the invitee's inbox, by the inviting group (its own repo there), at a TID.
+    const sent = await invite(sandbox, alice, group.did, erin.did);
+    const uri = String(sent.body["uri"]);
+    const rkey = uri.split("/").pop() ?? "";
+
+    expect(sent.status).toBe(200);
+    expect(uri).toBe(
+      `at:space/${erin.did}/org.atgrp.inbox/self/${group.did}/org.atgrp.invite/${rkey}`
+    );
+    expect(isTid(rkey)).toBe(true);
+
+    const held = await readRepo(sandbox, inboxOf(erin.did), group.did, erin);
+
+    expect([...held.keys()]).toEqual([`org.atgrp.invite/${rkey}`]);
+    expectSpecRecord("org.atgrp.invite", held.get(`org.atgrp.invite/${rkey}`));
+  });
+
+  it(claim("glance.method-request-join-invite"), async () => {
+    // The group takes requests (`approval`), yet Erin's invite lets her in at once, by her own service auth.
+    const joined = await requestJoin(sandbox, erin, group.did);
+
+    expectSpecOutput("org.atgrp.requestJoin", joined.body);
+    expect(joined).toMatchObject({
+      status: 200,
+      body: { status: "admitted" }
+    });
+    expectSpecRecord(
+      "org.atgrp.membership",
+      await readRecord(
+        sandbox,
+        members,
+        group.did,
+        "org.atgrp.membership",
+        erin.did,
+        erin
+      )
+    );
+    // Redeemed, it is taken back: out of her inbox.
+    expect([
+      ...(await readRepo(sandbox, inboxOf(erin.did), group.did, erin))
+    ]).toEqual([]);
+    // For a non-member: no invite is written to a member.
+    await expect(
+      invite(sandbox, alice, group.did, erin.did)
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+  });
+
+  it(claim("glance.set-manage-members"), async () => {
+    // Admitting someone gives them the member role, which the role may assign: the set grants the writes, `canAssign` which roles.
+    await daveHolds(
+      "doorkeeper",
+      ["include:org.atgrp.authManageMembers"],
+      ["member"]
+    );
+    ok("frank's inbox", await makeInbox(sandbox, frank));
+
+    // Invites in invitees' inboxes.
+    expect((await invite(sandbox, dave, group.did, frank.did)).status).toBe(
+      200
+    );
+    expect(
+      (await readRepo(sandbox, inboxOf(frank.did), group.did, frank)).size
+    ).toBe(1);
+
+    // Its two methods, and memberships in members: carol asks, is listed, turned down, asks again and is admitted.
+    await requestJoin(sandbox, carol, group.did);
+
+    const listed = await call(sandbox, dave, "org.atgrp.listJoinRequests", {
+      params: { group: group.did }
+    });
+
+    expectSpecOutput("org.atgrp.listJoinRequests", listed.body);
+    expect(listed.body).toMatchObject({ requests: [{ member: carol.did }] });
+    await expect(
+      call(sandbox, dave, "org.atgrp.denyJoinRequest", {
+        body: { group: group.did, member: carol.did }
+      })
+    ).resolves.toMatchObject({ status: 200 });
+    await requestJoin(sandbox, carol, group.did);
+    await expect(
+      writeAs(sandbox, dave, group.did, members, [
+        create("org.atgrp.membership", carol.did, membership(["member"]))
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+
+    // Nothing else of the group's: not its about, config or roles.
+    for (const [space, write] of [
+      [meta, update("org.atgrp.about", "self", { displayName: "Doors" })],
+      [meta, update("org.atgrp.config", "self", { joinPolicy: "open" })],
+      [members, create("org.atgrp.role", "sneaky", {})]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each write in turn
+      const refused = await writeAs(sandbox, dave, group.did, space, [write]);
+
+      expect(refused.status).toBe(403);
+    }
   });
 });

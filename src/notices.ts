@@ -1,13 +1,15 @@
 /**
- * The word a group owes others as its spaces' authority, sent as the reference group host sends it (`authority.rs`): `notifySpaceUpdate` to a syncer's endpoint, of a change to a space's writer set, a lapsed registration or a space deleted; `notifyCredentialsRevoked` to the PDS of a writer elsewhere, as the group, by service auth; and `confirmRegistration`, which a syncer's endpoint must answer before it is registered.
+ * The word a group owes others as its spaces' authority, sent as the reference group host sends it (`authority.rs`): `notifySpaceUpdate` to a syncer's endpoint, of a change to a space's writer set, a lapsed registration or a space deleted; `notifyCredentialsRevoked` to the PDS of a writer elsewhere, as the group, by service auth; and `confirmRegistration`, which a syncer's endpoint must answer before it is registered. And the word it owes as a writer in a space elsewhere (an invitee's inbox): `notifyRepoUpdate` to the PDS of the space's authority, as the group, by service auth for that authority as a space host (`<did>#atproto_pds`).
  */
 import { getPdsEndpoint } from "@atcute/identity";
 import { toBase64Url } from "@atcute/multibase";
 import { encodeUtf8 } from "@atcute/uint8array";
+import { spaceHostAud } from "@atproto/space";
 import { configFrom, type Env } from "./config";
 import type { Notice, Registration } from "./credentials";
 import { random } from "./dpop";
 import { resolveDid } from "./did-resolver";
+import { asDid } from "./space-reads";
 import { XrpcError } from "./xrpc";
 
 /** How long an endpoint has to confirm, and the most of its answer read. */
@@ -83,18 +85,24 @@ export const deliverNotice = async (
       );
     }
 
-    const lxm = "com.atproto.space.notifyCredentialsRevoked";
+    const repoUpdate = notice.kind === "notifyRepoUpdate";
+    const lxm = repoUpdate
+      ? "com.atproto.space.notifyRepoUpdate"
+      : "com.atproto.space.notifyCredentialsRevoked";
     const doc = await resolveDid(configFrom(env).plcUrl, notice.target);
     const pds = doc === undefined ? undefined : getPdsEndpoint(doc);
 
+    // An authority not found, or naming no PDS yet, may be found later.
     if (pds === undefined) {
       return "retry";
     }
 
+    const aud = repoUpdate ? spaceHostAud(asDid(notice.target)) : notice.target;
+
     return await post(
       `${pds.replace(/\/+$/u, "")}/xrpc/${lxm}`,
       notice.body,
-      `Bearer ${await serviceJwt(signer, { iss: group, aud: notice.target, lxm })}`
+      `Bearer ${await serviceJwt(signer, { iss: group, aud, lxm })}`
     );
   } catch {
     return "retry";

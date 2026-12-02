@@ -10,7 +10,10 @@ import { expectPublishedPolicy, expectSpecRecord } from "./conforms";
 import {
   admit,
   create,
+  inboxOf,
+  inviteRecord,
   makeGroup,
+  makeInbox,
   manage,
   membersOf,
   membership,
@@ -49,6 +52,7 @@ describe('the section "Writing as the Group Account"', () => {
   let carol: Account;
   let dave: Account;
   let erin: Account;
+  let gwen: Account;
   let members: string;
   let meta: string;
 
@@ -93,8 +97,9 @@ describe('the section "Writing as the Group Account"', () => {
 
   beforeAll(async () => {
     sandbox = await startSandbox({
-      accounts: ["alice", "bob", "carol", "dave", "erin"]
+      accounts: ["alice", "bob", "carol", "dave", "erin", "gwen"]
     });
+    gwen = sandbox.accounts["gwen"]!;
     [alice, bob, carol, dave, erin] = [
       "alice",
       "bob",
@@ -197,6 +202,43 @@ describe('the section "Writing as the Group Account"', () => {
 
       expectSpecRecord(collection, record);
     }
+  });
+
+  it(claim("writing.group-authors-invites"), async () => {
+    ok(await makeInbox(sandbox, gwen));
+
+    // An app signed in as the group, approved by alice, asking to write invites in people's inboxes: what her roles grant of it.
+    const session = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      "atproto space:org.atgrp.inbox?authority=*&collection=org.atgrp.invite&action=create"
+    );
+    const sent = await asGroup(
+      sandbox,
+      session,
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: group.did,
+          space: inboxOf(gwen.did),
+          collection: "org.atgrp.invite",
+          record: inviteRecord({ message: "Join the council." })
+        }
+      }
+    );
+
+    expect(sent.status).toBe(200);
+
+    // The invite is the group's own record: in the group's repo in Gwen's inbox, which she reads there.
+    const held = await readRepo(sandbox, inboxOf(gwen.did), group.did, gwen);
+    const [path, record] = [...held][0] ?? [];
+
+    expect(`${inboxOf(gwen.did)}/${group.did}/${path ?? ""}`).toBe(
+      sent.body["uri"]
+    );
+    expectSpecRecord("org.atgrp.invite", record);
+    expect(record).toMatchObject({ message: "Join the council." });
   });
 
   it(claim("writing.group-sets-policy"), async () => {

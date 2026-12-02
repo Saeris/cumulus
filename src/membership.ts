@@ -1,5 +1,5 @@
 /**
- * Joining, leaving and reading a group, and a repo host telling a group of a write in one of its spaces: the `org.atgrp.*` membership methods and inbound `com.atproto.space.notifyRepoUpdate`, as the reference group host answers them (`group_join.rs`, `group_members.rs`, `group_api.rs`, `actors.rs`, `authority_api.rs`).
+ * Joining, leaving and reading a group, its invites, and a repo host telling a group of a write in one of its spaces: the `org.atgrp.*` membership methods, the host's own invite methods, and inbound `com.atproto.space.notifyRepoUpdate`, as the reference group host answers them (`group_join.rs`, `group_invites.rs`, `group_members.rs`, `group_api.rs`, `actors.rs`, `authority_api.rs`).
  *
  * A caller is who their service auth says, for this host and the method: their own PDS signs it for them. With no `Authorization` sent, as the reference has it, the console's session cookie names them instead (`src/console.ts`).
  */
@@ -230,6 +230,95 @@ export const listJoinRequests = async (
       asking.config.serviceDid
     )
   );
+};
+
+/** The group's invites waiting, newest first, each naming whom it invites: to an app signed in as the group whose scope holds the method's `rpc:` permission, or a member by their service auth or the console's cookie naming the group; either way for a member holding `invite`, or whose roles grant the method's `rpc:` permission. */
+export const listInvites = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const lxm = "org.atgrp.internal.listInvites";
+  const group =
+    typeof params["group"] === "string" ? params["group"] : undefined;
+  const { did, me } = await doing(asking, "GET", lxm, group);
+  const cursor =
+    typeof params["cursor"] === "string" ? params["cursor"] : undefined;
+  const before = cursor === undefined ? undefined : Number.parseInt(cursor, 10);
+
+  if (
+    before !== undefined &&
+    (!Number.isSafeInteger(before) || String(before) !== cursor)
+  ) {
+    throw new XrpcError(400, "InvalidCursor", "a cursor this host gave");
+  }
+
+  // RPC types the page's open records as unknown: it is the page the object answered.
+  const page = await answered<{
+    invites: Array<Record<string, unknown>>;
+    cursor?: string;
+  }>(
+    groupObject(asking.env, did).listInvites(
+      me,
+      before,
+      typeof params["limit"] === "number" ? params["limit"] : 50,
+      asking.config.serviceDid
+    )
+  );
+
+  return {
+    ...page,
+    invites: await Promise.all(
+      page.invites.map(async (invite) => ({
+        ...invite,
+        actor: await actorView(asking.config.plcUrl, String(invite["invitee"]))
+      }))
+    )
+  };
+};
+
+/** The caller's own invites waiting, from the groups here, newest first; with `group`, that group's only. */
+export const getActorInvites = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<unknown> => {
+  const me = await signedIn(asking, "org.atgrp.internal.getActorInvites");
+  const only =
+    typeof params["group"] === "string" ? params["group"] : undefined;
+  const groups = (await hostObject(asking.env).invitersOf(me)).filter(
+    (group) => only === undefined || group === only
+  );
+  const invites = await Promise.all(
+    groups.map(async (group) =>
+      answered<Record<string, unknown> | undefined>(
+        groupObject(asking.env, group).actorInvite(me)
+      )
+    )
+  );
+
+  return {
+    invites: invites
+      .filter((invite) => invite !== undefined)
+      .toSorted((a, b) =>
+        String(b["createdAt"]).localeCompare(String(a["createdAt"]))
+      )
+  };
+};
+
+/** The caller turns down a group's invite: it goes from the group's list and their inbox. */
+export const declineInvite = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.internal.declineInvite";
+
+  checkInput(lxm, body);
+
+  const me = await signedIn(asking, lxm);
+  const { did } = await groupAt(asking.env, named(text(body, "group")));
+
+  await answered(groupObject(asking.env, did).declineInvite(me));
+
+  return {};
 };
 
 export const getJoinRequest = async (
