@@ -13,7 +13,12 @@ import type { Account } from "@saeris/terrarium";
 import * as v from "valibot";
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { chromium } from "playwright-core";
+import { asGroup } from "../as-group";
+import { consoleSignIn } from "../console-browser";
+import { groupSession } from "../oauth-app";
 import {
+  CONSOLE_URL,
   HANDLE_DOMAIN,
   HOST_URL,
   SERVICE_DID,
@@ -47,7 +52,10 @@ describe('the section "Group hosts"', () => {
   let doc: DidDocument;
 
   beforeAll(async () => {
-    sandbox = await startSandbox({ accounts: ["alice", "bob", "carol"] });
+    sandbox = await startSandbox({
+      accounts: ["alice", "bob", "carol"],
+      reference: ["dave"]
+    });
     group = await makeGroup(sandbox, "alice", "riders");
     doc = await didDocument(sandbox, group.did);
     await admit(sandbox, sandbox.accounts["alice"]!, group.did, [
@@ -288,4 +296,126 @@ describe('the section "Group hosts"', () => {
 
     expect(declared.status).toBe(200);
   });
+
+  // ── The host as the group's authorization server ────────────────
+
+  it(claim("hosts.oauth-server"), async () => {
+    // An app finds the group's authorization server as it finds anyone's: the PDS its DID document names, whose resource metadata names the host.
+    const resource = await (
+      await sandbox.fetch("/.well-known/oauth-protected-resource")
+    ).json<{ authorization_servers: string[] }>();
+    const server = await (
+      await sandbox.fetch("/.well-known/oauth-authorization-server")
+    ).json<{ issuer: string }>();
+
+    expect(doc.service?.find(({ id }) => id === "#atproto_pds")).toMatchObject({
+      serviceEndpoint: HOST_URL
+    });
+    expect(resource.authorization_servers).toEqual([HOST_URL]);
+    expect(server.issuer).toBe(HOST_URL);
+
+    const session = await groupSession(
+      sandbox,
+      sandbox.accounts["alice"]!,
+      group.did,
+      "atproto"
+    );
+
+    expect(session.body).toMatchObject({ sub: group.did, token_type: "DPoP" });
+  });
+
+  it(claim("hosts.authorization-service"), async () => {
+    // What it issues acts as the group, here and nowhere else.
+    const session = await groupSession(
+      sandbox,
+      sandbox.accounts["alice"]!,
+      group.did,
+      "atproto"
+    );
+
+    await expect(
+      asGroup(sandbox, session, "com.atproto.server.getSession", {})
+    ).resolves.toMatchObject({ status: 200, body: { did: group.did } });
+  });
+
+  it(claim("hosts.checks-roles"), async () => {
+    const asked = "atproto include:org.atgrp.authManageAdmin";
+    const admin = await groupSession(
+      sandbox,
+      sandbox.accounts["alice"]!,
+      group.did,
+      asked
+    );
+    const member = await groupSession(
+      sandbox,
+      sandbox.accounts["bob"]!,
+      group.did,
+      asked
+    );
+
+    expect(String(admin.body["scope"]).split(" ").length).toBeGreaterThan(1);
+    expect(member.body["scope"]).toBe("atproto");
+    // One with no role in the group authorizes nothing.
+    await expect(
+      groupSession(sandbox, sandbox.accounts["carol"]!, group.did, asked)
+    ).rejects.toThrow("you hold no role in this group");
+  });
+
+  it(
+    claim("hosts.users-authenticate-with-own-account"),
+    async () => {
+      // Bob signs in at his own PDS, and his roles decide what he may authorize.
+      const browser = await chromium.launch();
+
+      try {
+        const { cookie } = await consoleSignIn(
+          browser,
+          sandbox,
+          sandbox.accounts["bob"]!
+        );
+        const viewer = await sandbox.terrarium.fetch(
+          new Request(`${CONSOLE_URL}/xrpc/org.atgrp.internal.getViewer`, {
+            headers: { cookie }
+          })
+        );
+
+        await expect(viewer.json()).resolves.toMatchObject({
+          actor: { did: sandbox.accounts["bob"]!.did }
+        });
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000
+  );
+
+  it(
+    claim("hosts.standard-oauth-only"),
+    async () => {
+      // Alice's PDS is Cirrus, dave's the reference PDS: each signs them in to the host by standard atproto OAuth alone.
+      const browser = await chromium.launch();
+
+      try {
+        for (const name of ["alice", "dave"]) {
+          const person = sandbox.accounts[name]!;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one, then the other
+          const { cookie } = await consoleSignIn(browser, sandbox, person);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+          const viewer = await sandbox.terrarium.fetch(
+            new Request(`${CONSOLE_URL}/xrpc/org.atgrp.internal.getViewer`, {
+              headers: { cookie }
+            })
+          );
+
+          // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+          await expect(viewer.json()).resolves.toMatchObject({
+            actor: { did: person.did }
+          });
+        }
+      } finally {
+        await browser.close();
+      }
+    },
+    90_000
+  );
 });

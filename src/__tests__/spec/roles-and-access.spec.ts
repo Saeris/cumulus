@@ -2,6 +2,8 @@
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, askGroupAuth, groupToken, prover } from "../as-group";
+import { concrete } from "../../scopes";
+import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
 import {
   expectPublishedPolicy,
@@ -710,5 +712,91 @@ describe('the section "Roles & Access"', () => {
     expect(left).not.toContain(dave.did);
     expect(left).not.toContain(frank.did);
     expect(left).toContain(group.did);
+  });
+
+  it(claim("roles.can-assign"), async () => {
+    // Bob admits, by a role that assigns nothing, and is trusted, by a role that assigns member and admits no one: the union across his roles is member.
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        create(ROLE, "admitter", {
+          permissions: [
+            `space:org.atgrp.members?skey=self&collection=${MEMBERSHIP}&action=create`
+          ],
+          canAssign: []
+        }),
+        create(ROLE, "trusted", { canAssign: ["member"] })
+      ])
+    );
+    await give(bob, ["member", "admitter", "trusted"]);
+    await call(sandbox, erin, "org.atgrp.requestJoin", {
+      body: { group: group.did }
+    });
+    // A role outside the union is still refused.
+    await expect(
+      writeAs(sandbox, bob, group.did, members, [
+        create(MEMBERSHIP, erin.did, membership(["member", "poster"]))
+      ])
+    ).resolves.toMatchObject({ status: 400, body: { error: "NotAssignable" } });
+    await expect(
+      writeAs(sandbox, bob, group.did, members, [
+        create(MEMBERSHIP, erin.did, membership(["member"]))
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it(claim("roles.admin-and-member-changeable"), async () => {
+    const fresh = await makeGroup(sandbox, "alice", "changeable");
+    const theirs = membersOf(fresh.did);
+
+    // The member role changed, a membership leaving it out, and then, once nobody holds it, the role deleted.
+    await expect(
+      writeAs(sandbox, alice, fresh.did, theirs, [
+        update(ROLE, "member", { displayName: "Member", canAssign: [] }),
+        update(MEMBERSHIP, alice.did, membership(["admin"]))
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      writeAs(sandbox, alice, fresh.did, theirs, [
+        {
+          $type: "com.atproto.space.applyWrites#delete",
+          collection: ROLE,
+          rkey: "member"
+        }
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+    // Gone: a membership can't give it any more.
+    await expect(
+      writeAs(sandbox, alice, fresh.did, theirs, [
+        update(MEMBERSHIP, alice.did, membership(["admin", "member"]))
+      ])
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest", message: 'no such roles: ["member"]' }
+    });
+  });
+
+  it(claim("roles.permission-sets"), async () => {
+    const set = "include:org.atgrp.authManageMembers";
+
+    // A role holds the set by name: bob, holding it alone, holds every permission the spec's lexicon lists of it.
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        create(ROLE, "doorman", { permissions: [set] })
+      ])
+    );
+    await give(bob, ["member", "doorman"]);
+
+    // And an app asks for it by name, and gets it, as the spec lists it, made concrete for this group.
+    const session = await groupSession(
+      sandbox,
+      bob,
+      group.did,
+      `atproto ${set}`
+    );
+
+    expect(String(session.body["scope"]).split(" ").toSorted()).toEqual(
+      ["atproto", ...concrete([set], group.did)].toSorted()
+    );
+    expect(session.body["scope"]).not.toContain("org.atgrp.internal.");
   });
 });

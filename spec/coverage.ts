@@ -37,9 +37,9 @@ const MODERATION =
 /** Labels are a space type's collection the host refuses for now. */
 const NO_LABELS =
   "com.atproto.label.record, which the space type lists, is refused there until moderation (src/group.ts guard)";
-/** The permission sets cumulus expands are the reference host's copies. */
-const referenceSet = (adds: string): string =>
-  `expanded by src/scopes.ts when a role's permissions include it (so that its holders may write and do what it lists), from cumulus's working copy in lexicons/, which is the reference host's and adds ${adds} to the spec's; not offered to an app, as there is no OAuth`;
+/** How the host reads one of the standard's permission sets for a group's session. */
+const STANDARD_SET =
+  "expanded by src/scopes.ts from the spec's own lexicon (spec/upstream), exactly as it lists it: when a role's permissions include it, its holders may write and do what it lists; and as an upper bound when an app signing in as the group asks for it, the app given the parts the approving member's roles grant (src/narrow.ts), under the set's name when they grant all of it";
 
 export const coverage: Readonly<Record<string, Coverage>> = {
   // Space types
@@ -171,30 +171,29 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   // Permission sets
   "org.atgrp.authManageBasic": {
     kind: "permission set",
-    status: "partial",
-    how: "expanded by src/scopes.ts when a role's permissions include it, from cumulus's working copy in lexicons/, which lists what the spec's does: its holders write the group's about and rules as the group; not offered to an app, as there is no OAuth"
+    status: "implemented",
+    how: STANDARD_SET
   },
   "org.atgrp.authManageMembers": {
     kind: "permission set",
-    status: "partial",
-    how: referenceSet("rpc:org.atgrp.internal.listInvites")
+    status: "implemented",
+    how: STANDARD_SET
   },
   "org.atgrp.authModerate": {
     kind: "permission set",
-    status: "partial",
-    how: referenceSet("rpc:org.atgrp.internal.getModSubjectBlob")
+    status: "implemented",
+    how: STANDARD_SET
   },
   "org.atgrp.authManageAdmin": {
     kind: "permission set",
-    status: "partial",
-    how: referenceSet(
-      "rpc:org.atgrp.internal.listInvites and rpc:org.atgrp.internal.getModSubjectBlob"
-    )
+    status: "implemented",
+    how: STANDARD_SET
   },
   "org.atgrp.authParticipate": {
     kind: "permission set",
     status: "not yet",
-    needs: `${OAUTH}, for personal sessions; and the set published where a member's PDS can read it, which is the spec's to publish, not the host's`
+    needs:
+      "a person's own session, at their own PDS, which is where this set does its work and the spec's to publish, not the host's; the host reads it from spec/upstream when an app asks a group's session for it, and gives only what a member's roles grant of its group-facing parts"
   },
 
   // Methods
@@ -218,13 +217,13 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.listJoinRequests": {
     kind: "method",
     status: "implemented",
-    how: "GET /xrpc/org.atgrp.listJoinRequests (src/membership.ts), newest first, for a caller whose roles hold `admit`, by their own service auth naming the group. The spec's caller is a group account session holding the rpc: permission, which comes with OAuth"
+    how: "GET /xrpc/org.atgrp.listJoinRequests (src/membership.ts), newest first, for a caller whose roles hold `admit`, by a group account session (an app's DPoP token) whose scope holds its rpc: permission and whose approving member holds `admit` at the call, as the spec has it; and, as the reference adds, by a member's own service auth or the console's cookie naming the group"
   },
 
   "org.atgrp.denyJoinRequest": {
     kind: "method",
     status: "implemented",
-    how: "POST /xrpc/org.atgrp.denyJoinRequest (src/membership.ts), for a caller whose roles hold `admit`, by their own service auth naming the group. The spec's caller is a group account session holding the rpc: permission, which comes with OAuth"
+    how: "POST /xrpc/org.atgrp.denyJoinRequest (src/membership.ts), for a caller whose roles hold `admit`, by a group account session (an app's DPoP token) whose scope holds its rpc: permission and whose approving member holds `admit` at the call, as the spec has it; and, as the reference adds, by a member's own service auth or the console's cookie naming the group"
   },
 
   "org.atgrp.mod.submitReport": {

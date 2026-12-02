@@ -36,21 +36,12 @@ export type Claim =
   | (Said & { readonly binds: "app" | "pds" });
 
 // What has to exist first, named once so each pending claim says it the same way.
-const OAUTH =
-  "OAuth: the host as the group's authorization server (PAR, authorize, token, revoke, DPoP), its consent step and its per-write checks";
 const INVITES =
   "invites: org.atgrp.invite written into an invitee's inbox space, and their PDS told";
 const MODERATION =
   "moderation: labels, the labeler record, the queue and the org.atgrp.mod.* methods";
 const MIGRATION = "migration of a group to another host";
 const STATUS = "a group account's status: takedown and deactivation";
-/** Where a group token, the reference's own grant, already shows the same check: never enough for a claim about the spec's sessions. */
-const TOKENS_ONLY =
-  "; group tokens (org.atgrp.internal.getGroupAuth) already take this path, but they are not the spec's mechanism";
-const SETS_FROM_REFERENCE =
-  "src/scopes.ts expands include:org.atgrp.authManageAdmin, authManageBasic, authManageMembers and authModerate from cumulus's working copies in lexicons/, which are the reference host's, not from spec/upstream: the reference's add rpc:org.atgrp.internal.listInvites to authManageMembers and authManageAdmin, and rpc:org.atgrp.internal.getModSubjectBlob to authModerate and authManageAdmin (diff lexicons/org/atgrp/auth*.json spec/upstream/lexicons/org/atgrp/auth*.json), so a role or session holding the standard's set is given methods the standard's set doesn't list";
-const SETS_FIX =
-  "src/scopes.ts expanding the permission sets as spec/upstream defines them";
 
 const SPEC = "Atmosphere Groups specification";
 const HOSTS = "Group hosts";
@@ -181,7 +172,9 @@ export const claims: readonly Claim[] = [
     quote:
       "It adds the group-specific functionality needed to manage a collectively controlled account.",
     binds: "host",
-    status: pending(OAUTH)
+    status: pending(
+      "a reading of what this sentence asks beyond the claims under it (sessions approved by members, narrowed to and rechecked against their roles; policies; join requests), each of which the register holds on its own"
+    )
   },
   {
     id: "hosts.understands-records-and-methods",
@@ -210,7 +203,7 @@ export const claims: readonly Claim[] = [
       "It understands the Atmosphere Groups records and methods, enforces space access policies, and checks roles when authorizing group-account permissions.",
     clause: "checks roles when authorizing group-account permissions",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.authorization-service",
@@ -219,7 +212,7 @@ export const claims: readonly Claim[] = [
       "It is both the authorization service and the repo host for records authored by the group.",
     clause: "the authorization service",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.repo-host-for-group-records",
@@ -250,7 +243,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The group host serves as the OAuth authorization server for the group account.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.users-authenticate-with-own-account",
@@ -258,7 +251,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Users authenticate to it using their personal atproto accounts, and the host uses their roles to determine which group-account permissions they may authorize.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("group-hosts.spec.ts")
   },
   {
     id: "hosts.standard-oauth-only",
@@ -266,7 +259,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A user's account may be on a different PDS, and that PDS only needs to support the standard atproto OAuth flow for authenticating them.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("group-hosts.spec.ts")
   },
 
   // ── Group configuration spaces ──────────────────────────────────────
@@ -452,7 +445,7 @@ export const claims: readonly Claim[] = [
       "The group account itself is implicitly a member with all group permissions.",
     binds: "host",
     status: pending(
-      `${OAUTH}: a session as the group account itself, holding every permission without a membership; the group's own repo is already in each of its spaces' writer sets without one (roles.group-needs-no-membership)`
+      "a session as the group account itself, holding every permission without a membership: each of cumulus's sessions is approved by a member and holds what that member's roles grant, and nothing signs in as the group alone; the group's own repo is already in each of its spaces' writer sets without one (roles.group-needs-no-membership)"
     )
   },
   {
@@ -489,11 +482,9 @@ export const claims: readonly Claim[] = [
     quote:
       "When a user writes a membership, every role added or removed, and every current role of a member being removed, must be in the union of `canAssign` across the user's roles.",
     binds: "host",
-    status: pending(
-      "src/member-writes.ts's mayGive taking the union of canAssign across all of the writer's roles, not only those whose own permissions grant the write"
-    ),
-    fails:
-      "The host checks each role added or removed against the union of canAssign only across the writer's roles whose own permissions grant that write (src/member-writes.ts mayGive, canAssign(granted, roles, action)), not across all of their roles. A member holding `admitter` (a membership create permission, canAssign []) and `trusted` (no permissions, canAssign [member]) has `member` in the union of canAssign across their roles, yet admitting someone with [member] is refused NotAssignable, 'not yours to give or take: [member]' (shown in the sandbox while this register was written)."
+    status: verified("roles-and-access.spec.ts"),
+    differs:
+      "The reference host takes the union of canAssign only across the writer's roles whose own permissions grant the write (member_writes.rs may_give, can_assign(…, Some(action))): a member who admits by one role and may assign member by another is refused there. cumulus takes it across all of their roles, and asks whether they may make the write at all of their permissions apart."
   },
   {
     id: "roles.can-assign-star",
@@ -535,13 +526,9 @@ export const claims: readonly Claim[] = [
       "This is not strictly required, and a group can change or delete either role, but apps may rely on them as a baseline.",
     clause: "a group can change or delete either role",
     binds: "host",
-    status: pending(
-      "src/member-writes.ts letting a membership leave out `member`, and letting a role be deleted while held, as the spec's `a group can change or delete either role` has it"
-    ),
+    status: verified("roles-and-access.spec.ts"),
     differs:
-      "The reference host requires every membership to hold `member` (`MemberRole` otherwise) and keeps a role while anyone holds it (`RoleInUse`), so a group with members can't delete its `member` role. cumulus's src/member-writes.ts has the same rules.",
-    fails:
-      "src/member-writes.ts refuses any membership without `member` (MemberRole, 'everyone in the group holds member') and any role deleted while someone holds it (RoleInUse, 'member stays while someone holds it'), both shown in the sandbox while this register was written, so a group with members can never delete its member role, nor give a member roles without it. Known, and being changed."
+      "The reference host requires every membership to hold `member` (`MemberRole` otherwise), so a group with members can't delete its `member` role. cumulus doesn't; both keep a role while anyone holds it (`RoleInUse`), so a group deletes `member` once no membership holds it."
   },
   {
     id: "roles.every-space-has-policy",
@@ -600,8 +587,10 @@ export const claims: readonly Claim[] = [
     clause: "`rpc:` permissions for the group methods",
     binds: "host",
     status: pending(
-      `${OAUTH}: an rpc: permission is what a group account session holds to call listJoinRequests, denyJoinRequest and the mod.* methods; without sessions the host answers its methods by the service auth of a member whose roles imply the action (src/membership.ts)`
-    )
+      "the host reading a role record's rpc: permission for one of the spec's methods as letting its holders call that method (and give it to an app), beside the action the method otherwise asks; mapping it to that action would grant more than the method, since admit is also writing memberships"
+    ),
+    fails:
+      "A role record's rpc: permission for listJoinRequests or denyJoinRequest grants its holders nothing: the host asks those methods for `admit`, which it reads from a permission to write memberships (src/rbac.ts actionsOf, scopeOf), as the reference does (rbac.rs); a member holding only rpc:org.atgrp.listJoinRequests?aud=* is refused the method by their own service auth, and narrowing withholds the scope from an app they approve (src/narrow.ts ASKS). The mod.* methods' rpc: permissions are read as their actions (BY_METHOD), but those methods aren't built."
   },
   {
     id: "roles.role-record-grants-across-spaces",
@@ -656,8 +645,9 @@ export const claims: readonly Claim[] = [
     quote:
       "The Atmosphere Groups lexicons include [permission sets](#permission-sets) for common grants, which roles and applications can use instead of listing individual permissions.",
     binds: "host",
-    status: pending(`${SETS_FIX}; ${OAUTH} for applications`),
-    fails: SETS_FROM_REFERENCE
+    status: verified("roles-and-access.spec.ts"),
+    differs:
+      "The reference host reads the sets from its own copies, which add rpc:org.atgrp.internal.listInvites to authManageMembers and authManageAdmin, and rpc:org.atgrp.internal.getModSubjectBlob to authModerate and authManageAdmin; cumulus reads the spec's."
   },
 
   // ── Writing as the Group Account ────────────────────────────────────
@@ -713,9 +703,9 @@ export const claims: readonly Claim[] = [
       "Applications create, update, and delete these records through `com.atproto.space.*`, using an OAuth session for the group account.",
     clause: "using an OAuth session for the group account",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`),
     differs:
-      "The reference host also takes these writes with a 15-minute token from org.atgrp.internal.getGroupAuth (its console's, and its MCP tools'), and its app passwords' sessions write the group's public repo through com.atproto.repo.*, never a space."
+      "The reference host also takes these writes with a 15-minute token from org.atgrp.internal.getGroupAuth (its console's, and its MCP tools'), and its app passwords' sessions write the group's public repo through com.atproto.repo.*, never a space.",
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.checks-each-write",
@@ -734,7 +724,7 @@ export const claims: readonly Claim[] = [
       "The host checks that each write follows the semantics for that record type and that the session permits it.",
     clause: "and that the session permits it",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.app-starts-oauth",
@@ -749,7 +739,7 @@ export const claims: readonly Claim[] = [
     quote:
       "2. The group host authenticates the user by acting as an OAuth client to their personal PDS in a second flow (requiring only authentication).",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.host-asks-consent",
@@ -757,7 +747,7 @@ export const claims: readonly Claim[] = [
     quote:
       "3. The group host checks the user's roles and asks the user to consent to the permissions those roles allow.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.app-gets-group-session",
@@ -765,7 +755,7 @@ export const claims: readonly Claim[] = [
     quote:
       "4. On approval, the application receives an OAuth session for the group account.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.shared-sessions-checked-by-app",
@@ -779,7 +769,7 @@ export const claims: readonly Claim[] = [
     section: WRITING,
     quote: "The group host must track which user authorized each session.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.checks-current-roles",
@@ -787,14 +777,14 @@ export const claims: readonly Claim[] = [
     quote:
       "On every write, whether through CRUD or a method, the host checks them using the current roles of the user who authorized the session.",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.shared-session-admin",
     section: WRITING,
     quote: "For shared sessions, this is the authorizing admin.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.change-assignable-only",
@@ -802,11 +792,9 @@ export const claims: readonly Claim[] = [
     quote:
       "In a role write or a policy update, the user may change grants only for roles in their `canAssign` union.",
     binds: "host",
-    status: pending(
-      "src/member-writes.ts's role rule asking a role made in the batch to be in the writer's canAssign union too, as it does a role already there"
-    ),
-    fails:
-      "In a role write, a role the batch makes is exempt from the canAssign check (src/member-writes.ts role(), `!made && !assigns(union, key)`): a member whose roles write roles and whose canAssign union is [member] alone made a new role `outsider` granting a permission he holds (space:org.atgrp.members?skey=self&collection=org.atgrp.rule), which the host kept, while the same member changing the grant of an existing role outside his union, `trusted`, was refused NotAssignable (both shown in the sandbox while this register was written). Policy updates do hold every changed grant to the union (src/group.ts escalates)."
+    status: verified("writing.spec.ts"),
+    differs:
+      "The reference host exempts a role the batch makes from the canAssign check (member_writes.rs role(), `!new && !assigns(&union, key)`), so a member who may write roles makes one with any grant they hold. cumulus holds a role it makes to the writer's union like any other."
   },
   {
     id: "writing.add-held-permissions-only",
@@ -838,7 +826,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A session's permissions are likewise limited on every request to what its authorizing user's current roles grant.",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.session-narrows-on-loss",
@@ -846,14 +834,14 @@ export const claims: readonly Claim[] = [
     quote:
       "If that user loses roles or membership, the session narrows accordingly.",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.authorize-only-granted",
     section: WRITING,
     quote: "A user can authorize a permission only if their roles grant it.",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.personal-actions-service-auth",
@@ -873,9 +861,9 @@ export const claims: readonly Claim[] = [
     quote:
       "An application creates a group by starting the [OAuth flow](#writing-as-the-group-account) at the group host with `prompt=create`.",
     binds: "host",
-    status: pending(OAUTH),
+    status: verified("creating-a-group.spec.ts"),
     differs:
-      "The reference host starts a group with org.atgrp.internal.createGroup, called with service auth from the founder's own PDS, or with org.atgrp.internal.provisionGroup for an app its PROVISIONING_CLIENTS names; it has no `prompt=create`. cumulus has createGroup, as the reference does."
+      "The reference host has no `prompt=create`: it starts a group with org.atgrp.internal.createGroup, by service auth from the founder's own PDS or its console's cookie, or with org.atgrp.internal.provisionGroup for an app its PROVISIONING_CLIENTS names. cumulus takes prompt=create, its approval page making the group with createGroup, which it keeps for the reference's console and Terrarium."
   },
   {
     id: "creating.returns-session",
@@ -883,9 +871,9 @@ export const claims: readonly Claim[] = [
     quote:
       "The host authenticates the creator through their PDS, creates the group account, and returns a group account session.",
     binds: "host",
-    status: pending(OAUTH),
+    status: verified("creating-a-group.spec.ts"),
     differs:
-      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one. cumulus's createGroup answers the same: the group's `did`, `meta` and `members`, and no session."
+      "The reference's createGroup answers the group's `did`, `meta` and `members`, and no session; only provisionGroup answers one."
   },
   {
     id: "creating.who-may-create",
@@ -1200,7 +1188,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The group writes and deletes invite records in its own repo through the standard CRUD methods.",
     binds: "host",
-    status: pending(`${INVITES}; ${OAUTH}`)
+    status: pending(INVITES)
   },
   {
     id: "invites.delete-revokes",
@@ -1401,21 +1389,21 @@ export const claims: readonly Claim[] = [
     quote:
       "Atmosphere Groups publishes these permission sets for group account sessions: profile, members, moderation, and admin, which includes the other three.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-upper-bound",
     section: PERMISSION_SETS,
     quote: "A set is an upper bound.",
     binds: "host",
-    status: pending(OAUTH)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-narrowed",
     section: PERMISSION_SETS,
     quote: "A session gets only the parts the authorizing user's roles grant.",
     binds: "host",
-    status: pending(`${OAUTH}${TOKENS_ONLY}`)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-manage-basic",
@@ -1431,8 +1419,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageMembers` | `membership` in `members`; `invite` in invitees' `inbox` spaces | `listJoinRequests`, `denyJoinRequest` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${INVITES}; ${SETS_FIX}`),
-    fails: SETS_FROM_REFERENCE
+    status: pending(INVITES)
   },
   {
     id: "glance.set-moderate",
@@ -1440,8 +1427,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authModerate` | labels in `meta` and `members`; deleting `membership` (ejection) | `mod.querySubjects`, `mod.querySubjectHistory`, `mod.updateSubject` |",
     binds: "host",
-    status: pending(`${OAUTH}; ${MODERATION}; ${SETS_FIX}`),
-    fails: SETS_FROM_REFERENCE
+    status: pending(MODERATION)
   },
   {
     id: "glance.set-manage-admin",
@@ -1449,8 +1435,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageAdmin` | everything above, plus `config` in `meta`; `labeler` and `role` in `members`; the `meta` and `members` policies | everything above |",
     binds: "host",
-    status: pending(`${OAUTH}; ${MODERATION}; ${SETS_FIX}`),
-    fails: SETS_FROM_REFERENCE
+    status: pending(`${MODERATION}; ${INVITES}`)
   },
   {
     id: "glance.grant-labels-anywhere",
@@ -1483,9 +1468,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `listJoinRequests` | group account session | `rpc:` permission | Lists pending join requests, which the host stores privately. Writing a requester's membership approves their request. |",
     binds: "host",
-    status: pending(OAUTH),
     differs:
-      "The reference host also answers it for a member calling with service auth from their own PDS, naming the group in a `group` parameter its lexicon adds."
+      "The reference host also answers it for a member calling with service auth from their own PDS, naming the group in a `group` parameter its lexicon adds.",
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-deny-join-request",
@@ -1493,9 +1478,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `denyJoinRequest` | group account session | `rpc:` permission | Denies a pending join request. |",
     binds: "host",
-    status: pending(OAUTH),
     differs:
-      "The reference host also answers it for a member calling with service auth, naming the group in a `group` input its lexicon adds."
+      "The reference host also answers it for a member calling with service auth, naming the group in a `group` input its lexicon adds.",
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-query-subjects",
@@ -1503,7 +1488,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.querySubjects` | group account session | `rpc:` permission | Lists the moderation queue, which the host stores privately. |",
     binds: "host",
-    status: pending(`${MODERATION}; ${OAUTH}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.method-query-subject-history",
@@ -1511,7 +1496,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.querySubjectHistory` | group account session | `rpc:` permission | Returns a subject's moderation history, which the host stores privately. |",
     binds: "host",
-    status: pending(`${MODERATION}; ${OAUTH}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.method-update-subject",
@@ -1519,7 +1504,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.updateSubject` | group account session | `rpc:` permission | Reopens or resolves a subject, or changes its tags, in the host's private moderation records, optionally with a note. |",
     binds: "host",
-    status: pending(`${MODERATION}; ${OAUTH}`)
+    status: pending(MODERATION)
   },
   {
     id: "glance.method-request-join",

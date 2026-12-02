@@ -27,9 +27,6 @@ export interface Flow {
 
 const SPACES =
   "spaces: the meta and members spaces, and the com.atproto.space.* methods a space host answers";
-const SETUP =
-  "createGroup setting a group up: about, config, rules, roles and memberships in its spaces";
-const OAUTH = "OAuth: the host as the group's authorization server";
 const JOINING = "joining: org.atgrp.requestJoin and org.atgrp.listJoinRequests";
 const INVITES =
   "invites: the group's repo in an invitee's inbox space, served at the host";
@@ -65,7 +62,7 @@ export const flows: readonly Flow[] = [
           "space: at:space/<group>/org.atgrp.meta/self, credentialKey: a new P-256 did:key, no delegationToken",
         expects:
           "{ credential, spaceRev } while meta is publicRead; SpaceNotFound (an XRPC error) while it isn't",
-        needs: SPACES
+        needs: null
       },
       {
         from: "app",
@@ -74,7 +71,7 @@ export const flows: readonly Flow[] = [
         sends: "space, with the credential",
         expects:
           "the writer set: a com.atproto.space.defs#repoWrite for the group's DID",
-        needs: SPACES
+        needs: null
       },
       {
         from: "app",
@@ -84,7 +81,7 @@ export const flows: readonly Flow[] = [
           "space, repo: the group's DID, with the credential and Accept-Signature",
         expects:
           "a STAR archive and a MAC agreed against the group's #atproto_kem key, holding org.atgrp.about/self and org.atgrp.config/self valid under the spec's lexicons",
-        needs: `${SPACES}; ${SETUP}`
+        needs: null
       },
       {
         from: "app",
@@ -92,7 +89,7 @@ export const flows: readonly Flow[] = [
         call: "GET /.well-known/oauth-protected-resource",
         sends: "nothing",
         expects: "authorization_servers: [the host]",
-        needs: OAUTH
+        needs: null
       },
       {
         from: "app",
@@ -101,7 +98,7 @@ export const flows: readonly Flow[] = [
         sends: "nothing",
         expects:
           "atproto OAuth metadata: issuer the host, pushed authorization requests required, DPoP (ES256), client_id_metadata_document_supported, the atproto scope, token_endpoint_auth_method none among those supported",
-        needs: OAUTH
+        needs: null
       },
       {
         from: "app",
@@ -110,7 +107,7 @@ export const flows: readonly Flow[] = [
         sends:
           "client_id http://localhost?redirect_uri=http://127.0.0.1:<port>/callback&scope=…, PKCE (S256), state, login_hint: the group's DID, scope: atproto space:org.atgrp.meta?action=read space:org.atgrp.members?action=read rpc:org.atgrp.listJoinRequests?aud=*, a DPoP proof (again with the host's nonce after use_dpop_nonce)",
         expects: "{ request_uri, expires_in }",
-        needs: OAUTH
+        needs: null
       },
       {
         from: "browser",
@@ -119,7 +116,7 @@ export const flows: readonly Flow[] = [
         sends: "client_id, request_uri: the link the app prints",
         expects:
           "a page where a member signs in at their own PDS (the host as an OAuth client asking `atproto` alone) and approves with what their roles allow; then a redirect to the app's callback with code, state and iss",
-        needs: OAUTH
+        needs: null
       },
       {
         from: "app",
@@ -129,7 +126,7 @@ export const flows: readonly Flow[] = [
           "grant_type authorization_code, code, code_verifier, redirect_uri, client_id, a DPoP proof",
         expects:
           "{ access_token, token_type: DPoP, refresh_token, scope narrowed to the approver's roles, sub: the group's DID, expires_in, member: the approver's DID }; sub's document names the same host as its authorization server. The app keeps the session only if the approver's roles hold include:org.atgrp.authManageAdmin",
-        needs: OAUTH
+        needs: null
       },
       {
         from: "app",
@@ -138,7 +135,7 @@ export const flows: readonly Flow[] = [
         sends:
           "space: at:space/<group>/org.atgrp.members/self, with the DPoP session",
         expects: "{ token }",
-        needs: `${SPACES}; ${OAUTH}`
+        needs: null
       },
       {
         from: "app",
@@ -147,7 +144,7 @@ export const flows: readonly Flow[] = [
         sends: "space: the members space, credentialKey, delegationToken",
         expects:
           "{ credential, spaceRev }; then listWriters as above, now the group and each member who wrote there",
-        needs: `${SPACES}; ${OAUTH}`
+        needs: null
       },
       {
         from: "app",
@@ -157,7 +154,7 @@ export const flows: readonly Flow[] = [
           "space: the members space, repo: the group's DID, with the credential and Accept-Signature",
         expects:
           "a STAR archive with its MAC: the group's org.atgrp.role, org.atgrp.membership, org.atgrp.rule and com.atproto.label.record records, valid under the spec's lexicons",
-        needs: `${SPACES}; ${SETUP}`
+        needs: null
       },
       {
         from: "app",
@@ -167,7 +164,7 @@ export const flows: readonly Flow[] = [
           "space: the members space, repo: a member's DID, with the group's credential and Accept-Signature",
         expects:
           "the member's org.atgrp.confirmation/self, verified against their PDS's MAC: a credential the group host issued, which the member's PDS accepts",
-        needs: SPACES
+        needs: null
       },
       {
         from: "app",
@@ -177,7 +174,7 @@ export const flows: readonly Flow[] = [
           "no parameters (the session names the group), with the DPoP session",
         expects:
           "{ requests: [{ member, createdAt, message? }] } valid under the spec's lexicon; an XRPC error when the approver may not admit anyone",
-        needs: `${JOINING}; ${OAUTH}`
+        needs: null
       },
       {
         from: "app",
@@ -185,7 +182,7 @@ export const flows: readonly Flow[] = [
         call: "POST /oauth/revoke",
         sends: "the token, a DPoP proof",
         expects: "200, the grant ended",
-        needs: OAUTH
+        needs: null
       }
     ]
   },

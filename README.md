@@ -123,28 +123,28 @@ Of the 32 lexicons, as `spec/coverage.ts` has them:
 - 3 space types: 2 partly, 1 not yet
 - 10 records: 5 implemented, 4 partly, 1 not yet
 - 1 space policy: 1 implemented
-- 5 permission sets: 4 partly, 1 not yet
+- 5 permission sets: 4 implemented, 1 not yet
 - 11 methods: 5 implemented, 6 not yet
 - 2 files of shared definitions: 1 implemented, 1 not yet
 
-Of 178 claims, 163 bind the host, 9 apps and 6 members' PDSes. Of the host's, 88 are verified and 75 pending, 9 of which the host fails: it has what the claim is about but does otherwise, and `fails` says what it does instead and the evidence. At 9 the reference host differs from the spec. By section:
+Of 178 claims, 163 bind the host, 9 apps and 6 members' PDSes. Of the host's, 115 are verified and 48 pending, 3 of which the host fails: it has what the claim is about but does otherwise, and `fails` says what it does instead and the evidence. At 12 the reference host differs from the spec. By section:
 
 - Atmosphere Groups specification: 5 of 6 verified
-- Group hosts: 7 of 15 verified, 1 failed
+- Group hosts: 12 of 15 verified, 1 failed
 - Group configuration spaces: 12 of 12 verified
-- Roles & Access: 24 of 29 verified, 3 failed
-- Writing as the Group Account: 8 of 22 verified, 1 failed
-- Creating a group: 8 of 10 verified
+- Roles & Access: 27 of 29 verified, 1 failed
+- Writing as the Group Account: 20 of 22 verified
+- Creating a group: 10 of 10 verified
 - Presence & Discoverability: 6 of 6 verified
 - Moderation: 0 of 16 verified
 - Invites: 0 of 5 verified
 - Migration: 0 of 4 verified
 - Space types: 2 of 2 verified
 - Record types: 10 of 14 verified, 1 failed
-- Permission sets: 3 of 10 verified, 3 failed
-- Methods: 3 of 12 verified
+- Permission sets: 6 of 10 verified
+- Methods: 5 of 12 verified
 
-Of the examples' 25 calls, 8 are ones the register says cumulus answers already; the rest wait on what each step's `needs` names.
+Of the examples' 25 calls, 22 are ones the register says cumulus answers already; the rest wait on what each step's `needs` names.
 
 ## Credits
 

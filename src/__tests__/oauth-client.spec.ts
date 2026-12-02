@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, groupToken } from "./as-group";
 import { consoleSignIn } from "./console-browser";
 import { asMember } from "./oauth-app";
+import { confirm } from "./spec/groups";
 import {
   CONSOLE_URL,
   createGroup,
@@ -197,6 +198,9 @@ const signInAsGroup = async (
   }
 };
 
+/** The members whose confirmations, read from their own PDSes with the group's credential, the reader found. */
+const confirmed = new Set<string>();
+
 /** Whether the approver's roles hold the admin set, as read-a-group decides it from the members space it read. */
 const approverIsAdmin = async (
   session: OAuthSession,
@@ -226,6 +230,10 @@ const approverIsAdmin = async (
 
     if (record.collection === "org.atgrp.membership") {
       memberships.set(record.rkey, record.record.roles);
+    }
+
+    if (record.collection === "org.atgrp.confirmation") {
+      confirmed.add(record.repo);
     }
   }
 
@@ -309,6 +317,8 @@ describe("an independent client signing in as a group", () => {
       throw new Error(JSON.stringify(admitted.body));
     }
 
+    // Bob confirms at his own PDS, so a reader of the members space reads him there.
+    await confirm(sandbox, bob, group);
     await asMember(sandbox, dave, "org.atgrp.requestJoin", {
       body: { group, message: "hello" }
     });
@@ -318,6 +328,23 @@ describe("an independent client signing in as a group", () => {
   afterAll(async () => {
     await browser?.close();
     await sandbox?.dispose();
+  });
+
+  it("reads what anyone may of the group, signed out, as read-a-group does first", async () => {
+    const shown: string[] = [];
+
+    for await (const record of SpaceReader.openSpace(
+      meta,
+      { authority: group as `did:plc:${string}` },
+      { fetch: fetchInSandbox }
+    ).allRecords()) {
+      if (record.valid) {
+        expectSpecRecord(record.collection, record.record);
+        shown.push(record.collection);
+      }
+    }
+
+    expect(shown.toSorted()).toEqual(["org.atgrp.about", "org.atgrp.config"]);
   });
 
   it("runs read-a-group for an admin: the group's session, its members space read as the group, its join requests, and the grant given back", async () => {
@@ -336,6 +363,8 @@ describe("an independent client signing in as a group", () => {
       // Narrowed to an admin's roles: all she asked for.
       expect(String(token?.body["scope"]).split(" ")).toEqual(SCOPE.split(" "));
       await expect(approverIsAdmin(session, alice.did)).resolves.toBe(true);
+      // Bob's confirmation, read at his own PDS with a credential the group's host issued.
+      expect([...confirmed]).toContain(bob.did);
 
       // What its members see of its meta space, read as the group.
       const client = new Client(session);

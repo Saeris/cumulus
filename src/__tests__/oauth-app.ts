@@ -200,3 +200,38 @@ export const exchange = async (
     code_verifier: started.verifier,
     ...form
   });
+
+/** Where the loopback apps here come back to. */
+const CALLBACK = "http://127.0.0.1/callback";
+
+/**
+ * A session for an app on this machine signed in as `group`, asking `scope`, approved by `member` with their own service auth: its token and key (as `asGroup` takes them), and the token response. Throws if any step is refused.
+ */
+export const groupSession = async (
+  sandbox: Sandbox,
+  member: Account,
+  group: string,
+  scope: string
+): Promise<{ token: string; key: Prover; body: Record<string, unknown> }> => {
+  const app = loopbackClient(scope, CALLBACK);
+  const started = await push(sandbox, app, {
+    redirect_uri: CALLBACK,
+    scope,
+    login_hint: group
+  });
+  const back = await approve(sandbox, member, started.requestUri, group);
+  const tokens = await exchange(sandbox, started, back, {
+    client_id: app,
+    redirect_uri: CALLBACK
+  });
+
+  if (tokens.status !== 200) {
+    throw new Error(`no session: ${JSON.stringify(tokens.body)}`);
+  }
+
+  return {
+    token: String(tokens.body["access_token"]),
+    key: started.key,
+    body: tokens.body
+  };
+};

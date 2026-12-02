@@ -1,8 +1,11 @@
 // oxlint-disable vitest/valid-title -- each test is titled by the claim it verifies, from spec/claims.ts
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { asGroup, groupToken } from "../as-group";
-import { startSandbox, type Sandbox } from "../sandbox";
+import { chromium } from "playwright-core";
+import { asGroup, groupToken, type Prover } from "../as-group";
+import { consoleSignIn } from "../console-browser";
+import { asMember, groupSession, loopbackClient, push } from "../oauth-app";
+import { CONSOLE_URL, startSandbox, type Sandbox } from "../sandbox";
 import { expectPublishedPolicy, expectSpecRecord } from "./conforms";
 import {
   admit,
@@ -24,7 +27,7 @@ import {
 import { claim } from "./claim";
 
 /**
- * "Writing as the Group Account": the group authors its own records, and the host keeps each write to what that kind of record means and to what the writer holds, so nobody grants more than they have. The spec's writer is an OAuth session for the group account, which cumulus doesn't have yet: here a member's app writes with a group token (`org.atgrp.internal.getGroupAuth`), the reference's own grant, which reaches the same write path, so only the claims about what is written and how it is checked are verified; those about sessions wait for OAuth in the register.
+ * "Writing as the Group Account": the group authors its own records, and the host keeps each write to what that kind of record means and to what the writer holds, so nobody grants more than they have. The spec's writer is an OAuth session for the group account: the claims about sessions are shown with one, an app on this machine signed in as the group and approved by a member. The others are shown with a group token (`org.atgrp.internal.getGroupAuth`), the reference's own grant, which takes the same write path.
  */
 
 const POLICY = "org.atgrp.policy";
@@ -417,5 +420,288 @@ describe('the section "Writing as the Group Account"', () => {
     await expect(rehelp(alice, { canAssign: ["*"] })).resolves.toMatchObject({
       status: 200
     });
+  });
+
+  it(claim("writing.change-assignable-only"), async () => {
+    const outsider = {
+      permissions: [`space:org.atgrp.members?skey=self&collection=${RULE}`]
+    };
+
+    // Bob's union is helper alone: he may change the helper's grants, not the keeper's, nor those of a role he makes, as making one is giving it its grants.
+    await expect(rehelp(bob, outsider)).resolves.toMatchObject({
+      status: 200
+    });
+    await expect(
+      writeAs(sandbox, bob, group.did, members, [
+        update(ROLE, "keeper", { canAssign: ["keeper", "helper"], ...outsider })
+      ])
+    ).resolves.toMatchObject({ status: 400, body: { error: "NotAssignable" } });
+    await expect(
+      writeAs(sandbox, bob, group.did, members, [
+        create(ROLE, "outsider", outsider)
+      ])
+    ).resolves.toMatchObject({ status: 400, body: { error: "NotAssignable" } });
+    await expect(
+      readRecord(sandbox, members, group.did, ROLE, "outsider", alice)
+    ).resolves.toBeUndefined();
+    // The admin, whose union holds `*`, may make it.
+    await expect(
+      writeAs(sandbox, alice, group.did, members, [
+        create(ROLE, "outsider", outsider)
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+  });
+
+  // ── The OAuth flow, and what a session may do ──────────────────────
+
+  /** What bob's app asks for: the admin set, and reading the group's face. */
+  const ASKED =
+    "atproto include:org.atgrp.authManageAdmin space:org.atgrp.meta?action=read";
+
+  /** The group's about record, written as the group with `session`: the answer. */
+  const putAbout = async (
+    session: { token: string; key: Prover },
+    record: Record<string, unknown>
+  ): Promise<Answer> =>
+    asGroup(sandbox, session, "com.atproto.space.putRecord", {
+      body: {
+        repo: group.did,
+        space: meta,
+        collection: "org.atgrp.about",
+        rkey: "self",
+        record: { $type: "org.atgrp.about", ...record }
+      }
+    });
+
+  it(
+    claim("writing.host-authenticates-user"),
+    async () => {
+      // Bob signs in to the host at his own PDS: the host is an OAuth client there, asking only who he is.
+      const metadata = await sandbox.terrarium.fetch(
+        new Request(`${CONSOLE_URL}/console/client-metadata.json`)
+      );
+
+      await expect(metadata.json()).resolves.toMatchObject({
+        scope: "atproto"
+      });
+
+      const browser = await chromium.launch();
+
+      try {
+        const { cookie } = await consoleSignIn(browser, sandbox, bob);
+        const viewer = await sandbox.terrarium.fetch(
+          new Request(`${CONSOLE_URL}/xrpc/org.atgrp.internal.getViewer`, {
+            headers: { cookie }
+          })
+        );
+
+        await expect(viewer.json()).resolves.toMatchObject({
+          actor: { did: bob.did }
+        });
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000
+  );
+
+  it(claim("writing.host-asks-consent"), async () => {
+    const app = loopbackClient(ASKED, "http://127.0.0.1/callback");
+    const started = await push(sandbox, app, {
+      redirect_uri: "http://127.0.0.1/callback",
+      scope: ASKED,
+      login_hint: group.did
+    });
+    const shown = await asMember(
+      sandbox,
+      bob,
+      "org.atgrp.internal.getAuthorization",
+      { params: { requestUri: started.requestUri } }
+    );
+
+    // What his roles let the app have, and what they don't, for him to consent to.
+    expect(shown.body["groups"]).toMatchObject([
+      {
+        did: group.did,
+        roles: expect.arrayContaining([{ role: "steward" }]),
+        granted: expect.arrayContaining([
+          { scope: "atproto" },
+          { scope: "space:org.atgrp.meta?action=read" }
+        ]),
+        withheld: [{ scope: "include:org.atgrp.authManageAdmin" }]
+      }
+    ]);
+  });
+
+  it(claim("writing.authorize-only-granted"), async () => {
+    const session = await groupSession(sandbox, bob, group.did, ASKED);
+    const scope = String(session.body["scope"]);
+
+    // Of the admin set, only what the steward holds: about, rules and roles; never config or memberships.
+    expect(scope).toContain("org.atgrp.about");
+    expect(scope).toContain(`collection=${RULE}`);
+    expect(scope).not.toContain("org.atgrp.config");
+    expect(scope).not.toContain("org.atgrp.membership");
+    expect(scope).not.toContain("include:");
+  });
+
+  it(claim("writing.app-gets-group-session"), async () => {
+    const session = await groupSession(sandbox, bob, group.did, ASKED);
+
+    expect(session.body).toMatchObject({ sub: group.did, token_type: "DPoP" });
+    await expect(
+      asGroup(sandbox, session, "com.atproto.server.getSession", {})
+    ).resolves.toEqual({
+      status: 200,
+      body: { did: group.did, handle: group.handle, active: true }
+    });
+  });
+
+  it(claim("writing.tracks-authorizer"), async () => {
+    const byBob = await groupSession(sandbox, bob, group.did, "atproto");
+    const byAlice = await groupSession(sandbox, alice, group.did, "atproto");
+
+    expect(byBob.body["member"]).toBe(bob.did);
+    expect(byAlice.body["member"]).toBe(alice.did);
+  });
+
+  it(claim("writing.through-oauth-session"), async () => {
+    const session = await groupSession(sandbox, bob, group.did, ASKED);
+    const record = { displayName: "Council" };
+
+    expectSpecRecord("org.atgrp.about", {
+      $type: "org.atgrp.about",
+      ...record
+    });
+    await expect(putAbout(session, record)).resolves.toMatchObject({
+      status: 200
+    });
+    await expect(
+      readRecord(sandbox, meta, group.did, "org.atgrp.about", "self", alice)
+    ).resolves.toMatchObject(record);
+  });
+
+  it(claim("writing.checks-session-permits"), async () => {
+    // A session that only reads the meta space writes nothing there, whatever bob's roles let him write.
+    const reading = await groupSession(
+      sandbox,
+      bob,
+      group.did,
+      "atproto space:org.atgrp.meta?action=read"
+    );
+
+    await expect(
+      putAbout(reading, { displayName: "Nope" })
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+
+    // And a write the session permits is still held to what that kind of record is.
+    const writing = await groupSession(sandbox, bob, group.did, ASKED);
+
+    await expect(putAbout(writing, { displayName: 7 })).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+  });
+
+  it(claim("writing.shared-session-admin"), async () => {
+    // Carol, made an admin, signs in an app the whole group uses: what it may do is asked of her roles.
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        update(
+          "org.atgrp.membership",
+          carol.did,
+          membership(["member", "keeper", "admin"])
+        )
+      ])
+    );
+
+    const shared = await groupSession(sandbox, carol, group.did, ASKED);
+
+    expect(shared.body).toMatchObject({ member: carol.did });
+    await expect(
+      putAbout(shared, { displayName: "Shared" })
+    ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it(claim("writing.checks-current-roles"), async () => {
+    const shared = await groupSession(
+      sandbox,
+      carol,
+      group.did,
+      `${ASKED} rpc:org.atgrp.listJoinRequests?aud=*`
+    );
+
+    await expect(
+      asGroup(sandbox, shared, "org.atgrp.listJoinRequests", {})
+    ).resolves.toMatchObject({ status: 200 });
+    // She is no admin now: by CRUD and by a method alike, the session does no more than her roles at that request.
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        update(
+          "org.atgrp.membership",
+          carol.did,
+          membership(["member", "keeper"])
+        )
+      ])
+    );
+    await expect(
+      putAbout(shared, { displayName: "Not hers" })
+    ).resolves.toMatchObject({ status: 403 });
+    await expect(
+      asGroup(sandbox, shared, "org.atgrp.listJoinRequests", {})
+    ).resolves.toMatchObject({
+      status: 403,
+      body: { message: "missing admit" }
+    });
+  });
+
+  it(claim("writing.session-narrowed-per-request"), async () => {
+    // Bob's session writes the about record while his steward role holds it, and not the request after it doesn't.
+    const session = await groupSession(sandbox, bob, group.did, ASKED);
+
+    await expect(
+      putAbout(session, { displayName: "While held" })
+    ).resolves.toMatchObject({ status: 200 });
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        update("org.atgrp.membership", bob.did, membership(["member"]))
+      ])
+    );
+    await expect(
+      putAbout(session, { displayName: "After" })
+    ).resolves.toMatchObject({ status: 403 });
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        update(
+          "org.atgrp.membership",
+          bob.did,
+          membership(["member", "steward"])
+        )
+      ])
+    );
+    await expect(
+      putAbout(session, { displayName: "Held again" })
+    ).resolves.toMatchObject({ status: 200 });
+  });
+
+  it(claim("writing.session-narrows-on-loss"), async () => {
+    const session = await groupSession(sandbox, carol, group.did, "atproto");
+
+    await expect(
+      asGroup(sandbox, session, "com.atproto.server.getSession", {})
+    ).resolves.toMatchObject({ status: 200 });
+    // Put out of the group, she takes every session she approved with her.
+    ok(
+      await writeAs(sandbox, alice, group.did, members, [
+        {
+          $type: "com.atproto.space.applyWrites#delete",
+          collection: "org.atgrp.membership",
+          rkey: carol.did
+        }
+      ])
+    );
+    await expect(
+      asGroup(sandbox, session, "com.atproto.server.getSession", {})
+    ).resolves.toMatchObject({ status: 401, body: { error: "invalid_token" } });
   });
 });

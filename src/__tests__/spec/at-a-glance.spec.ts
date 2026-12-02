@@ -1,6 +1,9 @@
 // oxlint-disable vitest/valid-title -- each test is titled by the claim it verifies, from spec/claims.ts
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Account } from "@saeris/terrarium";
+import { concrete } from "../../scopes";
+import { asGroup } from "../as-group";
+import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
 import {
   expectPublishedPolicy,
@@ -37,6 +40,10 @@ import { claim } from "./claim";
  */
 
 const POLICY = "org.atgrp.policy";
+
+/** The scopes a session's token response says it carries, in order. */
+const scopesIn = (body: Record<string, unknown>): string[] =>
+  String(body["scope"]).split(" ").toSorted();
 
 describe('the section "Spaces, records, and methods: at a glance"', () => {
   let sandbox: Sandbox;
@@ -578,5 +585,113 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     await expect(
       call(sandbox, bob, "org.atgrp.leaveGroup", { body: { group: group.did } })
     ).resolves.toMatchObject({ status: 400 });
+  });
+
+  // ── Group account sessions ─────────────────────────────────────────
+
+  const asSet = (...sets: string[]): string[] =>
+    ["atproto", ...concrete(sets, group.did)].toSorted();
+
+  it(claim("glance.method-list-join-requests"), async () => {
+    await requestJoin(sandbox, carol, group.did);
+
+    const asked = "atproto rpc:org.atgrp.listJoinRequests?aud=*";
+    const admin = await groupSession(sandbox, alice, group.did, asked);
+    const listed = await asGroup(
+      sandbox,
+      admin,
+      "org.atgrp.listJoinRequests",
+      {}
+    );
+
+    expectSpecOutput("org.atgrp.listJoinRequests", listed.body);
+    expect(listed.body).toMatchObject({ requests: [{ member: carol.did }] });
+    // Without the rpc: permission, which a member who may not admit can't give, the session is refused.
+    const other = await groupSession(sandbox, dave, group.did, asked);
+
+    expect(other.body["scope"]).toBe("atproto");
+    await expect(
+      asGroup(sandbox, other, "org.atgrp.listJoinRequests", {})
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+  });
+
+  it(claim("glance.method-deny-join-request"), async () => {
+    const admin = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      "atproto rpc:org.atgrp.denyJoinRequest?aud=* rpc:org.atgrp.listJoinRequests?aud=*"
+    );
+
+    await expect(
+      asGroup(sandbox, admin, "org.atgrp.denyJoinRequest", {
+        body: { member: carol.did }
+      })
+    ).resolves.toEqual({ status: 200, body: {} });
+    await expect(
+      asGroup(sandbox, admin, "org.atgrp.listJoinRequests", {})
+    ).resolves.toEqual({ status: 200, body: { requests: [] } });
+  });
+
+  it(claim("glance.permission-sets"), async () => {
+    const all = [
+      "include:org.atgrp.authManageBasic",
+      "include:org.atgrp.authManageMembers",
+      "include:org.atgrp.authModerate",
+      "include:org.atgrp.authManageAdmin"
+    ];
+    const session = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      ["atproto", ...all].join(" ")
+    );
+
+    // Each set offered to a session as the spec lists it, made concrete for the group.
+    expect(scopesIn(session.body)).toEqual(asSet(...all));
+  });
+
+  it(claim("glance.set-upper-bound"), async () => {
+    // Alice holds everything, yet an app asking for the profile set gets the profile set: about in meta and rules in members, nothing beyond.
+    const session = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      "atproto include:org.atgrp.authManageBasic"
+    );
+
+    expect(scopesIn(session.body)).toEqual(
+      asSet("include:org.atgrp.authManageBasic")
+    );
+    expect(
+      (
+        await asGroup(sandbox, session, "com.atproto.space.putRecord", {
+          body: {
+            repo: group.did,
+            space: meta,
+            collection: "org.atgrp.config",
+            rkey: "self",
+            record: { $type: "org.atgrp.config", joinPolicy: "open" }
+          }
+        })
+      ).body
+    ).toMatchObject({ error: "ScopeMissing" });
+  });
+
+  it(claim("glance.set-narrowed"), async () => {
+    // Dave moderates: of the admin set, he gives the parts his roles grant, the moderation set.
+    await daveHolds("moderator", ["include:org.atgrp.authModerate"]);
+
+    const session = await groupSession(
+      sandbox,
+      dave,
+      group.did,
+      "atproto include:org.atgrp.authManageAdmin"
+    );
+
+    expect(session.body["scope"]).not.toContain("org.atgrp.config");
+    expect(scopesIn(session.body)).toEqual(
+      asSet("include:org.atgrp.authModerate")
+    );
   });
 });
