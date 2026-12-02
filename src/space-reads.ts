@@ -12,7 +12,6 @@ import {
   P256PublicKey,
   Secp256k1PublicKey
 } from "@atcute/crypto";
-import { toBase64 } from "@atcute/multibase";
 import { isDid, isNsid } from "@atcute/lexicons/syntax";
 import {
   COMMIT_MAC_PROFILE,
@@ -32,7 +31,6 @@ import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { spaceAt } from "./rbac";
 import { acting } from "./resource";
-import type { SpaceCommit } from "./spaces";
 import { answered, invalid, page, param, XrpcError } from "./xrpc";
 
 /** A MAC a reader asked for: its label, the key share to agree a secret with, and its parameters, as `parseMacRequest` reads them. */
@@ -110,14 +108,6 @@ export interface SpaceCommitJson {
     readonly data: Uint8Array;
   };
 }
-
-export const commitJson = (
-  repo: string,
-  { space, rev, data }: SpaceCommit
-): SpaceCommitJson => ({
-  json: { ver: 1, repo, space, rev, data: { $bytes: toBase64(data) } },
-  commit: { ver: 1, repo, space, rev, data }
-});
 
 const unauthorized = (error: string, message: string): XrpcError =>
   new XrpcError(401, error, message);

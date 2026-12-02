@@ -55,6 +55,8 @@ export interface Holding {
   readonly group: string;
   /** The actions their roles carry. */
   readonly actions: ReadonlySet<Action>;
+  /** The spec's methods a group session calls ({@link ASKS}) that their roles' own `rpc:` permissions let them call at this host. */
+  readonly calls: ReadonlySet<string>;
   /** The public-repo collections their roles let them write (`*` for every one). */
   readonly repo: readonly string[];
   readonly rooms: readonly Room[];
@@ -244,10 +246,22 @@ const written = (want: SpaceScope, room: Room): string[] => {
   );
 };
 
-/** Of `set`, one of {@link TIERS}, what holders of `actions`, with `rooms`, grant: each of its methods whose action they hold; of its space permissions, what they may write of each collection it names, and do to the space itself. All they grant of a set is that set, and all they grant of another within it, as a moderator's of the admin set, is that other. */
+/** Whether a holder of `actions`, whose roles' `rpc:` permissions let them call `calls`, may give an app `lxm`, one of the spec's methods: by the action it asks of them, or by their roles' own permission for it. */
+const mayGive = (
+  lxm: string,
+  actions: ReadonlySet<Action>,
+  calls: ReadonlySet<string>
+): boolean => {
+  const action = ASKS.get(lxm);
+
+  return calls.has(lxm) || (action !== undefined && actions.has(action));
+};
+
+/** Of `set`, one of {@link TIERS}, what holders of `actions`, whose roles' `rpc:` permissions let them call `calls`, with `rooms`, grant: each of its methods they may give ({@link mayGive}); of its space permissions, what they may write of each collection it names, and do to the space itself. All they grant of a set is that set, and all they grant of another within it, as a moderator's of the admin set, is that other. */
 const parts = (
   set: PermissionSet,
   actions: ReadonlySet<Action>,
+  calls: ReadonlySet<string>,
   rooms: readonly Room[]
 ): string[] => {
   const out: string[] = [];
@@ -256,13 +270,7 @@ const parts = (
     const rpc = RpcPermission.fromString(scope);
 
     if (rpc !== null) {
-      if (
-        rpc.lxm.every((lxm) => {
-          const action = ASKS.get(lxm);
-
-          return action !== undefined && actions.has(action);
-        })
-      ) {
+      if (rpc.lxm.every((lxm) => mayGive(lxm, actions, calls))) {
         out.push(scope);
       }
 
@@ -317,7 +325,7 @@ const repoCollections = (scope: string): readonly string[] | undefined =>
  * - another app's permission set, read as `sets` holds it, as far as the roles grant its parts, each collection as `repo:C` is (and each method only to roles writing every collection): the whole set when they grant every part, else the parts they grant;
  * - `repo:C`, for roles whose grants hold `repo:C` or `repo:*`;
  * - `transition:generic` and `transition:chat.bsky`, for roles with `repo:*`;
- * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks, checked again at each call;
+ * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks or an `rpc:` permission for it, checked again at each call;
  * - `space:T?…&manage=…`, managing spaces of type `T`, for roles that may do each to the group's spaces across it, or by a space's own policy, one of type `T`;
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
  * - `space:*?…`, made into one scope for each of the group's spaces the roles read;
@@ -331,7 +339,7 @@ export const narrow = (
   requested: readonly string[],
   sets: OtherSets
 ): string[] => {
-  const { group, actions, repo, rooms } = held;
+  const { group, actions, calls, repo, rooms } = held;
   const everything = repo.includes("*");
   const each: string[][] = [];
 
@@ -344,7 +352,7 @@ export const narrow = (
     const repoAsked = repoCollections(scope);
 
     if (tier !== undefined) {
-      each.push(parts(tier, actions, rooms));
+      each.push(parts(tier, actions, calls, rooms));
       continue;
     }
 
@@ -384,11 +392,8 @@ export const narrow = (
     } else if (rpc !== null) {
       keep = rpc.lxm.every((lxm) => {
         if (lxm.startsWith(`${NS}.`)) {
-          const action = ASKS.get(lxm);
-
           return (
-            action !== undefined &&
-            actions.has(action) &&
+            mayGive(lxm, actions, calls) &&
             (rpc.aud === "*" || held.forHost(rpc.aud))
           );
         }

@@ -57,14 +57,19 @@ const claims = async (
   ...extra
 });
 
-const refusal = async (proof: string, token?: string): Promise<string> => {
+/** What the host says of `proof`, checked at `now` (by default, when it is asked). */
+const refusal = async (
+  proof: string,
+  token?: string,
+  now = Date.now()
+): Promise<string> => {
   try {
     await verifyProof(proof, {
       method: "POST",
       url: URL,
       token,
       rotationKey: ROTATION,
-      now: Date.now()
+      now
     });
   } catch (cause) {
     return `${(cause as DpopError).error}: ${(cause as DpopError).message}`;
@@ -177,13 +182,15 @@ describe("a DPoP proof", () => {
 
   it("is refused stale, from the future, unsigned by its key, or holding a private key", async () => {
     const { sign } = await es256();
-    const now = Math.floor(Date.now() / 1000);
+    // Checked at the second the proofs are dated from, so a second ticking over between signing and checking moves neither edge.
+    const at = Date.now();
+    const now = Math.floor(at / 1000);
 
     await expect(
-      refusal(await sign({}, await claims({ iat: now - 71 })))
+      refusal(await sign({}, await claims({ iat: now - 71 })), undefined, at)
     ).resolves.toMatch(/too old/u);
     await expect(
-      refusal(await sign({}, await claims({ iat: now + 11 })))
+      refusal(await sign({}, await claims({ iat: now + 11 })), undefined, at)
     ).resolves.toMatch(/too old/u);
 
     const other = await es256();

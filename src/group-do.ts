@@ -18,6 +18,7 @@ import {
   spaceHostAud,
   writeRepoStar
 } from "@atproto/space";
+import { commitToJson } from "@getcirrus/spaces";
 import { confirmRegistration, deliverNotice } from "./notices";
 import { Credentials, type Registration } from "./credentials";
 import { spaceAt } from "./rbac";
@@ -25,7 +26,6 @@ import { recordJson } from "./repo/records";
 import {
   asDid,
   asSpace,
-  commitJson,
   type MacAsked,
   type SpaceCommitJson,
   type SpaceReadAnswer,
@@ -831,7 +831,15 @@ export class GroupDO extends DurableObject<Env> {
           throw new XrpcError(400, "RepoNotFound", `no repo in ${space}`);
         }
 
-        return commitJson(group, head);
+        const made = {
+          ver: 1 as const,
+          repo: group,
+          space: head.space,
+          rev: head.rev,
+          data: head.data
+        };
+
+        return { json: commitToJson(made), commit: made };
       };
 
       switch (asked.kind) {
@@ -1209,10 +1217,13 @@ export class GroupDO extends DurableObject<Env> {
 
   async denyJoinRequest(
     by: string,
-    member: string
+    member: string,
+    serviceDid: string
   ): Promise<Answer<undefined>> {
     return this.#changing(() => {
-      this.#group.denyJoinRequest(by, member);
+      this.#group.denyJoinRequest(by, member, (aud) =>
+        forHost(serviceDid, aud)
+      );
 
       return undefined;
     });
@@ -1256,9 +1267,14 @@ export class GroupDO extends DurableObject<Env> {
   async listJoinRequests(
     by: string,
     before: number | undefined,
-    limit: number
+    limit: number,
+    serviceDid: string
   ): Promise<Answer<{ requests: JoinRequestView[]; cursor?: string }>> {
-    return answer(() => this.#group.listJoinRequests(by, before, limit));
+    return answer(() =>
+      this.#group.listJoinRequests(by, before, limit, (aud) =>
+        forHost(serviceDid, aud)
+      )
+    );
   }
 
   async view(viewer: string): Promise<Answer<GroupView>> {

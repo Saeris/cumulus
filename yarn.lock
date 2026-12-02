@@ -48,7 +48,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.4.2, @atcute/cid@npm:^2.5.0":
+"@atcute/cid@npm:^2.3.0, @atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.4.2, @atcute/cid@npm:^2.5.0":
   version: 2.5.0
   resolution: "@atcute/cid@npm:2.5.0"
   dependencies:
@@ -264,7 +264,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/tid@npm:^1.1.4":
+"@atcute/tid@npm:^1.1.1, @atcute/tid@npm:^1.1.4":
   version: 1.1.4
   resolution: "@atcute/tid@npm:1.1.4"
   dependencies:
@@ -1184,15 +1184,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atproto/syntax@npm:^0.4.2":
-  version: 0.4.3
-  resolution: "@atproto/syntax@npm:0.4.3"
-  dependencies:
-    tslib: "npm:^2.8.1"
-  checksum: 10/90b724e46d088083d647b7ca7c98db3c447a0ca0513d5bf3a7c44b613662e830ffae14519dbbf51a28a15745a7fa1cf10529559a64b64d502301b128e0dcee56
-  languageName: node
-  linkType: hard
-
 "@atproto/syntax@npm:^0.8.0":
   version: 0.8.0
   resolution: "@atproto/syntax@npm:0.8.0"
@@ -1940,9 +1931,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@getcirrus/oauth-provider@npm:0.7.1":
-  version: 0.7.1
-  resolution: "@getcirrus/oauth-provider@npm:0.7.1"
+"@getcirrus/oauth-provider@npm:0.8.0":
+  version: 0.8.0
+  resolution: "@getcirrus/oauth-provider@npm:0.8.0"
   dependencies:
     "@atcute/crypto": "npm:^2.3.0"
     "@atcute/identity": "npm:^1.1.0"
@@ -1950,11 +1941,29 @@ __metadata:
     "@atcute/lexicon-resolver": "npm:^0.1.6"
     "@atcute/lexicons": "npm:^1.2.6"
     "@atcute/repo": "npm:^0.1.1"
-    "@atproto/oauth-scopes": "npm:0.0.0-spaces-alpha-20261124235736"
+    "@atproto/oauth-scopes": "npm:^0.6.0"
     "@atproto/oauth-types": "npm:^0.6.3"
-    "@atproto/syntax": "npm:^0.4.2"
+    "@atproto/syntax": "npm:^0.8.0"
     jose: "npm:^6.1.3"
-  checksum: 10/800ae6590df20980c5d7ebf2390bd5cda92b35061381b5a20cb24b25ed23a49fff02c0dae915a345c8e856ac74b520db4e15b11234a95965a6a149c6fad87fac
+  checksum: 10/bb8f6fb508edbef7844096dcfe574ae521a5aee5bc1c3396a01205d90785ce782416c2f8c64edee8917a736062d8579215634e642fb84c458d316de29e78338a
+  languageName: node
+  linkType: hard
+
+"@getcirrus/spaces@npm:0.3.0":
+  version: 0.3.0
+  resolution: "@getcirrus/spaces@npm:0.3.0"
+  dependencies:
+    "@atcute/cid": "npm:^2.3.0"
+    "@atcute/lexicons": "npm:^1.2.6"
+    "@atcute/tid": "npm:^1.1.1"
+    "@atproto/crypto": "npm:^0.5.9"
+    "@atproto/lex-cbor": "npm:^0.1.11"
+    "@atproto/lex-data": "npm:^0.1.11"
+    "@atproto/lex-json": "npm:^0.1.11"
+    "@atproto/space": "npm:^0.1.0"
+    hono: "npm:^4.11.3"
+    jose: "npm:^5.2.0"
+  checksum: 10/aa9a63420f1dc91bb42bc677d9cb9a6d56051c2e8cfa537c1e8b01bc8dc9cc2a8761f2c874bbf173579f044fa6ff6144731f67bd3ce355cb8f631102eaad9f47
   languageName: node
   linkType: hard
 
@@ -4191,7 +4200,8 @@ __metadata:
     "@atproto/repo": "npm:^0.12.0"
     "@atproto/space": "npm:^0.1.0"
     "@cloudflare/workers-types": "npm:^5.20261119.1"
-    "@getcirrus/oauth-provider": "npm:0.7.1"
+    "@getcirrus/oauth-provider": "npm:0.8.0"
+    "@getcirrus/spaces": "npm:0.3.0"
     "@saeris/configs": "npm:^1.7.0"
     "@saeris/terrarium": "npm:0.7.0"
     "@saeris/valicon": "npm:^0.4.0"
@@ -6209,7 +6219,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hono@npm:^4.13.23":
+"hono@npm:^4.11.3, hono@npm:^4.13.23":
   version: 4.13.23
   resolution: "hono@npm:4.13.23"
   checksum: 10/70ed92d48f651450e151fc2bfd67a0ba70bccff77e874cb6bf0bd528a9b74b62e3cc3b7a9fb1e2a8e18f058f9ebf2f953f6bebee2f43c2b18529836cf8465f80

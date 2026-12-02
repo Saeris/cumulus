@@ -40,6 +40,12 @@ export const consoleSignIn = async (
   await page.goto(
     `${CONSOLE_URL}/console/login?${new URLSearchParams({ handle: account.handle, back }).toString()}`
   );
+  // The reference PDS's sign-in page draws itself into #root after its load event, and `signIn` reads the page as soon as it has loaded, taking a page with no form for a refusal. So wait for the page to have drawn something, its form or its refusal, which a page drawn on the server (Cirrus's) already has.
+  await page.waitForURL(
+    (url) =>
+      url.origin === account.endpoint && url.pathname === "/oauth/authorize"
+  );
+  await page.locator("#root:empty").waitFor({ state: "detached" });
   await signIn(page, account);
   await page.waitForURL((url) => url.origin === CONSOLE_URL);
 

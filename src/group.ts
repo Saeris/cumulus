@@ -27,6 +27,7 @@ import {
   Policy,
   actionsFor,
   assigns,
+  callsFor,
   spaceUri,
   actionsOf,
   grants,
@@ -47,7 +48,7 @@ import {
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
 import { manageScope, ownScopes, scopesFor } from "./group-tokens";
-import { managing, narrow, type Holding, type Room } from "./narrow";
+import { ASKS, managing, narrow, type Holding, type Room } from "./narrow";
 import {
   covers,
   expanded,
@@ -656,6 +657,21 @@ export class Group {
     );
   }
 
+  /** Whether `did` may call `lxm`, one of the spec's methods a group session calls: by the action it asks of them, or by an `rpc:` permission for it that their roles grant, for this host (`ours`) or any audience. */
+  #mayCall(
+    group: string,
+    did: string,
+    lxm: string,
+    ours: (aud: string) => boolean
+  ): boolean {
+    const action = ASKS.get(lxm);
+
+    return (
+      (action !== undefined && this.#may(group, did, action)) ||
+      callsFor(this.grants(group), this.roles(group, did), group, lxm, ours)
+    );
+  }
+
   /**
    * Makes `writes` to the group's repo in `space` as one revision: `allow` asked of them as made (puts resolved), then, in one transaction, the records kept, the group's own digest kept in the space's writer set (its authority keeps it at once), the host's index of members told of each membership made or deleted, and `meaning` done. Whether a revision was made: a put of what is there makes none.
    */
@@ -1025,7 +1041,7 @@ export class Group {
   }
 
   /**
-   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the public-repo collections they write, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
+   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
    */
   holding(member: string, forHost: (aud: string) => boolean): Holding {
     const group = this.#active();
@@ -1085,6 +1101,11 @@ export class Group {
     return {
       group,
       actions,
+      calls: new Set(
+        [...ASKS.keys()].filter((lxm) =>
+          callsFor(granted, roles, group, lxm, forHost)
+        )
+      ),
       repo: repoCollectionsFor(granted, roles),
       rooms,
       forHost
@@ -1619,15 +1640,16 @@ export class Group {
     }
   }
 
-  /** The requests waiting to join, newest first, those before the cursor `before`, for `by` holding `admit`. */
+  /** The requests waiting to join, newest first, those before the cursor `before`, for `by` holding `admit` or their roles' `rpc:` permission for the method, for this host (`ours`). */
   listJoinRequests(
     by: string,
     before: number | undefined,
-    limit: number
+    limit: number,
+    ours: (aud: string) => boolean
   ): { requests: JoinRequestView[]; cursor?: string } {
     const { did: group } = this.#group();
 
-    if (!this.#may(group, by, "admit")) {
+    if (!this.#mayCall(group, by, `${NS}.listJoinRequests`, ours)) {
       throw forbidden("missing admit");
     }
 
@@ -1641,11 +1663,15 @@ export class Group {
     };
   }
 
-  /** Turns down `member`, who asked, for `by` holding `admit`. They may ask again. */
-  denyJoinRequest(by: string, member: string): void {
+  /** Turns down `member`, who asked, for `by` holding `admit` or their roles' `rpc:` permission for the method, for this host (`ours`). They may ask again. */
+  denyJoinRequest(
+    by: string,
+    member: string,
+    ours: (aud: string) => boolean
+  ): void {
     const { did: group } = this.#group();
 
-    if (!this.#may(group, by, "admit")) {
+    if (!this.#mayCall(group, by, `${NS}.denyJoinRequest`, ours)) {
       throw forbidden("missing admit");
     }
 
