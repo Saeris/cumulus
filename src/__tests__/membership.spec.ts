@@ -879,7 +879,7 @@ describe("a group's members and roles", () => {
       });
     }, 60_000);
 
-    it("admits only one who asked, as a member, with roles the group has", async () => {
+    it("admits only one who asked, with roles the group has", async () => {
       await expect(
         writeAs(crew, alice, members(crew), [membership(carol.did, "member")])
       ).resolves.toEqual({
@@ -890,9 +890,6 @@ describe("a group's members and roles", () => {
         }
       });
       await ask(carol, "org.atgrp.requestJoin", { body: { group: crew } });
-      await expect(
-        writeAs(crew, alice, members(crew), [membership(carol.did, "admin")])
-      ).resolves.toMatchObject({ refused: { error: "MemberRole" } });
       await expect(
         writeAs(crew, alice, members(crew), [
           membership(carol.did, "member", "nope")

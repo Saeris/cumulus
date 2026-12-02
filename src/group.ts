@@ -1506,16 +1506,12 @@ export class Group {
       : { uri: `${space}/${group}/${name}/${didRkey(did)}`, cid: kept.cid };
   }
 
-  /** `did` admitted with the group's default roles, `member` among them whatever they name, a request they made before waiting no more: their membership. */
+  /** `did` admitted with the group's default roles (`member`, as the reference has it, where none is marked), a request they made before waiting no more: their membership. */
   async #admit(group: string, did: string): Promise<RecordRef> {
     const marked = this.records(membersSpace(group), collection("role"))
       .filter(([, role]) => field(role, "default") === true)
       .map(([key]) => key);
     const roles = marked.length === 0 ? ["member"] : marked;
-
-    if (!roles.includes("member")) {
-      roles.unshift("member");
-    }
 
     await this.#write(
       group,

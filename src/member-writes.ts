@@ -190,7 +190,7 @@ interface Writer {
   readonly granted: readonly Grant[];
 }
 
-/** Refuses a membership whose key is not its member's DID, or which leaves out `member`: their DID, and their roles. */
+/** Refuses a membership whose key is not its member's DID: their DID, and their roles. Any roles, `member` among them or not: the spec has hosts make a `member` role, but lets a group change or delete it. */
 const membership = (
   rkey: string,
   value: unknown
@@ -202,13 +202,6 @@ const membership = (
   }
 
   const roles = rolesOf(value);
-
-  if (!roles.includes("member")) {
-    throw bad(
-      "MemberRole",
-      "everyone in the group holds member: to put someone out, delete their membership"
-    );
-  }
 
   return { did, roles };
 };

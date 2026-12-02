@@ -161,12 +161,9 @@ describe("admitting someone", () => {
     });
   });
 
-  it("makes them a member: everyone in the group holds member", () => {
-    expect(refusal(["admin"], [admit(DAVE, "admin")])).toEqual({
-      error: "MemberRole",
-      message:
-        "everyone in the group holds member: to put someone out, delete their membership"
-    });
+  // The spec has hosts make a `member` role, but "a group can change or delete either role": a membership needn't hold it.
+  it("admits someone with whatever roles the writer may give, member among them or not", () => {
+    expect(refusal(["admin"], [admit(DAVE, "admin")])).toBeUndefined();
   });
 
   it("gives only roles the group has", () => {
@@ -225,10 +222,12 @@ describe("changing someone's roles", () => {
     ).toBeUndefined();
   });
 
-  it("never takes member away: that is putting someone out, which is ejecting", () => {
-    expect(refusal(["admin"], [change(CAROL, "bouncer")])).toMatchObject({
-      error: "MemberRole"
-    });
+  it("takes member away as any role, leaving them in the group with the roles they keep", () => {
+    expect(refusal(["admin"], [change(CAROL, "bouncer")])).toBeUndefined();
+    // Taking it is assigning it, as any role: the doorkeeper may, as their canAssign names member.
+    expect(
+      refusal(["doorkeeper", "member"], [change(CAROL, "bouncer")])
+    ).toBeUndefined();
   });
 });
 
