@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { claims } from "../../../spec/claims";
+import { claim as title } from "./claim";
 import { filesUnder, ROOT, UPSTREAM } from "./lexicons";
 
 /**
@@ -104,6 +105,26 @@ describe("the claims register", () => {
           claim.status.needs.trim() === ""
       )
     ).toEqual([]);
+  });
+
+  it("never marks verified a claim it says the host fails, and says how it fails each it does", () => {
+    // A claim cumulus fails stays pending, so `claim()` refuses to title a test of it: it can't be both, nor fail it without saying how.
+    // Read by destructuring, never dotted, as the test modifier of that name is refused below.
+    const failing = claims.flatMap((claim) =>
+      claim.binds === "host" && "fails" in claim
+        ? [{ ...claim, state: claim.status.state }]
+        : []
+    );
+
+    expect(failing.length).toBeGreaterThan(0);
+    expect(
+      failing
+        .filter(
+          ({ state, fails = "" }) => state !== "pending" || fails.trim() === ""
+        )
+        .map(({ id }) => id)
+    ).toEqual([]);
+    expect(() => title(failing[0]?.id ?? "")).toThrow("marks verified");
   });
 });
 

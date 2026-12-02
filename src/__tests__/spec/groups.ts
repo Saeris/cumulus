@@ -1,8 +1,17 @@
 /**
- * What the conformance tests ask of the host in its sandbox (`../sandbox.ts`): a group made as its founder's app makes one, and a method read as anyone reads it.
+ * What the conformance tests ask of the host in its sandbox (`../sandbox.ts`): a group made as its founder's app makes one, a method read as anyone reads it, people joining and writing in its spaces from their own PDSes, a member's app writing as the group with a group token (`../as-group.ts`), and a group's spaces read as any reader reads them, with `@atproto/lex-space`'s own `SpaceReader` and a delegation from the reader's own PDS.
  */
 import type { DidDocument } from "@atcute/identity";
-import { createGroup, HANDLE_DOMAIN, type Sandbox } from "../sandbox";
+import { l } from "@atproto/lex-schema";
+import { SpaceReader } from "@atproto/lex-space";
+import type { Account } from "@saeris/terrarium";
+import { asGroup, groupToken } from "../as-group";
+import {
+  createGroup,
+  HANDLE_DOMAIN,
+  serviceAuth,
+  type Sandbox
+} from "../sandbox";
 
 export interface Group {
   readonly did: string;
@@ -54,3 +63,435 @@ export const didDocument = async (
   (
     await sandbox.terrarium.fetch(new Request(`https://plc.directory/${did}`))
   ).json<DidDocument>();
+
+// ── A group's spaces, by URI ────────────────────────────────────────
+
+export const spaceOf = (did: string, type: string, skey = "self"): string =>
+  `at:space/${did}/${type}/${skey}`;
+export const metaOf = (did: string): string => spaceOf(did, "org.atgrp.meta");
+export const membersOf = (did: string): string =>
+  spaceOf(did, "org.atgrp.members");
+
+// ── People, as themselves ──────────────────────────────────────────
+
+/** An answer: its status, and its body as JSON (`{}` for none). */
+export interface Answer {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+}
+
+const answerOf = async (response: Response): Promise<Answer> => {
+  const text = await response.text();
+
+  return {
+    status: response.status,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an XRPC answer's JSON body
+    body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>)
+  };
+};
+
+/** A session at `person`'s own PDS, signed in with their password. */
+export const session = async (
+  sandbox: Sandbox,
+  person: Account
+): Promise<string> => {
+  const response = await sandbox.terrarium.fetch(
+    new Request(`${person.endpoint}/xrpc/com.atproto.server.createSession`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        identifier: person.did,
+        password: person.password
+      })
+    })
+  );
+
+  return (await response.json<{ accessJwt: string }>()).accessJwt;
+};
+
+/** A method of the host's that a person calls as themselves, with service auth from their own PDS: a GET with `params`, or a POST of `body` as JSON. */
+export const call = async (
+  sandbox: Sandbox,
+  who: Account,
+  lxm: string,
+  { params, body }: { params?: Record<string, string>; body?: unknown } = {}
+): Promise<Answer> => {
+  const authorization = `Bearer ${await serviceAuth(sandbox, who, lxm)}`;
+
+  return answerOf(
+    body === undefined
+      ? await sandbox.fetch(
+          `/xrpc/${lxm}?${new URLSearchParams(params).toString()}`,
+          { headers: { authorization } }
+        )
+      : await sandbox.fetch(`/xrpc/${lxm}`, {
+          method: "POST",
+          headers: { authorization, "content-type": "application/json" },
+          body: JSON.stringify(body)
+        })
+  );
+};
+
+/** `person` asking to join `group`. */
+export const requestJoin = async (
+  sandbox: Sandbox,
+  person: Account,
+  group: string
+): Promise<Answer> =>
+  call(sandbox, person, "org.atgrp.requestJoin", { body: { group } });
+
+/** A record of `person`'s own in `space`, written at their own PDS, which tells the space's authority: the PDS's answer. */
+export const writeOwn = async (
+  sandbox: Sandbox,
+  person: Account,
+  space: string,
+  collection: string,
+  rkey: string,
+  record: Record<string, unknown>
+): Promise<Answer> =>
+  answerOf(
+    await sandbox.terrarium.fetch(
+      new Request(`${person.endpoint}/xrpc/com.atproto.space.putRecord`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${await session(sandbox, person)}`
+        },
+        body: JSON.stringify({
+          repo: person.did,
+          space,
+          collection,
+          rkey,
+          record: { $type: collection, ...record }
+        })
+      })
+    )
+  );
+
+/** `person`'s confirmation of their membership of `group`, written by their own PDS in its members space. */
+export const confirm = async (
+  sandbox: Sandbox,
+  person: Account,
+  group: string
+): Promise<Answer> =>
+  writeOwn(
+    sandbox,
+    person,
+    membersOf(group),
+    "org.atgrp.confirmation",
+    "self",
+    { createdAt: new Date().toISOString() }
+  );
+
+// ── Writing as the group ───────────────────────────────────────────
+
+export type Token = Awaited<ReturnType<typeof groupToken>>;
+
+/** A write of `applyWrites`, as its lexicon has one. */
+export const create = (
+  collection: string,
+  rkey: string,
+  value: Record<string, unknown>
+): Record<string, unknown> => ({
+  $type: "com.atproto.space.applyWrites#create",
+  collection,
+  rkey,
+  value: { $type: collection, ...value }
+});
+
+export const update = (
+  collection: string,
+  rkey: string,
+  value: Record<string, unknown>
+): Record<string, unknown> => ({
+  ...create(collection, rkey, value),
+  $type: "com.atproto.space.applyWrites#update"
+});
+
+export const remove = (
+  collection: string,
+  rkey: string
+): Record<string, unknown> => ({
+  $type: "com.atproto.space.applyWrites#delete",
+  collection,
+  rkey
+});
+
+/** A membership, as the group writes one. */
+export const membership = (
+  roles: readonly string[]
+): Record<string, unknown> => ({
+  roles: [...roles],
+  createdAt: new Date().toISOString()
+});
+
+/** `writes` to the group's repo in `space`, with `token`: the answer. */
+export const writeAsGroup = async (
+  sandbox: Sandbox,
+  token: Token,
+  group: string,
+  space: string,
+  writes: readonly Record<string, unknown>[]
+): Promise<Answer> =>
+  asGroup(sandbox, token, "com.atproto.space.applyWrites", {
+    body: { repo: group, space, writes }
+  });
+
+/** `writes` in `group`'s `space` with a token `who` buys for it then: the answer, or the refusal of the token itself. */
+export const writeAs = async (
+  sandbox: Sandbox,
+  who: Account,
+  group: string,
+  space: string,
+  writes: readonly Record<string, unknown>[]
+): Promise<Answer> => {
+  let token: Token;
+
+  try {
+    token = await groupToken(sandbox, who, group, space);
+  } catch (cause) {
+    return { status: 403, body: { error: "NoToken", message: String(cause) } };
+  }
+
+  return writeAsGroup(sandbox, token, group, space, writes);
+};
+
+/** `people`, who are asked to ask to join `group`, admitted by `steward` with `roles`. */
+export const admit = async (
+  sandbox: Sandbox,
+  steward: Account,
+  group: string,
+  people: readonly Account[],
+  roles: readonly string[] = ["member"]
+): Promise<void> => {
+  for (const person of people) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each asks in turn
+    await requestJoin(sandbox, person, group);
+  }
+
+  const answer = await writeAs(
+    sandbox,
+    steward,
+    group,
+    membersOf(group),
+    people.map((person) =>
+      create("org.atgrp.membership", person.did, membership(roles))
+    )
+  );
+
+  if (answer.status !== 200) {
+    throw new Error(`not admitted: ${JSON.stringify(answer.body)}`);
+  }
+};
+
+/** `createSpace`, `updateSpace` or `deleteSpace` of the space `space`, as the group, with a token `who` buys for it. */
+export const manage = async (
+  sandbox: Sandbox,
+  who: Account,
+  group: string,
+  space: string,
+  nsid:
+    | "com.atproto.space.createSpace"
+    | "com.atproto.space.updateSpace"
+    | "com.atproto.space.deleteSpace",
+  body: Record<string, unknown>
+): Promise<Answer> => {
+  let token: Token;
+
+  try {
+    token = await groupToken(sandbox, who, group, space);
+  } catch (cause) {
+    return { status: 403, body: { error: "NoToken", message: String(cause) } };
+  }
+
+  return asGroup(sandbox, token, nsid, { body });
+};
+
+// ── Reading a group's spaces as any reader does ────────────────────
+
+/** Every collection the conformance tests read in a group's spaces, of any shape: the host's records are checked against the spec's lexicons, not here. */
+const COLLECTIONS = [
+  "org.atgrp.about",
+  "org.atgrp.config",
+  "org.atgrp.membership",
+  "org.atgrp.confirmation",
+  "org.atgrp.role",
+  "org.atgrp.rule",
+  "org.atgrp.labeler",
+  "org.atgrp.space",
+  "com.atproto.space.policy",
+  "com.example.forum.post",
+  "com.example.forum.settings",
+  "com.example.forum.pin"
+] as const;
+
+const records = COLLECTIONS.map((collection) =>
+  l.record("any", collection, l.object({}))
+);
+
+type Nsid = `${string}.${string}.${string}`;
+type Did = `did:${string}:${string}`;
+
+/** A reader of the space at `uri`, signed in by `delegation` (anyone, signed out, without one). */
+export const reader = (
+  sandbox: Sandbox,
+  uri: string,
+  delegation?: (space: { toString(): string }) => Promise<string>
+): SpaceReader =>
+  SpaceReader.openSpace(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the space's type, as its URI names it
+    l.space("any", uri.split("/")[2] as Nsid, records),
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space's URI
+    uri as `at:space/${Did}/${Nsid}/${string}`,
+    {
+      fetch: async (input, init) =>
+        sandbox.terrarium.fetch(
+          input instanceof Request && init === undefined
+            ? input
+            : new Request(input, init)
+        ),
+      ...(delegation !== undefined && { delegationTokenProvider: delegation })
+    }
+  );
+
+/** Delegation tokens from `person`'s own PDS, for whatever space a reader asks. */
+export const fromPds =
+  (sandbox: Sandbox, person: Account) =>
+  async (space: { toString(): string }): Promise<string> => {
+    const response = await sandbox.terrarium.fetch(
+      new Request(
+        `${person.endpoint}/xrpc/com.atproto.space.getDelegationToken?space=${encodeURIComponent(space.toString())}`,
+        {
+          headers: {
+            authorization: `Bearer ${await session(sandbox, person)}`
+          }
+        }
+      )
+    );
+
+    if (!response.ok) {
+      throw new Error(
+        `no delegation from ${person.handle}'s PDS: ${await response.text()}`
+      );
+    }
+
+    return (await response.json<{ token: string }>()).token;
+  };
+
+/** The space at `uri` read by `person`, with a delegation from their own PDS; by anyone, signed out, if `person` is left out. */
+export const readerFor = (
+  sandbox: Sandbox,
+  uri: string,
+  person?: Account
+): SpaceReader =>
+  reader(
+    sandbox,
+    uri,
+    person === undefined ? undefined : fromPds(sandbox, person)
+  );
+
+/** The error a reader's request was refused with. */
+const refusal = (cause: unknown): string => {
+  const error: unknown =
+    typeof cause === "object" && cause !== null
+      ? Reflect.get(cause, "error")
+      : undefined;
+
+  return typeof error === "string" ? error : String(cause);
+};
+
+/** Whether `person` (anyone, signed out, if left out) is given a credential to read the space at `uri`: `true`, or the error the host refused them with. */
+export const mayRead = async (
+  sandbox: Sandbox,
+  uri: string,
+  person?: Account
+): Promise<true | string> => {
+  try {
+    await readerFor(sandbox, uri, person).authorize();
+
+    return true;
+  } catch (cause) {
+    return refusal(cause);
+  }
+};
+
+/** The group's own record at `collection/rkey` in the space at `uri`, as `person` reads it with a credential, checked against the group's MAC: its value, or `undefined` if there is none. */
+export const readRecord = async (
+  sandbox: Sandbox,
+  uri: string,
+  group: string,
+  collection: string,
+  rkey: string,
+  person?: Account
+): Promise<Record<string, unknown> | undefined> => {
+  try {
+    const { body } = await readerFor(sandbox, uri, person).getRecord(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an NSID
+      collection as Nsid,
+      rkey,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
+      { repo: group as Did }
+    );
+
+    return body.value;
+  } catch (cause) {
+    if (refusal(cause) === "RecordNotFound") {
+      return undefined;
+    }
+
+    throw cause;
+  }
+};
+
+/** Every record of `repo` in the space at `uri`, as `person` reads them with a credential, by `collection/rkey`. */
+export const readRepo = async (
+  sandbox: Sandbox,
+  uri: string,
+  repo: string,
+  person?: Account
+): Promise<Map<string, Record<string, unknown>>> => {
+  const found = new Map<string, Record<string, unknown>>();
+
+  for await (const record of readerFor(sandbox, uri, person).records({
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
+    repo: repo as Did
+  })) {
+    found.set(`${record.collection}/${record.rkey}`, { ...record.value });
+  }
+
+  return found;
+};
+
+/** The repos in the writer set of the space at `uri` now, as `person` lists it with a credential. */
+export const writers = async (
+  sandbox: Sandbox,
+  uri: string,
+  person: Account
+): Promise<string[]> => {
+  const now = new Map<string, boolean>();
+
+  for await (const writer of readerFor(sandbox, uri, person).writers()) {
+    now.set(writer.repo, writer.$type === "com.atproto.space.defs#repoWrite");
+  }
+
+  return [...now].filter(([, written]) => written).map(([repo]) => repo);
+};
+
+/** Waits up to five seconds for `check` to hold: what a PDS tells the host it tells in its own time. */
+export const eventually = async (
+  check: () => Promise<boolean>
+): Promise<boolean> => {
+  for (let tries = 0; tries < 50; tries++) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- asked again until it holds
+    if (await check()) {
+      return true;
+    }
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- a pause between askings
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+
+  return false;
+};

@@ -9,7 +9,9 @@ import {
   type DidDocument
 } from "@atcute/identity";
 import { verifyRecord } from "@atcute/repo";
+import type { Account } from "@saeris/terrarium";
 import * as v from "valibot";
+
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import {
   HANDLE_DOMAIN,
@@ -18,12 +20,25 @@ import {
   startSandbox,
   type Sandbox
 } from "../sandbox";
-import { didDocument, makeGroup, query, type Group } from "./groups";
+import {
+  admit,
+  didDocument,
+  makeGroup,
+  mayRead,
+  membersOf,
+  metaOf,
+  query,
+  readerFor,
+  readRecord,
+  writeOwn,
+  writers,
+  type Group
+} from "./groups";
 import { compiledWorking } from "./lexicons";
 import { claim } from "./claim";
 
 /**
- * "Group hosts": a host is to a group what a PDS is to a person. Apps and relays reach a group as they reach any account, so its identity, its public repo and the host's answers about it must be a PDS's, and the host must keep no one's repo but the groups'.
+ * "Group hosts": a host is to a group what a PDS is to a person. Apps and relays reach a group as they reach any account, so its identity, its public repo and the host's answers about it must be a PDS's, and the host must keep no one's repo but the groups'. It is also the authority and repo host of the group's spaces, giving credentials to read them as their policies allow.
  */
 
 describe('the section "Group hosts"', () => {
@@ -32,9 +47,12 @@ describe('the section "Group hosts"', () => {
   let doc: DidDocument;
 
   beforeAll(async () => {
-    sandbox = await startSandbox({ accounts: ["alice"] });
+    sandbox = await startSandbox({ accounts: ["alice", "bob", "carol"] });
     group = await makeGroup(sandbox, "alice", "riders");
     doc = await didDocument(sandbox, group.did);
+    await admit(sandbox, sandbox.accounts["alice"]!, group.did, [
+      sandbox.accounts["bob"]!
+    ]);
   }, 120_000);
 
   afterAll(async () => {
@@ -159,5 +177,115 @@ describe('the section "Group hosts"', () => {
     ).json<{ repos: { did: string }[] }>();
 
     expect(repos.map(({ did }) => did)).toEqual([group.did]);
+    // Bob, a member, wrote in the group's members space: his records are at his own PDS, which the host only hears of.
+    expect(
+      (
+        await writeOwn(
+          sandbox,
+          sandbox.accounts["bob"]!,
+          membersOf(group.did),
+          "org.atgrp.confirmation",
+          "self",
+          { createdAt: new Date().toISOString() }
+        )
+      ).status
+    ).toBe(200);
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepo", {
+        did: sandbox.accounts["bob"]!.did
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ error: "RepoNotFound" });
+  });
+
+  it(claim("hosts.space-host"), async () => {
+    const bob = sandbox.accounts["bob"]!;
+    const space = readerFor(sandbox, membersOf(group.did), bob);
+
+    // The space's authority, at the host: it gives the credential...
+    const credential = await space.authorize();
+
+    expect(credential).toBeDefined();
+
+    // ...answers for the group's repo in the space, each commit vouched for by the group's MAC, which the reader checks...
+    const { body } = await space.getLatestCommit({
+      repo: group.did as `did:plc:${string}`
+    });
+
+    expect(body.commit).toMatchObject({
+      repo: group.did,
+      space: membersOf(group.did)
+    });
+
+    // ...and keeps the space's writer set.
+    await expect(
+      writers(sandbox, membersOf(group.did), bob)
+    ).resolves.toContain(group.did);
+  });
+
+  it(claim("hosts.enforces-policies"), async () => {
+    const [alice, bob, carol] = ["alice", "bob", "carol"].map(
+      (name) => sandbox.accounts[name]!
+    ) as [Account, Account, Account];
+
+    // Reading: the members space for its members alone; the meta space, public, for anyone.
+    await expect(mayRead(sandbox, membersOf(group.did), bob)).resolves.toBe(
+      true
+    );
+    await expect(mayRead(sandbox, membersOf(group.did), carol)).resolves.toBe(
+      "SpaceNotFound"
+    );
+    await expect(mayRead(sandbox, membersOf(group.did))).resolves.toBe(
+      "SpaceNotFound"
+    );
+    await expect(mayRead(sandbox, metaOf(group.did))).resolves.toBe(true);
+
+    // Writing: carol, outside the group, writes in its members space from her own PDS; her repo never joins its writer set.
+    await writeOwn(
+      sandbox,
+      carol,
+      membersOf(group.did),
+      "org.atgrp.confirmation",
+      "self",
+      { createdAt: new Date().toISOString() }
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1500);
+    });
+    await expect(
+      writers(sandbox, membersOf(group.did), alice)
+    ).resolves.not.toContain(carol.did);
+  });
+
+  it(claim("hosts.repo-host-for-group-records"), async () => {
+    const bob = sandbox.accounts["bob"]!;
+
+    // The group's own records, in its spaces and in its public repo, are served here.
+    await expect(
+      readRecord(
+        sandbox,
+        membersOf(group.did),
+        group.did,
+        "org.atgrp.role",
+        "admin",
+        bob
+      )
+    ).resolves.toMatchObject({ canAssign: ["*"] });
+    await expect(
+      readRecord(
+        sandbox,
+        metaOf(group.did),
+        group.did,
+        "org.atgrp.about",
+        "self"
+      )
+    ).resolves.toMatchObject({ displayName: "riders" });
+
+    const declared = await query(sandbox, "com.atproto.repo.getRecord", {
+      repo: group.did,
+      collection: "org.atgrp.declaration",
+      rkey: "self"
+    });
+
+    expect(declared.status).toBe(200);
   });
 });

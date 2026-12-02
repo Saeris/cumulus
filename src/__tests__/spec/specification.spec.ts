@@ -2,12 +2,35 @@
 import { getAtprotoHandle } from "@atcute/identity";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { createGroup, startSandbox, type Sandbox } from "../sandbox";
-import { didDocument, makeGroup, query, type Group } from "./groups";
+import { expectPublishedPolicy } from "./conforms";
+import {
+  admit,
+  didDocument,
+  makeGroup,
+  manage,
+  mayRead,
+  membersOf,
+  metaOf,
+  query,
+  readRecord,
+  spaceOf,
+  type Group
+} from "./groups";
 import { claim } from "./claim";
 
 /**
- * "Atmosphere Groups specification", the spec's opening: what a group is. Everything an app does with a group starts from its DID, so a group must be one, and one only.
+ * "Atmosphere Groups specification", the spec's opening: what a group is. Everything an app does with a group starts from its DID, so a group must be one, and one only, with permissioned spaces under it; and its host keeps those spaces under the group's own policy, `org.atgrp.policy`, not atproto's baseline policies.
  */
+
+/** Each of atproto's baseline policies, as its lexicon takes one. */
+const BASELINE = [
+  { $type: "com.atproto.memberspace.policy" },
+  {
+    $type: "com.atproto.managedspace.policy",
+    managingApp: "did:web:app.test#app"
+  },
+  { $type: "com.atproto.personalspace.policy" }
+];
 
 describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
   let sandbox: Sandbox;
@@ -15,9 +38,12 @@ describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
   let cyclists: Group;
 
   beforeAll(async () => {
-    sandbox = await startSandbox({ accounts: ["alice", "bob"] });
+    sandbox = await startSandbox({ accounts: ["alice", "bob", "carol"] });
     riders = await makeGroup(sandbox, "alice", "riders");
     cyclists = await makeGroup(sandbox, "bob", "cyclists");
+    await admit(sandbox, sandbox.accounts["alice"]!, riders.did, [
+      sandbox.accounts["carol"]!
+    ]);
   }, 120_000);
 
   afterAll(async () => {
@@ -73,5 +99,146 @@ describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
     expect(repos.map(({ did }) => did).toSorted()).toEqual(
       [riders.did, cyclists.did].toSorted()
     );
+  });
+
+  it(claim("spec.group-has-spaces"), async () => {
+    const [alice, bob, carol] = ["alice", "bob", "carol"].map(
+      (name) => sandbox.accounts[name]!
+    );
+
+    // Spaces under the group's own DID, as their authority...
+    for (const space of [metaOf(riders.did), membersOf(riders.did)]) {
+      expect(space.startsWith(`at:space/${riders.did}/`)).toBe(true);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one space, then the other
+      await expect(mayRead(sandbox, space, alice)).resolves.toBe(true);
+    }
+
+    // ...and permissioned: its members space is its members' (carol's), not the founder of another group's (bob's).
+    await expect(mayRead(sandbox, membersOf(riders.did), carol)).resolves.toBe(
+      true
+    );
+    await expect(mayRead(sandbox, membersOf(riders.did), bob)).resolves.toBe(
+      "SpaceNotFound"
+    );
+  });
+
+  it(claim("spec.hosts-implement-policy"), async () => {
+    const [alice, bob, carol] = ["alice", "bob", "carol"].map(
+      (name) => sandbox.accounts[name]!
+    );
+    const space = spaceOf(riders.did, "com.example.forum", "main");
+    const policy = {
+      $type: "org.atgrp.policy",
+      grants: [{ role: "admin", read: true }]
+    };
+
+    // A space made under the group's policy, which the host keeps, publishes and holds readers to.
+    expect(
+      (
+        await manage(
+          sandbox,
+          alice!,
+          riders.did,
+          space,
+          "com.atproto.space.createSpace",
+          { spaceType: "com.example.forum", skey: "main", policy }
+        )
+      ).status
+    ).toBe(200);
+    expectPublishedPolicy(
+      await readRecord(
+        sandbox,
+        space,
+        riders.did,
+        "com.atproto.space.policy",
+        "self",
+        alice
+      )
+    );
+    await expect(mayRead(sandbox, space, alice)).resolves.toBe(true);
+    await expect(mayRead(sandbox, space, carol)).resolves.toBe("SpaceNotFound");
+
+    // Changed, it holds them to the new grants at once.
+    expect(
+      (
+        await manage(
+          sandbox,
+          alice!,
+          riders.did,
+          space,
+          "com.atproto.space.updateSpace",
+          {
+            space,
+            policy: {
+              ...policy,
+              grants: [...policy.grants, { role: "member", read: true }]
+            }
+          }
+        )
+      ).status
+    ).toBe(200);
+    await expect(mayRead(sandbox, space, carol)).resolves.toBe(true);
+    await expect(mayRead(sandbox, space, bob)).resolves.toBe("SpaceNotFound");
+  });
+
+  it(claim("spec.policy-not-layered"), async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const space = spaceOf(riders.did, "com.example.chat", "main");
+
+    // A group's space is under its own policy alone: none of the baseline policies, to make it or to change one.
+    for (const policy of BASELINE) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each policy in turn
+      await expect(
+        manage(
+          sandbox,
+          alice,
+          riders.did,
+          space,
+          "com.atproto.space.createSpace",
+          {
+            spaceType: "com.example.chat",
+            skey: "main",
+            policy
+          }
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "UnsupportedPolicy" }
+      });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(
+        manage(
+          sandbox,
+          alice,
+          riders.did,
+          membersOf(riders.did),
+          "com.atproto.space.updateSpace",
+          { space: membersOf(riders.did), policy }
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "UnsupportedPolicy" }
+      });
+    }
+
+    // What each space publishes is the group's policy itself, not a baseline policy that holds or wraps it.
+    for (const each of [metaOf(riders.did), membersOf(riders.did)]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each space in turn
+      const published = await readRecord(
+        sandbox,
+        each,
+        riders.did,
+        "com.atproto.space.policy",
+        "self",
+        alice
+      );
+
+      expect(published?.["policy"]).toMatchObject({
+        $type: "org.atgrp.policy"
+      });
+      expect(JSON.stringify(published)).not.toMatch(
+        /com\.atproto\.(?:member|managed|personal)space/u
+      );
+    }
   });
 });
