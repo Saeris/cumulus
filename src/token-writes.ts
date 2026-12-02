@@ -1,0 +1,522 @@
+/**
+ * Writing as the group over HTTP, with a token a member approved, as the reference group host answers it (`token_writes.rs`): records in its repo in each of its spaces (`com.atproto.space.createRecord`, `putRecord`, `deleteRecord`, `applyWrites`) and in its public repo (`com.atproto.repo.*` and `uploadBlob`).
+ *
+ * Here the token is checked, the input against the standard's own lexicon, and the repo it names against the group the token acts as; the group's object then asks each write of the token's scope and of the member's roles as they are now, and makes it as the host keeps such a record. In the members space, that is how a member is admitted, their roles changed, or put out, from an app.
+ */
+import * as CID from "@atcute/cid";
+import * as TID from "@atcute/tid";
+import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
+import type { Config, Env } from "./config";
+import { groupObject, hostObject } from "./groups";
+import { checkInput, lexicons } from "./lexicons";
+import { LABEL } from "./rbac";
+import type { Committed } from "./repo/engine";
+import { encodeRecord, type Made, type Write } from "./repo/records";
+import { acting, type Acting } from "./resource";
+import { answered, invalid, XrpcError } from "./xrpc";
+
+const tooLarge = (): XrpcError =>
+  new XrpcError(
+    400,
+    "BlobTooLarge",
+    `a blob is ${String(BLOB_UPLOAD_LIMIT)} bytes at most`
+  );
+
+/** The most writes one `applyWrites` makes. */
+const WRITES_AT_MOST = 200;
+
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null
+    ? (Reflect.get(value, key) as unknown)
+    : undefined;
+
+const text = (value: unknown, key: string): string => {
+  const found = field(value, key);
+
+  if (typeof found !== "string") {
+    throw invalid(`${key} is required`);
+  }
+
+  return found;
+};
+
+/** Whether a record of `collection` is one the host reads by its lexicon: the group's own, or a label. */
+const validationOf = (collection: string): "valid" | "unknown" =>
+  (collection.startsWith("org.atgrp.") || collection === LABEL) &&
+  lexicons[collection]?.["main"]?.kind === "schema"
+    ? "valid"
+    : "unknown";
+
+/** A record's CID, as it is kept. */
+const cidOf = async (collection: string, record: unknown): Promise<string> =>
+  (await encodeRecord(collection, record)).cid;
+
+/** The token on a request to `nsid`, once its input is as the standard's lexicon describes it and the repo it names is the group the token acts as. */
+const writer = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  nsid: string,
+  body: unknown
+): Promise<Acting> => {
+  checkInput(nsid, body);
+
+  const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
+  const found = await hostObject(env).find(text(body, "repo"));
+
+  if (found?.did !== token.group) {
+    throw new XrpcError(
+      403,
+      "Forbidden",
+      "a token writes only its own group's repo"
+    );
+  }
+
+  return token;
+};
+
+/** The writes an `applyWrites` body lists, of `com.atproto.<kind>.applyWrites`. */
+const listed = (kind: "space" | "repo", body: unknown): Write[] => {
+  const writes = field(body, "writes");
+
+  if (!Array.isArray(writes) || writes.length > WRITES_AT_MOST) {
+    throw invalid(`at most ${String(WRITES_AT_MOST)} writes at once`);
+  }
+
+  return writes.map((write: unknown): Write => {
+    const collection = text(write, "collection");
+    const rkey = field(write, "rkey");
+    const which = String(field(write, "$type")).replace(
+      `com.atproto.${kind}.applyWrites#`,
+      ""
+    );
+
+    if (which === "create") {
+      return {
+        action: "create",
+        collection,
+        rkey: typeof rkey === "string" ? rkey : TID.now(),
+        value: field(write, "value")
+      };
+    }
+
+    if (typeof rkey !== "string") {
+      throw invalid(`an ${which} names its rkey`);
+    }
+
+    if (which === "update") {
+      return {
+        action: "update",
+        collection,
+        rkey,
+        value: field(write, "value")
+      };
+    }
+
+    if (which === "delete") {
+      return { action: "delete", collection, rkey };
+    }
+
+    throw invalid(`not a write: ${which}`);
+  });
+};
+
+/** A write's result, as `applyWrites` lists them. */
+const result = async (
+  kind: "space" | "repo",
+  uri: string,
+  write: Write
+): Promise<Record<string, unknown>> =>
+  write.action === "delete"
+    ? { $type: `com.atproto.${kind}.applyWrites#deleteResult` }
+    : {
+        $type: `com.atproto.${kind}.applyWrites#${write.action === "create" ? "createResult" : "updateResult"}`,
+        uri,
+        cid: await cidOf(write.collection, write.value),
+        validationStatus: validationOf(write.collection)
+      };
+
+// ── The group's repos in its spaces ──────────────────────────────────
+
+/** Makes `writes` in the space `body` names as the group, as `token` reaches and its member's roles now let them: the space, the group, and the writes as made. */
+const spaceWrites = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  nsid: string,
+  body: unknown,
+  writes: (group: string) => Write[],
+  ensure: boolean
+): Promise<{ space: string; group: string; made: readonly Made[] }> => {
+  const token = await writer(env, config, headers, nsid, body);
+  const space = text(body, "space");
+  const made = await answered(
+    groupObject(env, token.group).writeWithToken(
+      token.grant.member,
+      space,
+      writes(token.group),
+      { scope: token.grant.scope, ensure }
+    )
+  );
+
+  return { space, group: token.group, made };
+};
+
+const spaceUri = (
+  space: string,
+  group: string,
+  collection: string,
+  rkey: string
+): string => `${space}/${group}/${collection}/${rkey}`;
+
+/** A space record's view: its URI, CID and validation. */
+const spaceRecord = async (
+  space: string,
+  group: string,
+  body: unknown,
+  rkey: string
+): Promise<Record<string, unknown>> => {
+  const collection = text(body, "collection");
+
+  return {
+    uri: spaceUri(space, group, collection, rkey),
+    cid: await cidOf(collection, field(body, "record")),
+    validationStatus: validationOf(collection)
+  };
+};
+
+export const spaceCreateRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const asked = field(body, "rkey");
+  const rkey = typeof asked === "string" ? asked : TID.now();
+  const { space, group } = await spaceWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.space.createRecord",
+    body,
+    () => [
+      {
+        action: "create",
+        collection: text(body, "collection"),
+        rkey,
+        value: field(body, "record")
+      }
+    ],
+    false
+  );
+
+  return spaceRecord(space, group, body, rkey);
+};
+
+export const spacePutRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const rkey = text(body, "rkey");
+  const { space, group } = await spaceWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.space.putRecord",
+    body,
+    () => [
+      {
+        action: "put",
+        collection: text(body, "collection"),
+        rkey,
+        value: field(body, "record")
+      }
+    ],
+    true
+  );
+
+  return spaceRecord(space, group, body, rkey);
+};
+
+export const spaceDeleteRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, never>> => {
+  await spaceWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.space.deleteRecord",
+    body,
+    () => [
+      {
+        action: "delete",
+        collection: text(body, "collection"),
+        rkey: text(body, "rkey")
+      }
+    ],
+    true
+  );
+
+  return {};
+};
+
+export const spaceApplyWrites = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const writes = listed("space", body);
+  const { space, group } = await spaceWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.space.applyWrites",
+    body,
+    () => writes,
+    false
+  );
+
+  return {
+    results: await Promise.all(
+      writes.map(async (write) =>
+        result(
+          "space",
+          spaceUri(space, group, write.collection, write.rkey),
+          write
+        )
+      )
+    )
+  };
+};
+
+// ── The group's public repo ──────────────────────────────────────────
+
+/** What a body asks of the repo as it stands: the commit it must be at, and the record its first write's path must hold (`null` for none). */
+const swaps = (
+  body: unknown
+): { swapCommit?: string; swapRecord?: string | null } => {
+  const commit = field(body, "swapCommit");
+  const record = field(body, "swapRecord");
+
+  if (record !== undefined && record !== null && typeof record !== "string") {
+    throw invalid("swapRecord is a CID, or null");
+  }
+
+  return {
+    ...(typeof commit === "string" && { swapCommit: commit }),
+    ...(record !== undefined && { swapRecord: record })
+  };
+};
+
+/** Makes `writes` to the group's public repo, as `token` reaches and its member's roles now let them: the group, and the commit, if one was made. */
+const repoWrites = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  nsid: string,
+  body: unknown,
+  writes: Write[],
+  ensure: boolean
+): Promise<{ group: string; commit?: { cid: string; rev: string } }> => {
+  const token = await writer(env, config, headers, nsid, body);
+  const committed: Committed = await answered(
+    groupObject(env, token.group).writePublic(
+      token.grant.member,
+      writes,
+      { scope: token.grant.scope, ensure },
+      swaps(body)
+    )
+  );
+
+  return {
+    group: token.group,
+    ...(committed.ops.length > 0 && {
+      commit: { cid: committed.cid, rev: committed.rev }
+    })
+  };
+};
+
+const repoUri = (group: string, collection: string, rkey: string): string =>
+  `at://${group}/${collection}/${rkey}`;
+
+export const repoCreateRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const collection = text(body, "collection");
+  const asked = field(body, "rkey");
+  const rkey = typeof asked === "string" ? asked : TID.now();
+  const record = field(body, "record");
+  const { group, commit } = await repoWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.repo.createRecord",
+    body,
+    [{ action: "create", collection, rkey, value: record }],
+    false
+  );
+
+  return {
+    uri: repoUri(group, collection, rkey),
+    cid: await cidOf(collection, record),
+    ...(commit !== undefined && { commit }),
+    validationStatus: validationOf(collection)
+  };
+};
+
+export const repoPutRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const collection = text(body, "collection");
+  const rkey = text(body, "rkey");
+  const record = field(body, "record");
+  const { group, commit } = await repoWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.repo.putRecord",
+    body,
+    [{ action: "put", collection, rkey, value: record }],
+    true
+  );
+
+  return {
+    uri: repoUri(group, collection, rkey),
+    cid: await cidOf(collection, record),
+    ...(commit !== undefined && { commit }),
+    validationStatus: validationOf(collection)
+  };
+};
+
+export const repoDeleteRecord = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const { commit } = await repoWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.repo.deleteRecord",
+    body,
+    [
+      {
+        action: "delete",
+        collection: text(body, "collection"),
+        rkey: text(body, "rkey")
+      }
+    ],
+    true
+  );
+
+  return commit === undefined ? {} : { commit };
+};
+
+export const repoApplyWrites = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  const writes = listed("repo", body);
+  const { group, commit } = await repoWrites(
+    env,
+    config,
+    headers,
+    "com.atproto.repo.applyWrites",
+    body,
+    writes,
+    false
+  );
+
+  return {
+    ...(commit !== undefined && { commit }),
+    results: await Promise.all(
+      writes.map(async (write) =>
+        result("repo", repoUri(group, write.collection, write.rkey), write)
+      )
+    )
+  };
+};
+
+/**
+ * A file for the group's records, of a type the token's scope takes, for a member whose roles still let them write something as the group: kept in R2 at once, and temporary until a record references it, as the reference keeps one.
+ */
+export const uploadBlob = async (
+  env: Env,
+  config: Config,
+  request: Request
+): Promise<Record<string, unknown>> => {
+  const token = await acting(
+    env,
+    config,
+    request.headers,
+    "POST",
+    "/xrpc/com.atproto.repo.uploadBlob"
+  );
+  const found = await hostObject(env).find(token.group);
+
+  if (found?.status !== "active") {
+    throw new XrpcError(
+      400,
+      "RepoDeactivated",
+      `${token.group} is deactivated`
+    );
+  }
+
+  const group = groupObject(env, token.group);
+
+  await answered(group.mayUpload(token.grant.member));
+
+  const named = request.headers.get("content-type")?.split(";")[0]?.trim();
+  const mimeType =
+    named === undefined || named === "" ? "application/octet-stream" : named;
+
+  if (!token.permissions.blob(mimeType)) {
+    throw new XrpcError(
+      403,
+      "ScopeMissing",
+      `the token's scope does not hold blob:${mimeType}`
+    );
+  }
+
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > BLOB_UPLOAD_LIMIT) {
+    throw tooLarge();
+  }
+
+  const bytes = new Uint8Array(await request.arrayBuffer());
+
+  if (bytes.length > BLOB_UPLOAD_LIMIT) {
+    throw tooLarge();
+  }
+
+  const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
+
+  await env.BLOBS.put(blobKey(token.group, cid), bytes, {
+    httpMetadata: { contentType: mimeType }
+  });
+  await group.keepUpload(cid, mimeType, bytes.length);
+
+  return {
+    blob: {
+      $type: "blob",
+      ref: { $link: cid },
+      mimeType,
+      size: bytes.length
+    }
+  };
+};

@@ -4,8 +4,10 @@
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
 import { LtHash } from "@atproto/space";
-import { nextRev } from "./repo/engine";
-import { checkPath, encodeRecord, blobRefs, type Write } from "./repo/records";
+import type { BlobRow } from "./blobs";
+import { spaceAt } from "./rbac";
+import { nextRev, type BlobKeeper } from "./repo/engine";
+import { checkPath, encodeRecord, type Made, type Write } from "./repo/records";
 import { blob, integer, text } from "./sql";
 import { invalid, XrpcError } from "./xrpc";
 
@@ -67,19 +69,7 @@ export interface SpaceRecord {
   readonly bytes: Uint8Array<ArrayBuffer>;
 }
 
-/** A write made, as `put`s resolve: a create or an update by what was there, or a delete. */
-export type Made =
-  | {
-      readonly action: "create" | "update";
-      readonly collection: string;
-      readonly rkey: string;
-      readonly value: unknown;
-    }
-  | {
-      readonly action: "delete";
-      readonly collection: string;
-      readonly rkey: string;
-    };
+export type { Made } from "./repo/records";
 
 /** A change to the group's repo in a space, checked and encoded: what each path holds after it, `undefined` for nothing. */
 export interface Prepared {
@@ -151,10 +141,17 @@ const joinRequest = (row: Record<string, SqlStorageValue>): JoinRequest => {
 
 export class Spaces {
   readonly #sql: SqlStorage;
+  readonly #blobs: BlobKeeper;
 
-  constructor(sql: SqlStorage) {
+  constructor(sql: SqlStorage, blobs: BlobKeeper) {
     this.#sql = sql;
+    this.#blobs = blobs;
     sql.exec(SCHEMA);
+  }
+
+  /** The blob `cid`, uploaded here, whether or not a record references it yet. */
+  uploaded(cid: string): BlobRow | undefined {
+    return this.#blobs.uploaded(cid);
   }
 
   /** Makes the space at `uri` under `policy`: refused if it is one already. */
@@ -287,11 +284,7 @@ export class Spaces {
         continue;
       }
 
-      const [unuploaded] = blobRefs(write.value);
-
-      if (unuploaded !== undefined) {
-        throw invalid(`blob ${unuploaded} was not uploaded here`);
-      }
+      this.#blobs.check(spaceAt(space)?.authority ?? "", write.value);
 
       // oxlint-disable-next-line eslint/no-await-in-loop -- each record is hashed in turn, in the batch's order
       const encoded = await encodeRecord(write.collection, write.value);
@@ -321,7 +314,7 @@ export class Spaces {
   /**
    * Keeps `prepared` as one revision of the group's repo in its space: its records, its ops, and its set hash and revision moved. Its commit. Run in the transaction that keeps whatever the writes mean beside them.
    */
-  apply({ space, changes }: Prepared): SpaceCommit {
+  apply({ space, made, changes }: Prepared): SpaceCommit {
     const [row] = this.#sql
       .exec("SELECT rev, state FROM space_repo WHERE space = ?", space)
       .toArray();
@@ -367,6 +360,13 @@ export class Spaces {
       );
     });
 
+    this.#blobs.referenced(
+      space,
+      made.map((write) => [
+        `${write.collection}/${write.rkey}`,
+        write.action === "delete" ? undefined : write.value
+      ])
+    );
     this.#sql.exec(
       "INSERT OR REPLACE INTO space_repo (space, rev, state) VALUES (?, ?, ?)",
       space,

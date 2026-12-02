@@ -31,6 +31,20 @@ export type Write =
       readonly rkey: string;
     };
 
+/** A write made, as `put`s resolve: a create or an update by what was there, or a delete. */
+export type Made =
+  | {
+      readonly action: "create" | "update";
+      readonly collection: string;
+      readonly rkey: string;
+      readonly value: unknown;
+    }
+  | {
+      readonly action: "delete";
+      readonly collection: string;
+      readonly rkey: string;
+    };
+
 /** A record encoded: its CID, and its bytes. */
 export interface Encoded {
   readonly cid: string;

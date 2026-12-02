@@ -9,12 +9,14 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./config";
 import {
   Group,
+  type TokenWrite,
   type GroupView,
   type JoinRequestView,
   type Joined,
   type NewGroup
 } from "./group";
 import type { Committed, Head, NewAccount } from "./repo/engine";
+import { blobKey, Blobs, TEMPORARY_FOR_MS, type BlobRow } from "./blobs";
 import { Repo } from "./repo/engine";
 import {
   GROUP_AUTH_CLIENT,
@@ -36,17 +38,26 @@ export class GroupDO extends DurableObject<Env> {
   readonly #repo: Repo;
   readonly #group: Group;
   readonly #grants: Grants;
+  readonly #blobs: Blobs;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.#repo = new Repo(ctx.storage.sql, (run) =>
-      ctx.storage.transactionSync(run)
+    this.#blobs = new Blobs(ctx.storage.sql);
+    this.#repo = new Repo(
+      ctx.storage.sql,
+      (run) => ctx.storage.transactionSync(run),
+      this.#blobs
     );
     this.#grants = new Grants(ctx.storage.sql);
-    this.#group = new Group(this.#repo, new Spaces(ctx.storage.sql), (run) =>
-      ctx.storage.transactionSync(run)
+    this.#group = new Group(
+      this.#repo,
+      new Spaces(ctx.storage.sql, this.#blobs),
+      (run) => ctx.storage.transactionSync(run),
+      (member) => {
+        this.#putOut(member);
+      }
     );
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
@@ -102,6 +113,47 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
+  /** Ends what someone put out holds of the group beyond its records: every grant they approved. */
+  #putOut(member: string): void {
+    this.#grants.revokeMember(member);
+  }
+
+  /** Deletes the files of blobs no record holds any more, and of uploads no record took within a day: on a failure, the alarm tries again. */
+  async #dropFiles(): Promise<void> {
+    const did = this.#repo.owner();
+
+    if (did === undefined) {
+      return;
+    }
+
+    this.#blobs.sweep(Date.now() - TEMPORARY_FOR_MS);
+
+    try {
+      for (
+        let gone = this.#blobs.gone(BATCH);
+        gone.length > 0;
+        gone = this.#blobs.gone(BATCH)
+      ) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- a batch at a time, each forgotten once its files are gone
+        await this.env.BLOBS.delete(gone.map((cid) => blobKey(did, cid)));
+        this.#blobs.deleted(gone);
+      }
+    } catch (cause) {
+      // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
+      console.error("deleting blobs' files failed", cause);
+      await this.#rearm(Date.now() + RETRY_MS);
+    }
+  }
+
+  /** Sets the alarm for `at`, unless it is set sooner already. */
+  async #rearm(at: number): Promise<void> {
+    const set = await this.ctx.storage.getAlarm();
+
+    if (set === null || set > at) {
+      await this.ctx.storage.setAlarm(at);
+    }
+  }
+
   /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. */
   async #committing<T>(run: () => T | Promise<T>): Promise<T> {
     const done = await this.#serially(async () => {
@@ -111,12 +163,21 @@ export class GroupDO extends DurableObject<Env> {
     });
 
     await this.#deliver();
+    await this.#dropFiles();
 
     return done;
   }
 
+  /** Hands the outbox over, deletes the files owed deletion, and sets itself for the next upload to lapse. */
   override async alarm(): Promise<void> {
     await this.#deliver();
+    await this.#dropFiles();
+
+    const sweep = this.#blobs.nextSweep();
+
+    if (sweep !== undefined) {
+      await this.#rearm(sweep);
+    }
   }
 
   /** Makes the group's account here: its keys, its empty repo, and its first events. */
@@ -146,6 +207,7 @@ export class GroupDO extends DurableObject<Env> {
     await this.#committing(() => {
       this.#group.forget();
       this.#grants.forget();
+      this.#blobs.forget();
     });
   }
 
@@ -251,6 +313,69 @@ export class GroupDO extends DurableObject<Env> {
   /** Ends the grant of the access token hashing to `accessHash`, if there is one. */
   revokeToken(accessHash: string): void {
     this.#grants.revokeToken(accessHash);
+  }
+
+  /** Writes `writes` in the group's `space` as the group with a token `member` approved: as far as its scope reaches, and their roles now let them. The writes as made. */
+  async writeWithToken(
+    member: string,
+    space: string,
+    writes: readonly Write[],
+    token: TokenWrite
+  ): Promise<Answer<readonly Made[]>> {
+    return this.#changing(async () =>
+      this.#group.writeAs(member, space, writes, token)
+    );
+  }
+
+  /** Writes `writes` to the group's public repo as one commit with a token `member` approved, as `Group.writePublic` has it. */
+  async writePublic(
+    member: string,
+    writes: readonly Write[],
+    token: TokenWrite,
+    swaps: {
+      swapCommit?: string | undefined;
+      swapRecord?: string | null | undefined;
+    }
+  ): Promise<Answer<Committed>> {
+    return this.#changing(async () =>
+      this.#group.writePublic(member, writes, token, swaps)
+    );
+  }
+
+  /** Refuses an upload for a member whose roles no longer let them write anything as the group. */
+  mayUpload(member: string): Answer<undefined> {
+    return answerNow(() => {
+      if (!this.#group.writesAnything(member)) {
+        throw new XrpcError(
+          403,
+          "Forbidden",
+          "the member who signed this app in may no longer write anything as the group"
+        );
+      }
+
+      return undefined;
+    });
+  }
+
+  /** Keeps an upload, its file already in R2, until a record takes it or a day passes. */
+  async keepUpload(cid: string, mimeType: string, size: number): Promise<void> {
+    this.#blobs.upload(cid, mimeType, size, Date.now());
+
+    const sweep = this.#blobs.nextSweep();
+
+    if (sweep !== undefined) {
+      await this.#rearm(sweep);
+    }
+  }
+
+  /** The blob `cid`, if a record in `space` (`""`, the public repo) references it. */
+  blob(space: string, cid: string): BlobRow | undefined {
+    return this.#blobs.held(space, cid);
+  }
+
+  /** The blobs records in `space` reference, after `cursor`. */
+  listBlobs(space: string, cursor: string, limit: number): string[] {
+    return this.#blobs.list(space, cursor, limit);
   }
 
   async requestJoin(

@@ -171,12 +171,30 @@ const target = (
     ...(action === "read" || action === "read_self" ? {} : { collection })
   }) as unknown as SpacePermissionMatch;
 
+/** Whether a blob scope among `held` takes uploads of `accept`, a type or a pattern of them: one naming it, or a pattern holding it. */
+const takes = (held: readonly string[], accept: string): boolean =>
+  held.some((scope) =>
+    (BlobPermission.fromString(scope)?.accept ?? []).some((pattern) => {
+      const kind = pattern.endsWith("/*") ? pattern.slice(0, -1) : undefined;
+
+      return (
+        pattern === "*/*" ||
+        pattern === accept ||
+        (kind !== undefined && accept.startsWith(kind))
+      );
+    })
+  );
+
 /** What a set of scopes, for a group, lets their holder do: write a collection's records in the group's repo, and read, write or manage in a space. */
 export class Permissions {
   readonly #spaces: readonly SpacePermission[];
   readonly #repos: readonly RepoPermission[];
+  readonly #blobs: readonly string[];
 
   constructor(scopes: readonly string[], group: string) {
+    this.#blobs = scopes.filter(
+      (scope) => BlobPermission.fromString(scope) !== null
+    );
     this.#spaces = scopes.flatMap((scope) => spaceScope(scope, group) ?? []);
     this.#repos = scopes.flatMap(
       (scope) => RepoPermission.fromString(scope) ?? []
@@ -202,6 +220,11 @@ export class Permissions {
     return this.#spaces.some((scope) => scope.matches(asked));
   }
 
+  /** May they upload a file of type `mime`? */
+  blob(mime: string): boolean {
+    return takes(this.#blobs, mime);
+  }
+
   /** May they `action` a `collection` record in the group's repo? */
   repo(collection: string, action: string): boolean {
     return this.#repos.some(
@@ -211,20 +234,6 @@ export class Permissions {
     );
   }
 }
-
-/** Whether a blob scope among `held` takes uploads of `accept`, a type or a pattern of them: one naming it, or a pattern holding it. */
-const takes = (held: readonly string[], accept: string): boolean =>
-  held.some((scope) =>
-    (BlobPermission.fromString(scope)?.accept ?? []).some((pattern) => {
-      const kind = pattern.endsWith("/*") ? pattern.slice(0, -1) : undefined;
-
-      return (
-        pattern === "*/*" ||
-        pattern === accept ||
-        (kind !== undefined && accept.startsWith(kind))
-      );
-    })
-  );
 
 /** `scope` as written for comparison: `self` made `group`, then as `@atproto/oauth-scopes` writes it. */
 const written = (scope: string, group: string): string =>

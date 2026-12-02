@@ -24,6 +24,18 @@ import {
   type Asking
 } from "./membership";
 import { recordJson } from "./repo/records";
+import {
+  repoApplyWrites,
+  repoCreateRecord,
+  repoDeleteRecord,
+  repoPutRecord,
+  spaceApplyWrites,
+  spaceCreateRecord,
+  spaceDeleteRecord,
+  spacePutRecord,
+  uploadBlob
+} from "./token-writes";
+import { blobKey } from "./blobs";
 import { failure, invalid, page, param, repoNotFound, XrpcError } from "./xrpc";
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -289,6 +301,44 @@ const queries: Readonly<Record<string, Method>> = {
     );
   },
 
+  // A file a record of the group's public repo references: never one only a space's records do, which a credential reads.
+  "com.atproto.sync.getBlob": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    const { did } = await groupNamed(c, param(params, "did"));
+    const cid = param(params, "cid");
+    const held = await groupObject(c.env, did).blob("", cid);
+    const file =
+      held === undefined ? null : await c.env.BLOBS.get(blobKey(did, held.cid));
+
+    if (held === undefined || file === null) {
+      throw new XrpcError(400, "BlobNotFound", `no blob ${cid} here`);
+    }
+
+    return new Response(file.body, {
+      headers: {
+        "content-type": held.mimeType,
+        "content-length": String(held.size),
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox"
+      }
+    });
+  },
+
+  "com.atproto.sync.listBlobs": async (c) => {
+    const params = new URL(c.req.url).searchParams;
+    const { did } = await groupNamed(c, param(params, "did"));
+    const limit = page(params, 500, 1000);
+    const cids = await groupObject(c.env, did).listBlobs(
+      "",
+      params.get("cursor") ?? "",
+      limit
+    );
+
+    return c.json(
+      paged({ cids }, cids.length === limit ? cids.at(-1) : undefined)
+    );
+  },
+
   "com.atproto.sync.subscribeRepos": async (c) =>
     hostObject(c.env).fetch(c.req.raw),
 
@@ -386,6 +436,49 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.denyJoinRequest": async (c, config) =>
     c.json(await denyJoinRequest(asking(c, config), await input(c))),
+
+  "com.atproto.space.createRecord": async (c, config) =>
+    c.json(
+      await spaceCreateRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.space.putRecord": async (c, config) =>
+    c.json(
+      await spacePutRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.space.deleteRecord": async (c, config) =>
+    c.json(
+      await spaceDeleteRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.space.applyWrites": async (c, config) =>
+    c.json(
+      await spaceApplyWrites(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.createRecord": async (c, config) =>
+    c.json(
+      await repoCreateRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.putRecord": async (c, config) =>
+    c.json(
+      await repoPutRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.deleteRecord": async (c, config) =>
+    c.json(
+      await repoDeleteRecord(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.applyWrites": async (c, config) =>
+    c.json(
+      await repoApplyWrites(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.uploadBlob": async (c, config) =>
+    c.json(await uploadBlob(c.env, config, c.req.raw)),
 
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
     c.json(await notifyRepoUpdate(asking(c, config), await input(c)))

@@ -3,7 +3,7 @@
  *
  * Adapted from Cirrus's `packages/pds/src/repo/engine.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): one engine owning the signing key and every write, at most 200 ops a commit, each op's `prev`, and a commit's CAR slice holding the new blocks and the covering proof of each changed path (sync 1.1). Changed here: built on `@atcute/mst` rather than `@atproto/repo`'s `Repo`; records kept by path, as the reference group host keeps them, with their existence and `$type` checked as it checks them; and a commit's event written to an outbox in the same transaction as the commit, for the host's Durable Object to sequence (`GroupDO`), rather than sequenced here.
  */
-import { encode, toBytes, type CidLink } from "@atcute/cbor";
+import { decode, encode, toBytes, type CidLink } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
 import { Secp256k1PrivateKey } from "@atcute/crypto";
 import {
@@ -25,13 +25,14 @@ import {
   type Unsequenced
 } from "../events";
 import { checkRecord } from "../lexicons";
-import { invalid } from "../xrpc";
+import { invalid, XrpcError } from "../xrpc";
 import { writeCar } from "./car";
 import {
   blobRefs,
   checkPath,
   encodeRecord,
   type Encoded,
+  type Made,
   type Write
 } from "./records";
 import { blob, integer, text } from "../sql";
@@ -106,6 +107,36 @@ export interface Committed {
   }>;
 }
 
+/** What a commit's writes ask of the repo as it stands, and of whoever makes them. */
+export interface WriteOptions {
+  /** The commit the repo must be at. */
+  readonly swapCommit?: string | undefined;
+  /** The record the first write's path must hold, by CID, or `null` for none. */
+  readonly swapRecord?: string | null | undefined;
+  /** Deletes of what isn't there make no change, rather than being refused. */
+  readonly ensure?: boolean | undefined;
+  /** Asked of the writes as they will be made, `put`s resolved, before anything is kept: refuses by throwing. */
+  readonly allow?: ((made: readonly Made[]) => void) | undefined;
+}
+
+/** Where a repo's records' blobs are checked and kept track of. */
+export interface BlobKeeper {
+  /** Refuses a record whose blobs were not uploaded to `did`. */
+  check(did: string, value: unknown): void;
+  /** The blob `cid`, if it was uploaded. */
+  uploaded(
+    cid: string
+  ): { cid: string; mimeType: string; size: number } | undefined;
+  /** Keeps what each changed path references now, in the commit's transaction. */
+  referenced(
+    space: string,
+    changed: Iterable<readonly [path: string, value: unknown]>
+  ): void;
+}
+
+const invalidSwap = (message: string): XrpcError =>
+  new XrpcError(400, "InvalidSwap", message);
+
 /** An event not yet handed to the host to sequence. */
 export interface Pending extends Unsequenced {
   readonly id: number;
@@ -165,11 +196,17 @@ const coveringProof = async (
 export class Repo {
   readonly #sql: SqlStorage;
   readonly #transaction: <T>(run: () => T) => T;
+  readonly #blobs: BlobKeeper;
   #key: Secp256k1PrivateKey | undefined;
 
-  constructor(sql: SqlStorage, transaction: <T>(run: () => T) => T) {
+  constructor(
+    sql: SqlStorage,
+    transaction: <T>(run: () => T) => T,
+    blobs: BlobKeeper
+  ) {
     this.#sql = sql;
     this.#transaction = transaction;
+    this.#blobs = blobs;
     sql.exec(SCHEMA);
   }
 
@@ -380,7 +417,10 @@ export class Repo {
   /**
    * Makes `writes` as one signed commit, and its `#commit` event, in one transaction. A create must find its path free, and an update or a delete must find a record there, as the writes before it in the batch leave the repo.
    */
-  async write(writes: readonly Write[]): Promise<Committed> {
+  async write(
+    writes: readonly Write[],
+    { swapCommit, swapRecord, ensure = false, allow }: WriteOptions = {}
+  ): Promise<Committed> {
     const account = this.account();
     const head = this.head();
 
@@ -390,6 +430,10 @@ export class Repo {
 
     if (writes.length === 0 || writes.length > MAX_OPS_PER_COMMIT) {
       throw invalid(`a commit is 1 to ${String(MAX_OPS_PER_COMMIT)} writes`);
+    }
+
+    if (swapCommit !== undefined && swapCommit !== head.cid) {
+      throw invalidSwap(`the repo is not at ${swapCommit}`);
     }
 
     // What the batch leaves at each path it touches: the record put, or `undefined` for none.
@@ -402,6 +446,17 @@ export class Repo {
     const put: Encoded[] = [];
     const at = (path: string): string | undefined =>
       changed.has(path) ? changed.get(path)?.cid : this.#cidAt(path);
+    // The writes as they will be made, for `allow`: a put that changes nothing among them, as it is asked for.
+    const made: Made[] = [];
+    const [first] = writes;
+
+    if (
+      swapRecord !== undefined &&
+      first !== undefined &&
+      (at(`${first.collection}/${first.rkey}`) ?? null) !== swapRecord
+    ) {
+      throw invalidSwap("the record is not the one swapped");
+    }
 
     for (const write of writes) {
       const path = checkPath(write.collection, write.rkey);
@@ -409,6 +464,10 @@ export class Repo {
 
       if (write.action === "create" && prev !== undefined) {
         throw invalid(`there is a record already at ${path}`);
+      }
+
+      if (write.action === "delete" && prev === undefined && ensure) {
+        continue;
       }
 
       if (
@@ -419,6 +478,7 @@ export class Repo {
       }
 
       if (write.action === "delete") {
+        made.push(write);
         changed.set(path, undefined);
         ops.push({
           action: "delete",
@@ -429,12 +489,14 @@ export class Repo {
         continue;
       }
 
-      // A record may reference only blobs uploaded to its account, and no route uploads one yet.
-      const [unuploaded] = blobRefs(write.value);
-
-      if (unuploaded !== undefined) {
-        throw invalid(`blob ${unuploaded} was not uploaded to ${account.did}`);
-      }
+      made.push({
+        action: prev === undefined ? "create" : "update",
+        collection: write.collection,
+        rkey: write.rkey,
+        value: write.value
+      });
+      // A record may reference only blobs uploaded to its account.
+      this.#blobs.check(account.did, write.value);
 
       // A record of the group's own collections is kept only as its lexicon describes it.
       checkRecord(write.collection, write.value);
@@ -460,6 +522,8 @@ export class Repo {
         ...(prev !== undefined && { prev: link(prev) })
       });
     }
+
+    allow?.(made);
 
     if (ops.length === 0) {
       return { cid: head.cid, rev: head.rev, ops: [] };
@@ -520,7 +584,14 @@ export class Repo {
         ])
       ),
       ops,
-      blobs: [],
+      // The blobs the commit's new records reference.
+      blobs: [
+        ...new Set(
+          [...changed.values()].flatMap((record) =>
+            record === undefined ? [] : blobRefs(decode(record.bytes))
+          )
+        )
+      ].map(link),
       prevData: link(head.data),
       rebase: false,
       tooBig: false,
@@ -568,6 +639,14 @@ export class Repo {
         commit.block
       );
       this.queue([event]);
+
+      this.#blobs.referenced(
+        "",
+        [...changed].map(([path, record]) => [
+          path,
+          record === undefined ? undefined : decode(record.bytes)
+        ])
+      );
     });
 
     return {

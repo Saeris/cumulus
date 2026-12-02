@@ -5,6 +5,7 @@
  */
 import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
+import type { BlobRow } from "./blobs";
 import { memberEntry } from "./events";
 import { checkRecord } from "./lexicons";
 import {
@@ -39,10 +40,10 @@ import {
   type Grant,
   type Writes
 } from "./rbac";
-import type { Repo } from "./repo/engine";
+import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
 import { manageScope, ownScopes, scopesFor } from "./group-tokens";
-import { covers, expanded } from "./scopes";
+import { covers, expanded, Permissions } from "./scopes";
 import {
   holdsAnything,
   type JoinRequest,
@@ -50,6 +51,14 @@ import {
   type Spaces
 } from "./spaces";
 import { invalid, XrpcError } from "./xrpc";
+
+/** The kinds of image a group's avatar may be, and the most it may be, as its about record's lexicon has it. */
+const PROFILE_IMAGES: readonly string[] = [
+  "image/png",
+  "image/jpeg",
+  "image/webp"
+];
+const AVATAR_AT_MOST = 2_000_000;
 
 /** The record a space's policy is published as, in the group's repo there. */
 export const PUBLISHED = "com.atproto.space.policy";
@@ -125,6 +134,28 @@ const bad = (error: string, message: string): XrpcError =>
 const forbidden = (message: string): XrpcError =>
   new XrpcError(403, "Forbidden", message);
 
+/** A token's scope lacks what a write asks: `scope`, the narrowest that would hold it. */
+const scopeMissing = (scope: string): XrpcError =>
+  new XrpcError(
+    403,
+    "ScopeMissing",
+    `the token's scope does not hold ${scope}`
+  );
+
+/** The member who approved a token may no longer write `name` as the group. */
+const noLonger = (name: string): XrpcError =>
+  forbidden(
+    `the member who signed this app in may no longer write ${name} as the group`
+  );
+
+/** What a token lets its holder do, and who approved it: what a write with it is asked of besides the member's current roles. */
+export interface TokenWrite {
+  /** The token's scope, as granted. */
+  readonly scope: string;
+  /** Deletes of what isn't there change nothing, as `deleteRecord` and `putRecord` make them. */
+  readonly ensure?: boolean | undefined;
+}
+
 export const groupNotFound = (): XrpcError =>
   bad("GroupNotFound", "no such group here");
 
@@ -198,7 +229,10 @@ export interface GroupView {
 /**
  * Refuses a write of the group's own records in its meta or members space that the host should not keep: its about record (with a name, a website on the web, and no picture but one of its own uploads, which no route makes yet), config (with a join policy the host knows) and labeler, each kept at `self` and never deleted; a rule with a title, at a TID, so that a label citing it keeps its URI however it changes.
  */
-const face = (write: Made): void => {
+const face = (
+  write: Made,
+  uploaded: (cid: string) => BlobRow | undefined
+): void => {
   const name = write.collection.slice(NS.length + 1);
   const value = write.action === "delete" ? undefined : write.value;
 
@@ -228,10 +262,23 @@ const face = (write: Made): void => {
         throw invalid("website is an http or https address");
       }
 
-      if (field(value, "avatar") !== undefined) {
-        throw invalid(
-          "avatar is a PNG, JPEG or WebP image of at most 2000000 bytes, as the group's uploadBlob answered it"
-        );
+      const avatar = field(value, "avatar");
+
+      if (avatar !== undefined) {
+        const cid = field(field(avatar, "ref"), "$link");
+        const kept = typeof cid === "string" ? uploaded(cid) : undefined;
+
+        if (
+          kept === undefined ||
+          !PROFILE_IMAGES.includes(kept.mimeType) ||
+          kept.size > AVATAR_AT_MOST ||
+          field(avatar, "mimeType") !== kept.mimeType ||
+          field(avatar, "size") !== kept.size
+        ) {
+          throw invalid(
+            "avatar is a PNG, JPEG or WebP image of at most 2000000 bytes, as the group's uploadBlob answered it"
+          );
+        }
       }
     }
 
@@ -295,17 +342,32 @@ const base = (group: string, handle: string): Record<string, unknown> => ({
 });
 
 /**
- * Refuses a write the host would not keep, of the group's own meta or members space: in the meta space, its about record and config; in the members space, its rules, labeler, roles and memberships; never a space's published policy, nor the group's index of its spaces, which change only through the host's own methods. Labels come with moderation, which this host doesn't have yet.
+ * Refuses a write the host would not keep, of the group's own meta or members space: in the meta space, of the group's own collections, its about record and config (and whatever the space's policy lets a role write of other apps' collections); in the members space, its rules, labeler, roles and memberships; never a space's published policy, nor the group's index of its spaces, which change only through the host's own methods. Labels come with moderation, which this host doesn't have yet.
  */
-const guard = (group: string, space: string, writes: readonly Made[]): void => {
-  const allowed =
-    space === metaSpace(group)
-      ? ["about", "config"].map(collection)
-      : space === membersSpace(group)
-        ? ["rule", "labeler", "role", "membership"].map(collection)
-        : undefined;
+const guard = (
+  group: string,
+  space: string,
+  writes: readonly Made[],
+  uploaded: (cid: string) => BlobRow | undefined
+): void => {
+  const meta = space === metaSpace(group);
+  const allowed = meta
+    ? ["about", "config"].map(collection)
+    : space === membersSpace(group)
+      ? ["rule", "labeler", "role", "membership"].map(collection)
+      : undefined;
 
   for (const write of writes) {
+    // Apps may publish modality-specific info about the group in its meta space, as the spec has it (where the reference refuses any collection there but its own): a collection outside the group's own namespace, as its policy lets a role write it.
+    if (
+      meta &&
+      !write.collection.startsWith(`${NS}.`) &&
+      write.collection !== LABEL &&
+      write.collection !== PUBLISHED
+    ) {
+      continue;
+    }
+
     if (write.collection === LABEL) {
       throw invalid(
         "labels are not written here yet: they come with the host's moderation"
@@ -323,7 +385,7 @@ const guard = (group: string, space: string, writes: readonly Made[]): void => {
     }
 
     if (allowed !== undefined) {
-      face(write);
+      face(write, uploaded);
     }
   }
 };
@@ -332,11 +394,19 @@ export class Group {
   readonly #repo: Repo;
   readonly #spaces: Spaces;
   readonly #transaction: <T>(run: () => T) => T;
+  readonly #putOut: (member: string) => void;
 
-  constructor(repo: Repo, spaces: Spaces, transaction: <T>(run: () => T) => T) {
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. */
+  constructor(
+    repo: Repo,
+    spaces: Spaces,
+    transaction: <T>(run: () => T) => T,
+    putOut: (member: string) => void
+  ) {
     this.#repo = repo;
     this.#spaces = spaces;
     this.#transaction = transaction;
+    this.#putOut = putOut;
   }
 
   /** The group's DID and handle: a group here, made whole, or `GroupNotFound`. */
@@ -573,7 +643,8 @@ export class Group {
   async writeAs(
     member: string,
     space: string,
-    writes: readonly Write[]
+    writes: readonly Write[],
+    token?: TokenWrite
   ): Promise<readonly Made[]> {
     const group = this.#active();
     const policy = this.policy(space);
@@ -584,9 +655,36 @@ export class Group {
     }
 
     const members = space === membersSpace(group);
+    const permissions =
+      token === undefined
+        ? undefined
+        : new Permissions(token.scope.split(" "), group);
+    // A delete of what isn't there, with `ensure`, is no write at all.
+    const asked =
+      token?.ensure === true
+        ? writes.filter(
+            (write) =>
+              write.action !== "delete" ||
+              this.#spaces.record(space, write.collection, write.rkey) !==
+                undefined
+          )
+        : writes;
 
-    return this.#write(group, space, writes, {
+    if (asked.length === 0) {
+      return [];
+    }
+
+    return this.#write(group, space, asked, {
       allow: (made) => {
+        // What the token's scope holds first, as the reference asks it; then what the member's roles hold now.
+        for (const write of permissions === undefined ? [] : made) {
+          if (!permissions?.space(at, write.collection, write.action)) {
+            throw scopeMissing(
+              `space:${at.spaceType}?collection=${write.collection}&action=${write.action}`
+            );
+          }
+        }
+
         const roles = this.roles(group, member);
         const granted = this.grants(group);
         const writable: Writes = policy.writes(roles);
@@ -612,13 +710,15 @@ export class Group {
               : mayWrite(ours, write.collection, write.action);
 
           if (!still) {
-            throw forbidden(
-              `${member} may not write ${write.collection} as the group`
-            );
+            throw token === undefined
+              ? forbidden(
+                  `${member} may not write ${write.collection} as the group`
+                )
+              : noLonger(write.collection);
           }
         }
 
-        guard(group, space, made);
+        guard(group, space, made, (cid) => this.#spaces.uploaded(cid));
 
         for (const write of made) {
           if (write.action !== "delete") {
@@ -651,6 +751,7 @@ export class Group {
           const did = rkeyDid(write.rkey);
 
           if (write.action === "delete") {
+            this.#putOut(did);
             this.#pruneWriter(group, did, true);
           } else {
             this.#spaces.decide(did);
@@ -739,6 +840,99 @@ export class Group {
       collections: [...published, ...[...own.keys()].toSorted()],
       repoCollections: published
     };
+  }
+
+  /** The kinds of record a holder of `roles` may write as the group in any of its spaces, by their policies, and so publish in its repo, each with the writes they may make of it: `*` for any kind. */
+  #publishable(roles: readonly string[]): Writes {
+    const out: Writes = new Map();
+
+    for (const uri of this.#spaces.uris()) {
+      for (const [name, actions] of this.policy(uri)?.writes(roles) ?? []) {
+        out.set(name, new Set([...(out.get(name) ?? []), ...actions]));
+      }
+    }
+
+    return out;
+  }
+
+  /** Whether `member`'s roles still let them write anything as the group: what an upload for its records needs. */
+  writesAnything(member: string): boolean {
+    const group = this.#active();
+    const roles = this.roles(group, member);
+    const granted = this.grants(group);
+
+    return (
+      repoCollectionsFor(granted, roles).length > 0 ||
+      actionsFor(granted, roles).includes("group.configure") ||
+      this.#publishable(roles).size > 0 ||
+      membersWrites(granted, roles, group).size > 0 ||
+      metaWrites(granted, roles, group).size > 0
+    );
+  }
+
+  /**
+   * Makes `writes` to the group's public repo as one commit, with a token `member` approved, as the reference's token writes do: each as far as the token's scope reaches (`repo:`), and as the member's roles now let them publish it, by their roles' `repo:` permissions or what they may write as the group in any of its spaces. The group's declaration is kept at `self`, and only while anyone may read its meta space.
+   */
+  async writePublic(
+    member: string,
+    writes: readonly Write[],
+    token: TokenWrite,
+    swaps: {
+      swapCommit?: string | undefined;
+      swapRecord?: string | null | undefined;
+    }
+  ): Promise<Committed> {
+    const group = this.#active();
+    const permissions = new Permissions(token.scope.split(" "), group);
+
+    return this.#repo.write(writes, {
+      ...swaps,
+      ensure: token.ensure,
+      allow: (made) => {
+        const roles = this.roles(group, member);
+        const granted = this.grants(group);
+        const repo = repoCollectionsFor(granted, roles);
+        const publishable = this.#publishable(roles);
+
+        for (const write of made) {
+          if (!permissions.repo(write.collection, write.action)) {
+            throw scopeMissing(
+              `repo:${write.collection}?action=${write.action}`
+            );
+          }
+
+          if (
+            !repo.includes("*") &&
+            !repo.includes(write.collection) &&
+            !mayWrite(publishable, write.collection, write.action)
+          ) {
+            throw noLonger(write.collection);
+          }
+
+          this.#declaration(group, write);
+        }
+      }
+    });
+  }
+
+  /** Refuses the group's declaration but at `self`, or while not everyone may read its meta space. */
+  #declaration(group: string, write: Made): void {
+    if (write.collection !== collection("declaration")) {
+      return;
+    }
+
+    if (write.rkey !== "self") {
+      throw invalid(`${write.collection} is kept at self`);
+    }
+
+    if (
+      write.action !== "delete" &&
+      this.policy(metaSpace(group))?.publicRead !== true
+    ) {
+      throw invalid(
+        "a group is declared only while anyone may read its meta space"
+      );
+    }
   }
 
   // ── Joining and leaving ────────────────────────────────────────────
@@ -934,6 +1128,7 @@ export class Group {
       ],
       {
         meaning: () => {
+          this.#putOut(me);
           this.#pruneWriter(group, me, true);
         }
       }
