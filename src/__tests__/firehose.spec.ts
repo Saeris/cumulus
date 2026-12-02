@@ -21,6 +21,12 @@ import {
   ReadonlyMemoryBlockStore
 } from "@atcute/mst";
 import * as TID from "@atcute/tid";
+import {
+  readCarWithRoot,
+  verifyProofs,
+  verifyRecords,
+  verifyRepoCar
+} from "@atproto/repo";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Committed } from "../repo/engine";
 import type { Write } from "../repo/records";
@@ -522,6 +528,87 @@ describe("the host's commits", () => {
         expect(after.cid).toBe(before.cid);
       }
     );
+    it("is checked as atproto's own implementation checks a repo: the whole repo, a record's proof, and each commit's ops", async () => {
+      // An implementation of another family than the engine's (`@atproto/repo`, where the engine is on `@atcute/mst`): what it accepts, any relay does.
+      const signingKey = `did:key:${getAtprotoVerificationMaterial(doc)!.publicKeyMultibase}`;
+      const subscription = await subscribe(sandbox);
+      const committed = await write([
+        {
+          action: "create",
+          collection: "com.example.proof",
+          rkey: "checked",
+          value: { ...note("Checked"), $type: "com.example.proof" }
+        },
+        {
+          action: "create",
+          collection: "com.example.proof",
+          rkey: "gone",
+          value: { ...note("Gone"), $type: "com.example.proof" }
+        },
+        { action: "delete", collection: "com.example.proof", rkey: "gone" }
+      ]);
+      const [frame] = await frames(subscription, 1);
+
+      subscription.close();
+
+      const body = frame!.body as unknown as CommitBody;
+      const blocks = new Uint8Array(fromBytes(body.blocks));
+      const { blocks: held } = await readCarWithRoot(blocks);
+      const cidOf = (link: string) =>
+        [...held.keys()].find((cid) => cid.toString() === link) ?? null;
+      // What the commit leaves at each path it touched: the last op's record there, or none.
+      const after = new Map(body.ops.map(({ path, cid }) => [path, cid]));
+      const { verified, unverified } = await verifyProofs(
+        blocks,
+        [...after].map(([path, cid]) => {
+          const [collection = "", rkey = ""] = path.split("/");
+
+          return {
+            collection,
+            rkey,
+            cid: cid === null ? null : cidOf(cid.$link)
+          };
+        }),
+        did,
+        signingKey
+      );
+
+      expect(body.rev).toBe(committed.rev);
+      expect(unverified).toEqual([]);
+      // Its records proven there, and the one it took back proven absent.
+      expect(verified.map(({ rkey, cid }) => [rkey, cid === null])).toEqual([
+        ["checked", false],
+        ["gone", true]
+      ]);
+
+      const repo = new Uint8Array(
+        await (
+          await sandbox.fetch(`/xrpc/com.atproto.sync.getRepo?did=${did}`)
+        ).arrayBuffer()
+      );
+      const whole = await verifyRepoCar(repo, did, signingKey);
+
+      expect(whole.commit.rev).toBe(committed.rev);
+      expect(
+        whole.creates.map(({ collection, rkey }) => `${collection}/${rkey}`)
+      ).toContain("com.example.proof/checked");
+
+      const proof = new Uint8Array(
+        await (
+          await sandbox.fetch(
+            `/xrpc/com.atproto.sync.getRecord?did=${did}&collection=com.example.proof&rkey=checked`
+          )
+        ).arrayBuffer()
+      );
+
+      await expect(verifyRecords(proof, did, signingKey)).resolves.toEqual([
+        expect.objectContaining({
+          collection: "com.example.proof",
+          rkey: "checked",
+          record: { ...note("Checked"), $type: "com.example.proof" }
+        })
+      ]);
+    });
   });
 
   describe("handing events to the host", () => {

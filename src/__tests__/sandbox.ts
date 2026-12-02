@@ -90,10 +90,14 @@ export interface SandboxOptions {
   readonly accounts: readonly string[];
   /** Who the host starts groups for, by name: anyone when left out. */
   readonly founders?: readonly string[];
+  /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
+  readonly entry?: string;
 }
 
-/** The Worker bundled as it deploys, into a directory of its own. */
-const bundle = async (): Promise<{ dir: string; entry: string }> => {
+/** The Worker bundled as it deploys, from `main` if given, into a directory of its own. */
+const bundle = async (
+  main?: string
+): Promise<{ dir: string; entry: string }> => {
   const dir = await mkdtemp(join(tmpdir(), "flock-"));
 
   await run(
@@ -101,6 +105,7 @@ const bundle = async (): Promise<{ dir: string; entry: string }> => {
     [
       join(ROOT, "node_modules/wrangler/bin/wrangler.js"),
       "deploy",
+      ...(main === undefined ? [] : [join(ROOT, main)]),
       "--dry-run",
       "--config",
       join(ROOT, "wrangler.jsonc"),
@@ -121,7 +126,8 @@ const bundle = async (): Promise<{ dir: string; entry: string }> => {
 
 export const startSandbox = async ({
   accounts: names,
-  founders
+  founders,
+  entry: main
 }: SandboxOptions): Promise<Sandbox> => {
   const terrarium = await createTerrarium();
   const accounts: Record<string, Account> = {};
@@ -133,7 +139,7 @@ export const startSandbox = async ({
 
   const rotation = await Secp256k1PrivateKeyExportable.createKeypair();
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
-  const { dir, entry } = await bundle();
+  const { dir, entry } = await bundle(main);
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
   const {

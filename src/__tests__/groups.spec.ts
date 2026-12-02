@@ -16,6 +16,7 @@ import { compileLexicons, type LexiconDoc } from "@saeris/valicon";
 import { mount } from "@saeris/terrarium/miniflare";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { accountEvent } from "../events";
 import createGroupLexicon from "../../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../../lexicons/org/atgrp/internal/defs.json";
 import describeServerLexicon from "../../lexicons/upstream/com/atproto/server/describeServer.json";
@@ -511,6 +512,67 @@ describe("the host", () => {
       });
 
       expect(made.status).toBe(200);
+    });
+  });
+
+  describe("a group switched off", () => {
+    it("is read as switched off until it is on again, as its #account events say", async () => {
+      const response = await createGroup(sandbox, sandbox.accounts["alice"]!, {
+        handle: `paused${HANDLE_DOMAIN}`,
+        displayName: "Paused"
+      });
+      const { did } = await response.json<{ did: string }>();
+      /** Hands the host an event of the group's, as its object would: past any id it has handed over. */
+      const status = async (id: number, to?: "deactivated"): Promise<void> => {
+        const { kind, body } = accountEvent(did, new Date().toISOString(), to);
+
+        await sandbox.call("HOST", "host", "ingest", did, [{ id, kind, body }]);
+      };
+      const read = async (nsid: string, params: Record<string, string>) => {
+        const answer = await xrpc(sandbox, nsid, params);
+
+        return {
+          status: answer.status,
+          body: await answer.json<Record<string, unknown>>()
+        };
+      };
+
+      // Nothing switches a group off yet (deactivateGroup is a later slice's): the event it will hand over, by hand.
+      await status(1_000_000, "deactivated");
+      await expect(
+        read("com.atproto.repo.getRecord", {
+          repo: did,
+          collection: "org.atgrp.declaration",
+          rkey: "self"
+        })
+      ).resolves.toEqual({
+        status: 400,
+        body: { error: "RepoDeactivated", message: `${did} is deactivated` }
+      });
+      await expect(
+        read("com.atproto.sync.getRepo", { did })
+      ).resolves.toMatchObject({ body: { error: "RepoDeactivated" } });
+      // Its status is still said, for a relay to know why.
+      await expect(
+        read("com.atproto.sync.getRepoStatus", { did })
+      ).resolves.toEqual({
+        status: 200,
+        body: { did, active: false, status: "deactivated" }
+      });
+
+      const { repos } = (await read("com.atproto.sync.listRepos", {})).body as {
+        repos: { did: string }[];
+      };
+
+      expect(repos.find((repo) => repo.did === did)).toMatchObject({
+        active: false,
+        status: "deactivated"
+      });
+
+      await status(1_000_001);
+      await expect(
+        read("com.atproto.sync.getRepoStatus", { did })
+      ).resolves.toMatchObject({ body: { did, active: true } });
     });
   });
 
