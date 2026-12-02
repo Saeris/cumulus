@@ -4205,7 +4205,7 @@ __metadata:
     "@getcirrus/oauth-provider": "npm:0.8.0"
     "@getcirrus/spaces": "npm:0.3.0"
     "@saeris/configs": "npm:^1.7.0"
-    "@saeris/terrarium": "npm:0.7.0"
+    "@saeris/terrarium": "npm:0.8.0"
     "@saeris/valicon": "npm:^0.4.0"
     "@types/node": "npm:^26.6.6"
     hono: "npm:^4.13.23"
@@ -4224,9 +4224,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@saeris/terrarium@npm:0.7.0":
-  version: 0.7.0
-  resolution: "@saeris/terrarium@npm:0.7.0"
+"@saeris/terrarium@npm:0.8.0":
+  version: 0.8.0
+  resolution: "@saeris/terrarium@npm:0.8.0"
   dependencies:
     "@atcute/car": "npm:6.1.1"
     "@atcute/cbor": "npm:^2.3.8"
@@ -4262,7 +4262,7 @@ __metadata:
       optional: true
   bin:
     terrarium: dist/cli.mjs
-  checksum: 10/d35756fd4948e7c1b3981091f6239c8caf291b7d01a47032775fea57d1007d64cf7f8851526240e150c69552307fb04fb321aa1761050341d020a1753204fa8a
+  checksum: 10/32701f8fd0a154991122c8c4bf1d89871dfe97cf91fe38c857b781377915321cbc14c6c343cf85da498d87117849fc02ac20b42901a88832879d5e7d5156d91e
   languageName: node
   linkType: hard
 

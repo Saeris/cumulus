@@ -1,4 +1,4 @@
-import type { Account } from "@saeris/terrarium";
+import { membersSpace as membersOf, type Account } from "@saeris/terrarium";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
@@ -23,8 +23,6 @@ let dave: Account;
 let erin: Account;
 let group: string;
 
-const membersOf = (did: string): string =>
-  `at:space/${did}/org.atgrp.members/self`;
 const metaOf = (did: string): string => `at:space/${did}/org.atgrp.meta/self`;
 
 /** Fails unless `body` is what `nsid`'s lexicon (the standard's, for `com.atproto.*`) says it answers. */

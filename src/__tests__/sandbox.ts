@@ -10,7 +10,9 @@ import { decode, decodeFirst } from "@atcute/cbor";
 import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
 import {
   createTerrarium,
+  serviceAuth as signedFor,
   type Account,
+  type GroupHostClient,
   type Terrarium
 } from "@saeris/terrarium";
 import { mount, outbound } from "@saeris/terrarium/miniflare";
@@ -271,56 +273,23 @@ export const startSandbox = async ({
   };
 };
 
-/** A session at `account`'s own PDS, signed in with its password. */
-const session = async (
-  terrarium: Terrarium,
-  account: Account
-): Promise<string> => {
-  const response = await terrarium.fetch(
-    new Request(`${account.endpoint}/xrpc/com.atproto.server.createSession`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        identifier: account.did,
-        password: account.password
-      })
-    })
-  );
-  const { accessJwt } = await response.json<{ accessJwt: string }>();
-
-  return accessJwt;
-};
-
-/** Service auth for `lxm` at `aud`, as `account`'s own PDS signs it for them. */
-export const serviceAuth = async (
+/** The host as Terrarium's group helpers reach it, through the sandbox: at its address, with `aud` as the audience of the service auth they sign for it. */
+export const hostClient = (
   { terrarium }: Sandbox,
+  aud = SERVICE_DID
+): GroupHostClient => ({
+  fetch: async (request) => terrarium.fetch(request),
+  host: HOST_URL,
+  did: aud
+});
+
+/** Service auth for `lxm` at `aud`, as `account`'s own PDS signs it for them: Terrarium's `serviceAuth`. */
+export const serviceAuth = async (
+  sandbox: Sandbox,
   account: Account,
   lxm: string,
   aud = SERVICE_DID
-): Promise<string> => {
-  const url = new URL(
-    `${account.endpoint}/xrpc/com.atproto.server.getServiceAuth`
-  );
-
-  url.searchParams.set("aud", aud);
-  url.searchParams.set("lxm", lxm);
-
-  const response = await terrarium.fetch(
-    new Request(url, {
-      headers: { authorization: `Bearer ${await session(terrarium, account)}` }
-    })
-  );
-
-  if (!response.ok) {
-    throw new Error(
-      `${account.handle}'s PDS gave no service auth: ${await response.text()}`
-    );
-  }
-
-  const { token } = await response.json<{ token: string }>();
-
-  return token;
-};
+): Promise<string> => signedFor(hostClient(sandbox, aud), account, lxm);
 
 /** `createGroup`, as `founder`'s app asks it. */
 export const createGroup = async (

@@ -1,4 +1,4 @@
-import type { Account } from "@saeris/terrarium";
+import { membersSpace as members, type Account } from "@saeris/terrarium";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
@@ -26,8 +26,6 @@ let bob: Account;
 let carol: Account;
 let group: string;
 
-const members = (did: string): string =>
-  `at:space/${did}/org.atgrp.members/self`;
 const meta = (did: string): string => `at:space/${did}/org.atgrp.meta/self`;
 
 const outputIssues = (nsid: string, body: unknown): string[] => {

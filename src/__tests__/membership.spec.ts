@@ -1,4 +1,4 @@
-import type { Account } from "@saeris/terrarium";
+import { membersSpace as members, type Account } from "@saeris/terrarium";
 import * as TID from "@atcute/tid";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -108,8 +108,6 @@ const refusal = (
 });
 
 const meta = (group: string): string => `at:space/${group}/org.atgrp.meta/self`;
-const members = (group: string): string =>
-  `at:space/${group}/org.atgrp.members/self`;
 
 /** A group made by `founder`, its DID. */
 const made = async (

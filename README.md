@@ -92,7 +92,7 @@ The integration tests bundle the Worker with Wrangler and run it under Miniflare
 
 Neither `wrangler dev` nor a deploy has been tried yet.
 
-`yarn build`'s bundle is what Terrarium runs as a sandbox's group host in place of the reference's (its `groupHost.worker`, in the release after 0.7.0): under Miniflare at `https://groups.terrarium.test`, its groups' handles under `.groups.test`, given the reference's settings by their names, its two keys made once and kept with the sandbox's state, and the reference's console (v0.8.0) as the approval page.
+`yarn build`'s bundle is what Terrarium runs as a sandbox's group host in place of the reference's (its `groupHost.worker`, from 0.8.0): under Miniflare at `https://groups.terrarium.test`, its groups' handles under `.groups.test`, given the reference's settings by their names, its two keys made once and kept with the sandbox's state, and the reference's console (v0.8.0) as the approval page.
 
 ```ts
 groupHost: {
@@ -107,7 +107,7 @@ groupHost: {
 }
 ```
 
-Terrarium's own Atmosphere Groups suite passes against it so (with `TERRARIUM_GROUP_WORKER` set to that `worker` as JSON), an app signing in as a group through the console's own pages with `signInAsGroup` among it.
+Terrarium's own Atmosphere Groups suite passes against it so (with `TERRARIUM_GROUP_WORKER` set to that `worker` as JSON), an app signing in as a group through the console's own pages with `signInAsGroup` among it. Cumulus's own suite runs it so too (`src/__tests__/worker-host.spec.ts`): Vitest's global setup builds the bundle once per run, as `yarn build` does, and Terrarium's own helpers make groups on it with roles and members, join them under each policy, admit and confirm.
 
 ## Not yet
 

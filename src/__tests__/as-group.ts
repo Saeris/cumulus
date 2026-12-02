@@ -1,5 +1,7 @@
 /**
  * An app acting as a group, as Terrarium's `writeAsGroup` (and the reference's console) does it: a DPoP key of its own, a group token from `getGroupAuth` bought with a member's service auth, and each request proved by that key, once more with the host's nonce when it asks for one.
+ *
+ * Kept beside Terrarium's own `writeAsGroup`, which these tests use where it is the same thing (`spec/groups.ts` `admit`): that one makes one batch of writes in one space, ends its token and throws on a refusal, while these tests keep a token to send several requests with it (writes, reads, the host's own methods, a proof spent twice), and read the host's refusals as answers.
  */
 import {
   createHash,

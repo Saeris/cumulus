@@ -1,5 +1,5 @@
 import { P256PrivateKeyExportable } from "@atcute/crypto";
-import type { Account } from "@saeris/terrarium";
+import { membersSpace as membersOf, type Account } from "@saeris/terrarium";
 import { SpaceReader } from "@atproto/lex-space";
 import { l } from "@atproto/lex-schema";
 import * as v from "valibot";
@@ -23,9 +23,6 @@ let bob: Account;
 let carol: Account;
 let dave: Account;
 let group: string;
-
-const membersOf = (did: string): string =>
-  `at:space/${did}/org.atgrp.members/self`;
 
 /** The two spaces every group keeps, as far as these readers read them: declared, as the reference's example app declares them. */
 const members = l.space("literal:self", "org.atgrp.members", [

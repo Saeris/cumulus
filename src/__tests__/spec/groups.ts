@@ -4,11 +4,16 @@
 import type { DidDocument } from "@atcute/identity";
 import { l } from "@atproto/lex-schema";
 import { SpaceReader } from "@atproto/lex-space";
-import type { Account } from "@saeris/terrarium";
+import {
+  membersSpace,
+  writeAsGroup as stewardWrites,
+  type Account
+} from "@saeris/terrarium";
 import { asGroup, groupToken } from "../as-group";
 import {
   createGroup,
   HANDLE_DOMAIN,
+  hostClient,
   serviceAuth,
   type Sandbox
 } from "../sandbox";
@@ -69,8 +74,8 @@ export const didDocument = async (
 export const spaceOf = (did: string, type: string, skey = "self"): string =>
   `at:space/${did}/${type}/${skey}`;
 export const metaOf = (did: string): string => spaceOf(did, "org.atgrp.meta");
-export const membersOf = (did: string): string =>
-  spaceOf(did, "org.atgrp.members");
+/** Terrarium's `membersSpace`. */
+export const membersOf = membersSpace;
 
 // ── People, as themselves ──────────────────────────────────────────
 
@@ -269,19 +274,19 @@ export const admit = async (
     await requestJoin(sandbox, person, group);
   }
 
-  const answer = await writeAs(
-    sandbox,
+  // As Terrarium's `writeAsGroup` writes as the group, which throws with the host's refusal.
+  await stewardWrites(
+    hostClient(sandbox),
     steward,
     group,
     membersOf(group),
-    people.map((person) =>
-      create("org.atgrp.membership", person.did, membership(roles))
-    )
+    people.map((person) => ({
+      action: "create",
+      collection: "org.atgrp.membership",
+      rkey: person.did,
+      value: { $type: "org.atgrp.membership", ...membership(roles) }
+    }))
   );
-
-  if (answer.status !== 200) {
-    throw new Error(`not admitted: ${JSON.stringify(answer.body)}`);
-  }
 };
 
 /** `createSpace`, `updateSpace` or `deleteSpace` of the space `space`, as the group, with a token `who` buys for it. */

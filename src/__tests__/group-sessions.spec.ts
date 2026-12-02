@@ -1,4 +1,4 @@
-import type { Account } from "@saeris/terrarium";
+import { membersSpace as members, type Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, groupToken, type Prover } from "./as-group";
 import { approve, asMember, exchange, loopbackClient, push } from "./oauth-app";
@@ -23,9 +23,6 @@ const CALLBACK = "http://127.0.0.1/callback";
 const SCOPE =
   "atproto rpc:org.atgrp.listJoinRequests?aud=* rpc:org.atgrp.denyJoinRequest?aud=*";
 const APP = loopbackClient(SCOPE, CALLBACK);
-
-const members = (did: string): string =>
-  `at:space/${did}/org.atgrp.members/self`;
 
 /** A session for the app as `group`, approved by `member`: its token, key and scope. */
 const session = async (

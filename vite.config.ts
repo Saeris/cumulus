@@ -17,6 +17,8 @@ export default defineConfig({
   test: {
     include: ["**/*.{test,spec}.ts"],
     exclude: ["**/node_modules/**", "**/dist/**"],
-    environment: "node"
+    environment: "node",
+    // Builds the Worker once per run, as `yarn build` does, for the tests that run the bundle as a sandbox's group host.
+    globalSetup: ["src/__tests__/build.ts"]
   }
 });
