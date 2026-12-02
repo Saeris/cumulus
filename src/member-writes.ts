@@ -2,7 +2,7 @@
  * The members space's records written as the group: its roles, each with what it may do across the group, and who holds which (memberships). The host makes each write only as it keeps the group whole, as the reference group host has it (`member_writes.rs`):
  *
  * - A role is keyed by its ID, as a label value is written: lowercase letters and `-`, 3 to 64 of them. It goes only once nobody holds it.
- * - In a role a writer changes the grant (its `permissions` and `canAssign`) only of a role they may assign, or one the batch makes; adds no permission their own roles do not hold, a permission set as the permissions it lists; and lets the role assign only roles they may assign. `*` in `canAssign` is every role, those made later too, and only one who may assign every role may give it.
+ * - In a role a writer changes the grant (its `permissions` and `canAssign`) only of a role they may assign, one the batch makes among them; adds no permission their own roles do not hold, a permission set as the permissions it lists; and lets the role assign only roles they may assign. `*` in `canAssign` is every role, those made later too, and only one who may assign every role may give it.
  * - Writing a membership for someone waiting to join admits them, with roles the writer's `admit` grants may give. Writing one for a member changes their roles, each one added or taken away one the writer's `role.assign` grants may give. Everyone in the group holds `member`.
  * - Deleting a membership puts the member out, for one whose `eject` grants may give each of their roles.
  * - Whatever is written, someone is left holding a role that configures the group, if anyone did.
@@ -120,20 +120,14 @@ export const membersWrites = (
   return out;
 };
 
-/** The roles holders of `roles` may give or take, for `action`, or for any if none is named: `*` among them for every role. */
+/** The roles holders of `roles` may give or take: the union of `canAssign` across all their roles, as the spec has it, `*` among them for every role. Whether they may make the write at all is asked apart, of their permissions. (The reference takes the union only across the roles whose own permissions grant the write.) */
 export const canAssign = (
   granted: readonly Grant[],
-  roles: readonly string[],
-  action?: string
+  roles: readonly string[]
 ): Set<string> =>
   new Set(
     granted
       .filter((grant) => roles.includes(grant.role))
-      .filter(
-        (grant) =>
-          action === undefined ||
-          (actionsOf(grant.permissions) as readonly string[]).includes(action)
-      )
       .flatMap((grant) => grant.canAssign)
   );
 
@@ -206,13 +200,9 @@ const membership = (
   return { did, roles };
 };
 
-/** Refuses `changed` unless the writer's grants for `action` may give or take each. */
-const mayGive = (
-  writer: Writer,
-  changed: Iterable<string>,
-  action: string
-): void => {
-  const mine = canAssign(writer.granted, writer.roles, action);
+/** Refuses `changed` unless the writer's `canAssign` union covers each. */
+const mayGive = (writer: Writer, changed: Iterable<string>): void => {
+  const mine = canAssign(writer.granted, writer.roles);
   const blocked = [...changed].filter((role) => !assigns(mine, role));
 
   if (blocked.length > 0) {
@@ -224,14 +214,13 @@ const same = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((item, index) => item === b[index]);
 
 /**
- * Refuses a write of the role `key`, its grant `was` before and `now` after (none for none, as one made or deleted), that changes the grant of a role the writer may not assign unless the batch makes it (`made`), adds a permission their roles do not hold, or lets the role assign one they may not. The roles it lets the role assign anew.
+ * Refuses a write of the role `key`, its grant `was` before and `now` after (none for none, as one made or deleted), that changes the grant of a role the writer may not assign (making one is changing its grant: the spec exempts no role, though the reference exempts one the batch makes), adds a permission their roles do not hold, or lets the role assign one they may not. The roles it lets the role assign anew.
  */
 const role = (
   writer: Writer,
   key: string,
   was: Grant | undefined,
-  now: Grant | undefined,
-  made: boolean
+  now: Grant | undefined
 ): string[] => {
   const none = grantOf(key, null);
   const before = was ?? none;
@@ -246,7 +235,7 @@ const role = (
 
   const union = canAssign(writer.granted, writer.roles);
 
-  if (!made && !assigns(union, key)) {
+  if (!assigns(union, key)) {
     throw bad("NotAssignable", `not yours to change: ${key}'s grant`);
   }
 
@@ -304,13 +293,11 @@ export const membersRules = ({
     const which = kind(write);
 
     if (which === "role") {
-      const made = !before.roles.has(write.rkey);
-
       if (write.action === "delete") {
         const was = book.roles.get(write.rkey);
 
         book.roles.delete(write.rkey);
-        role(writer, write.rkey, was, undefined, made);
+        role(writer, write.rkey, was, undefined);
         continue;
       }
 
@@ -318,9 +305,7 @@ export const membersRules = ({
 
       const now = grantOf(write.rkey, write.value);
 
-      named.push(
-        ...role(writer, write.rkey, book.roles.get(write.rkey), now, made)
-      );
+      named.push(...role(writer, write.rkey, book.roles.get(write.rkey), now));
       book.roles.set(write.rkey, now);
       continue;
     }
@@ -333,7 +318,7 @@ export const membersRules = ({
       const theirs = book.members.get(write.rkey) ?? [];
 
       book.members.delete(write.rkey);
-      mayGive(writer, theirs, "eject");
+      mayGive(writer, theirs);
       continue;
     }
 
@@ -348,7 +333,7 @@ export const membersRules = ({
       }
 
       defined(book, given);
-      mayGive(writer, given, "admit");
+      mayGive(writer, given);
       book.members.set(write.rkey, given);
       continue;
     }
@@ -357,14 +342,10 @@ export const membersRules = ({
 
     const current = book.members.get(write.rkey) ?? [];
 
-    mayGive(
-      writer,
-      [
-        ...given.filter((one) => !current.includes(one)),
-        ...current.filter((one) => !given.includes(one))
-      ],
-      "role.assign"
-    );
+    mayGive(writer, [
+      ...given.filter((one) => !current.includes(one)),
+      ...current.filter((one) => !given.includes(one))
+    ]);
     book.members.set(write.rkey, given);
   }
 

@@ -143,7 +143,7 @@ describe("admitting someone", () => {
     });
   });
 
-  it("gives only roles the writer's admitting roles may give", () => {
+  it("gives only roles the writer's canAssign union covers", () => {
     // Bob keeps the door, which lets him give `member` alone.
     expect(
       refusal(["doorkeeper", "member"], [admit(DAVE, "member")])
@@ -154,11 +154,10 @@ describe("admitting someone", () => {
       error: "NotAssignable",
       message: 'not yours to give or take: ["admin"]'
     });
-    // A bouncer may give `member` too, but by a role that doesn't admit: canAssign counts only with the action it is for.
-    expect(refusal(["bouncer", "member"], [admit(DAVE, "member")])).toEqual({
-      error: "NotAssignable",
-      message: 'not yours to give or take: ["member"]'
-    });
+    // The union is across all their roles (the spec's "across the user's roles"): a bouncer's `canAssign` covers `member` too, though the bouncer role admits no one. Whether a writer may admit at all is their permissions', asked before these rules (`membersWrites`).
+    expect(
+      refusal(["bouncer", "member"], [admit(DAVE, "member")])
+    ).toBeUndefined();
   });
 
   // The spec has hosts make a `member` role, but "a group can change or delete either role": a membership needn't hold it.
@@ -349,7 +348,8 @@ describe("roles", () => {
     ).toBeUndefined();
   });
 
-  it("are changed only by one who may assign them, but a role the batch makes is the writer's to shape", () => {
+  // The spec: "the user may change grants only for roles in their canAssign union". Making a role gives it its grants, so a role the batch makes is held to it too (the reference exempts one).
+  it("are changed, or made, only by one who may assign them", () => {
     // Bob may assign `member` alone: not change what `bouncer` grants.
     expect(
       refusal(
@@ -363,6 +363,20 @@ describe("roles", () => {
     expect(
       refusal(
         ["doorkeeper", "member"],
+        [
+          putRole("greeter", {
+            permissions: ["include:org.atgrp.authManageMembers"]
+          })
+        ]
+      )
+    ).toEqual({
+      error: "NotAssignable",
+      message: "not yours to change: greeter's grant"
+    });
+    // One whose union covers every role may make it.
+    expect(
+      refusal(
+        ["admin"],
         [
           putRole("greeter", {
             permissions: ["include:org.atgrp.authManageMembers"]
@@ -384,7 +398,7 @@ describe("roles", () => {
       refusal(
         ["doorkeeper", "member"],
         [
-          putRole("greeter", {
+          putRole("member", {
             permissions: ["include:org.atgrp.authModerate"]
           })
         ]
@@ -399,7 +413,7 @@ describe("roles", () => {
       refusal(
         ["doorkeeper", "member"],
         [
-          putRole("greeter", {
+          putRole("member", {
             permissions: [
               "space:org.atgrp.members?skey=self&collection=org.atgrp.membership&action=create"
             ]
@@ -413,10 +427,17 @@ describe("roles", () => {
         [putRole("publisher", { permissions: ["repo:com.example.post"] })]
       )
     ).toBeUndefined();
+    // Bob may change `member`, which his canAssign names: what he may give it is asked of what his roles hold.
     expect(
       refusal(
         ["doorkeeper", "member"],
-        [putRole("publisher", { permissions: ["repo:com.example.post"] })]
+        [
+          putRole(
+            "member",
+            { permissions: ["repo:com.example.post"] },
+            "update"
+          )
+        ]
       )
     ).toMatchObject({ error: "ScopeNotHeld" });
   });
@@ -425,13 +446,13 @@ describe("roles", () => {
     expect(
       refusal(
         ["doorkeeper", "member"],
-        [putRole("greeter", { canAssign: ["admin"] })]
+        [putRole("member", { canAssign: ["admin"] }, "update")]
       )
     ).toEqual({ error: "NotAssignable", message: "not yours to give: admin" });
     expect(
       refusal(
         ["doorkeeper", "member"],
-        [putRole("greeter", { canAssign: ["*"] })]
+        [putRole("member", { canAssign: ["*"] }, "update")]
       )
     ).toEqual({ error: "NotAssignable", message: "not yours to give: *" });
     expect(
@@ -485,12 +506,13 @@ describe("what a member may write in the members space", () => {
     expect(membersWrites(granted, ["member"], GROUP)).toEqual(new Map());
   });
 
-  it("assigns, for an action, only by the roles that grant it", () => {
-    expect(canAssign(granted, ["bouncer", "doorkeeper"], "admit")).toEqual(
+  // The spec's union is "across the user's roles": all of them, not only those whose permissions grant the write, as the reference takes it.
+  it("assigns by the union of canAssign across all the writer's roles", () => {
+    expect(canAssign(granted, ["bouncer", "doorkeeper"])).toEqual(
       new Set(["member"])
     );
-    expect(canAssign(granted, ["bouncer"], "admit")).toEqual(new Set());
     expect(canAssign(granted, ["bouncer"])).toEqual(new Set(["member"]));
+    expect(canAssign(granted, ["member"])).toEqual(new Set());
   });
 });
 
