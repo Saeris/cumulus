@@ -35,19 +35,29 @@ export const consoleSignIn = async (
   }: { back?: string; context?: BrowserContext } = {}
 ): Promise<{ context: BrowserContext; cookie: string }> => {
   const context = given ?? (await sandboxed(browser, sandbox));
-  const page = await context.newPage();
 
-  await page.goto(
-    `${CONSOLE_URL}/console/login?${new URLSearchParams({ handle: account.handle, back }).toString()}`
-  );
-  // The reference PDS's sign-in page draws itself into #root after its load event, and `signIn` reads the page as soon as it has loaded, taking a page with no form for a refusal. So wait for the page to have drawn something, its form or its refusal, which a page drawn on the server (Cirrus's) already has.
-  await page.waitForURL(
-    (url) =>
-      url.origin === account.endpoint && url.pathname === "/oauth/authorize"
-  );
-  await page.locator("#root:empty").waitFor({ state: "detached" });
-  await signIn(page, account);
-  await page.waitForURL((url) => url.origin === CONSOLE_URL);
+  try {
+    const page = await context.newPage();
 
-  return { context, cookie: await cookieHeader(context) };
+    await page.goto(
+      `${CONSOLE_URL}/console/login?${new URLSearchParams({ handle: account.handle, back }).toString()}`
+    );
+    // The reference PDS's sign-in page draws itself into #root after its load event, and `signIn` reads the page as soon as it has loaded, taking a page with no form for a refusal. So wait for the page to have drawn something, its form or its refusal, which a page drawn on the server (Cirrus's) already has.
+    await page.waitForURL(
+      (url) =>
+        url.origin === account.endpoint && url.pathname === "/oauth/authorize"
+    );
+    await page.locator("#root:empty").waitFor({ state: "detached" });
+    await signIn(page, account);
+    await page.waitForURL((url) => url.origin === CONSOLE_URL);
+
+    return { context, cookie: await cookieHeader(context) };
+  } catch (error) {
+    // A context it made is its own to close when it can't hand it back; one it was given is the caller's.
+    if (given === undefined) {
+      await context.close();
+    }
+
+    throw error;
+  }
 };
