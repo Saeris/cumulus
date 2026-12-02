@@ -29,17 +29,11 @@ describe("the examples' flows", () => {
     ).toEqual([]);
   });
 
+  // Only this way round: a route can come before a step works as the example needs it (a method answered for service auth before OAuth sessions exist), so a step waits for its `needs`, not for a route.
   it.each(hostMethods.filter(({ ready }) => ready))(
     "$example: flock answers $nsid already, as the register says",
     async ({ nsid }) => {
       await expect(isRouted(nsid)).resolves.toBe(true);
-    }
-  );
-
-  it.each(hostMethods.filter(({ ready }) => !ready))(
-    "$example: flock doesn't answer $nsid yet, as the register says",
-    async ({ nsid }) => {
-      await expect(isRouted(nsid)).resolves.toBe(false);
     }
   );
 });
