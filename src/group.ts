@@ -2947,6 +2947,25 @@ export class Group {
     );
   }
 
+  /** Who has confirmed their membership, as `#accepted` reads it of each: those in the members space's writer set whose repo there holds anything. */
+  #confirmed(group: string): Set<string> {
+    return new Set(
+      this.#spaces
+        .writers(membersSpace(group))
+        .filter((writer) => !writer.removed && holdsAnything(writer.data))
+        .map(({ did }) => did)
+    );
+  }
+
+  /** How many are in the group's roster: its members who have confirmed, as the spec's record table has a confirmation gate whether its member appears in the roster. */
+  #rosterCount(group: string): number {
+    const confirmed = this.#confirmed(group);
+
+    return this.#spaces
+      .records(membersSpace(group), collection("membership"))
+      .filter(({ rkey }) => confirmed.has(rkeyDid(rkey))).length;
+  }
+
   /**
    * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Nothing of it while it is not active, when none of its spaces is read.
    */
@@ -3033,10 +3052,7 @@ export class Group {
       return { group: view };
     }
 
-    view["memberCount"] = this.#spaces.records(
-      members,
-      collection("membership")
-    ).length;
+    view["memberCount"] = this.#rosterCount(group);
 
     return {
       group: view,
@@ -3128,31 +3144,38 @@ export class Group {
       }
     }
 
-    view["memberCount"] = this.#spaces.records(
-      membersSpace(group),
-      collection("membership")
-    ).length;
+    view["memberCount"] = this.#rosterCount(group);
 
     return view;
   }
 
-  /** The group's members after `after` (a membership's key), each their DID and roles, in key order, for `viewer`, who must read its members space, while the group is active. */
+  /**
+   * The group's roster after `after` (a membership's key), each member's DID, roles and whether they have confirmed, in key order, for `viewer`, who must read its members space, while the group is active: those who have confirmed, as the spec's record table has a confirmation gate whether its member appears in the roster; and to a viewer whose roles may change or end memberships (`role.assign`, `eject`), those who haven't too, so they can act on them.
+   */
   members(
     viewer: string,
     after: string
-  ): Array<{ did: string; roles: string[] }> {
+  ): Array<{ did: string; roles: string[]; accepted: boolean }> {
     const group = this.#active();
     const space = membersSpace(group);
+    const roles = this.roles(group, viewer);
 
-    if (!this.#reads(space, this.roles(group, viewer))) {
+    if (!this.#reads(space, roles)) {
       throw forbidden("only those who may read its members space see them");
     }
+
+    const actions = actionsFor(this.grants(group), roles);
+    const manages =
+      actions.includes("role.assign") || actions.includes("eject");
+    const confirmed = this.#confirmed(group);
 
     return this.records(space, collection("membership"))
       .filter(([rkey]) => rkey > after)
       .map(([rkey, membership]) => ({
         did: rkeyDid(rkey),
-        roles: rolesOf(membership)
-      }));
+        roles: rolesOf(membership),
+        accepted: confirmed.has(rkeyDid(rkey))
+      }))
+      .filter(({ accepted }) => accepted || manages);
   }
 }

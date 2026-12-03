@@ -8,6 +8,7 @@ import { asGroup, groupToken } from "../as-group";
 import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
 import {
+  expectHostOutput,
   expectPublishedPolicy,
   expectSpecOutput,
   expectSpecRecord
@@ -57,6 +58,10 @@ const ok = (what: string, { status, body }: Answer): void => {
     throw new Error(`${what} refused: ${JSON.stringify(body)}`);
   }
 };
+
+/** Roster entries, each a DID and whether it confirmed, in DID order. */
+const inOrder = (listed: [string, unknown][]): [string, unknown][] =>
+  listed.toSorted(([a], [b]) => (a < b ? -1 : 1));
 
 /** The scopes a session's token response says it carries, in order. */
 const scopesIn = (body: Record<string, unknown>): string[] =>
@@ -382,6 +387,73 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     );
     await expect(mayRead(sandbox, members, dave)).resolves.toBe(true);
     await expect(mayRead(sandbox, meta, dave)).resolves.toBe(true);
+  });
+
+  it(claim("glance.record-confirmation-roster"), async () => {
+    /** The roster as `who` is shown it by the host's listMembers: each member's DID and whether they confirmed, in DID order. */
+    const roster = async (who: Account): Promise<[string, unknown][]> => {
+      const answer = await call(
+        sandbox,
+        who,
+        "org.atgrp.internal.listMembers",
+        {
+          params: { group: group.did }
+        }
+      );
+
+      expect(answer.status).toBe(200);
+      expectHostOutput("org.atgrp.internal.listMembers", answer.body);
+
+      return (
+        answer.body["members"] as {
+          actor: { did: string };
+          accepted: unknown;
+        }[]
+      ).map(({ actor, accepted }) => [actor.did, accepted]);
+    };
+    /** How many are in the group, as getGroup tells `who`. */
+    const count = async (who: Account): Promise<unknown> =>
+      (
+        (
+          await call(sandbox, who, "org.atgrp.internal.getGroup", {
+            params: { group: group.did }
+          })
+        ).body["group"] as { memberCount?: unknown }
+      ).memberCount;
+
+    // Bob confirmed above; alice, whose membership the host wrote as it made the group, and dave have not.
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, members, alice)).includes(bob.did)
+      )
+    ).resolves.toBe(true);
+
+    // To bob, who may change no one's membership, the roster is those who confirmed: himself alone, and the count says so.
+    await expect(roster(bob)).resolves.toEqual([[bob.did, true]]);
+    await expect(count(bob)).resolves.toBe(1);
+
+    // Alice may give roles and put members out, so she is shown every membership, those not confirmed marked, to act on them; the count is still the roster's.
+    await expect(roster(alice)).resolves.toEqual(
+      inOrder([
+        [alice.did, false],
+        [bob.did, true],
+        [dave.did, false]
+      ])
+    );
+    await expect(count(alice)).resolves.toBe(1);
+
+    // Dave confirms at his own PDS, which tells the host: now he is in the roster everyone sees.
+    expect((await confirm(sandbox, dave, group.did)).status).toBe(200);
+    await expect(
+      eventually(async () => (await roster(bob)).length === 2)
+    ).resolves.toBe(true);
+    await expect(roster(bob)).resolves.toEqual(
+      inOrder([
+        [bob.did, true],
+        [dave.did, true]
+      ])
+    );
+    await expect(count(bob)).resolves.toBe(2);
   });
 
   it(claim("glance.record-policy"), async () => {

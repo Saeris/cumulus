@@ -154,10 +154,11 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   },
   "org.atgrp.confirmation": {
     kind: "record",
-    status: "partial",
-    how: "written by a member in their own repo in the members space at their own PDS, which tells the host (com.atproto.space.notifyRepoUpdate), and synced to the space's readers through its writer set while the member's roles let them write there; the host never reads the record itself, and counts a member as accepted when their repo there holds anything (src/group.ts #accepted). Partial: the host's own roster doesn't wait for it (glance.record-confirmation-roster)",
+    status: "implemented",
+    how: "written by a member in their own repo in the members space at their own PDS, which tells the host (com.atproto.space.notifyRepoUpdate), and synced to the space's readers through its writer set while the member's roles let them write there; the host never reads the record itself, and counts a member as accepted when their repo there holds anything (src/group.ts #accepted, #confirmed). The host's roster waits for it: listMembers lists, and getGroup's and getActorGroups' memberCount count, only members who have confirmed, but to a caller who may change or end memberships, who is shown every one, each marked `accepted` or not",
     evidence: [
       "glance.record-confirmation",
+      "glance.record-confirmation-roster",
       "glance.record-confirmation-not-access"
     ]
   },

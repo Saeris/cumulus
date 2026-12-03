@@ -188,7 +188,7 @@
         "memberCount": {
           "type": "integer",
           "minimum": 0,
-          "description": "How many are in it. Present only when the viewer may read the members space, whose members listMembers gives a page at a time."
+          "description": "How many are in its roster: its members who have confirmed. Present only when the viewer may read the members space, whose roster listMembers gives a page at a time."
         },
         "viewer": {
           "type": "ref",
@@ -320,6 +320,10 @@
             "type": "ref",
             "ref": "#roleRef"
           }
+        },
+        "accepted": {
+          "type": "boolean",
+          "description": "Whether the member's own confirmation is in the members space. One who hasn't confirmed is listed only to a caller whose roles may change or end memberships (role.assign or eject)."
         }
       }
     },
@@ -406,7 +410,7 @@
         "memberCount": {
           "type": "integer",
           "minimum": 0,
-          "description": "How many people are in it. Only to its members."
+          "description": "How many people are in its roster: its members who have confirmed. Only to its members."
         },
         "sampleMembers": {
           "type": "array",

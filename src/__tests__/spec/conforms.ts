@@ -54,6 +54,29 @@ export const expectSpecOutput = (nsid: string, body: unknown): void => {
 };
 
 /**
+ * Fails unless `body`, the JSON one of the host's own methods answered (`org.atgrp.internal.*`, the reference's, which the spec doesn't define), is valid under the output cumulus's working lexicon for `nsid` describes.
+ */
+export const expectHostOutput = (nsid: string, body: unknown): void => {
+  const main = compiledWorking[nsid]?.["main"];
+
+  if (
+    main?.kind !== "definition" ||
+    !("output" in main) ||
+    main.output?.schema === undefined
+  ) {
+    throw new Error(`${nsid} is no method of the host's with a JSON output`);
+  }
+
+  const issues = issuesOf(main.output.schema, body);
+
+  if (issues.length > 0) {
+    throw new Error(
+      `${nsid}'s output is not as its lexicon has it:\n  ${issues.join("\n  ")}`
+    );
+  }
+};
+
+/**
  * Fails unless `value`, a record the host serves from `collection`, is that collection's record as the spec's lexicon describes it, `$type` and all.
  */
 export const expectSpecRecord = (collection: string, value: unknown): void => {

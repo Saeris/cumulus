@@ -364,7 +364,7 @@ export const getGroup = async (
 };
 
 /**
- * A group's members, each with their roles, to one who may read its members space: a page at a time, in the order of their DIDs (the keys of their memberships), those after the cursor; with `q`, only those whose handle or DID holds it, in any case. Each page's people are named from their DID documents at once, a page and one more at a time, until a page and one are found.
+ * A group's roster, each member with their roles and whether they have confirmed, to one who may read its members space (those who haven't confirmed only to one who may change or end memberships, `Group.members`): a page at a time, in the order of their DIDs (the keys of their memberships), those after the cursor; with `q`, only those whose handle or DID holds it, in any case. Each page's people are named from their DID documents at once, a page and one more at a time, until a page and one are found.
  */
 export const listMembers = async (
   asking: Asking,
@@ -396,7 +396,7 @@ export const listMembers = async (
       )
     );
 
-    some.forEach(({ did: member, roles }, index) => {
+    some.forEach(({ did: member, roles, accepted }, index) => {
       const actor = actors[index] ?? { did: member };
 
       if (
@@ -405,7 +405,7 @@ export const listMembers = async (
       ) {
         found.push({
           key: didRkey(member),
-          view: { actor, roles: roles.map((role) => ({ role })) }
+          view: { actor, roles: roles.map((role) => ({ role })), accepted }
         });
       }
     });

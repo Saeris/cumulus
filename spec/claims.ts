@@ -176,7 +176,7 @@ export const claims: readonly Claim[] = [
     clause: "It understands the Atmosphere Groups records and methods",
     binds: "host",
     status: pending(
-      "the two lexicons spec/coverage.ts lists as not yet or partly implemented: org.atgrp.confirmation, partial until the register decides whether the roster it gates is the host's to keep (glance.record-confirmation-roster), and org.atgrp.authParticipate, not yet until a test shows an app holding it at a member's own PDS calling the methods it lists here. Every other record, method, space type, policy and permission set the spec defines is implemented, each shown by the claims its entry names"
+      "the one lexicon spec/coverage.ts lists as not yet implemented: org.atgrp.authParticipate, not yet until a test shows an app holding it at a member's own PDS calling the methods it lists here. Every other record, method, space type, policy and permission set the spec defines is implemented, each shown by the claims its entry names"
     )
   },
   {
@@ -1351,11 +1351,9 @@ export const claims: readonly Claim[] = [
       "| `org.atgrp.confirmation` | members | **member** | `self` | The member's side of membership. Gates whether the member appears in the roster, not access. |",
     clause: "Gates whether the member appears in the roster",
     binds: "host",
-    status: pending(
-      "org.atgrp.internal.listMembers and getGroup's memberCount counting only members whose confirmation the host has heard of, or the register saying the roster is an app's to make and not the host's"
-    ),
-    fails:
-      "The host's own roster, org.atgrp.internal.listMembers (src/membership.ts listMembers, src/group.ts Group.members), lists every membership whether or not its member has confirmed, and getGroup's memberCount (Group.view, Group.basic) counts them all; only getGroup's viewer.accepted says whether the viewer confirmed. The host's roster is not one of the spec's methods, so this may be the app's obligation instead: a judgment for the register."
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The spec names no roster method: an app may build the roster from the members space itself, as the reference's own read-a-group example does, printing a member with no confirmation as \"(not confirmed)\". But a host that answers one is keeping a roster, so cumulus's is gated as the table says. The reference's org.atgrp.internal.listMembers lists every membership, and getGroup's and getActorGroups' memberCount count every one, confirmed or not (group_api.rs list_members and get_group, actors.rs group_view_basic); its memberView has no field saying who confirmed, only getGroup's viewer.accepted for the viewer, and its console shows nothing for it. cumulus lists only members who have confirmed, and counts only them, to everyone but a caller whose roles may change or end memberships (role.assign or eject), who is shown every membership with memberView's `accepted`, a field of cumulus's own named after viewer.accepted, so an admin can still re-role or remove someone who never confirmed. Confirmed is read as the reference reads viewer.accepted (src/group.ts #accepted, #confirmed): the member's repo in the members space holds anything, by the digest their PDS last told the host, as the host never reads members' records; the confirmation is the only record the spec has a member write there"
   },
   {
     id: "glance.record-confirmation-not-access",

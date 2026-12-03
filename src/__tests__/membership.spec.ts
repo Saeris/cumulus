@@ -14,6 +14,7 @@ import {
   subscribe,
   type Sandbox
 } from "./sandbox";
+import { confirm, eventually } from "./spec/groups";
 
 /**
  * A group's members are who its records say they are, and what each may do is what their roles grant: these read and change a group as its people's apps do, over the network, with service auth from each person's own PDS, and check every answer against the lexicons. The shapes asserted are the reference host's, as it answered the same calls (0.8.0, run beside this slice).
@@ -292,13 +293,14 @@ describe("a group's members and roles", () => {
         params: { group: riders }
       });
 
-      // In the order of their DIDs, each named by their DID document.
+      // In the order of their DIDs, each named by their DID document; neither has confirmed yet, which alice, who may change memberships, is shown.
       expect(listed.body).toEqual({
         members: [alice, bob]
           .toSorted((a, b) => (a.did < b.did ? -1 : 1))
           .map(({ did, handle }) => ({
             actor: { did, handle },
-            roles: [{ role: "admin" }, { role: "member" }]
+            roles: [{ role: "admin" }, { role: "member" }],
+            accepted: false
           }))
       });
     });
@@ -360,7 +362,8 @@ describe("a group's members and roles", () => {
           joinPolicy: "approval",
           rules: [],
           labels: [],
-          memberCount: 2,
+          // Its roster: its two stewards have memberships, and neither has confirmed yet.
+          memberCount: 0,
           viewer: {
             member: true,
             roles: [{ role: "admin" }, { role: "member" }],
@@ -501,7 +504,8 @@ describe("a group's members and roles", () => {
         members: [
           {
             actor: { did: first!.did, handle: first!.handle },
-            roles: [{ role: "admin" }, { role: "member" }]
+            roles: [{ role: "admin" }, { role: "member" }],
+            accepted: false
           }
         ],
         cursor: first!.did
@@ -796,7 +800,8 @@ describe("a group's members and roles", () => {
       ).resolves.toMatchObject({
         body: {
           group: {
-            memberCount: 2,
+            // A member, not yet in its roster: neither he nor its founder has confirmed.
+            memberCount: 0,
             viewer: {
               member: true,
               roles: [{ role: "member" }],
@@ -1134,6 +1139,21 @@ describe("a group's members and roles", () => {
 
     it("are all theirs to them, and to anyone else only those they share, by DID", async () => {
       const shared = [first, second].toSorted();
+      const roster = async (group: string): Promise<unknown> =>
+        (
+          (
+            await ask(erin, "org.atgrp.internal.getActorGroups", {
+              params: { actor: erin.did }
+            })
+          ).body["groups"] as { did: string; memberCount: unknown }[]
+        ).find(({ did }) => did === group)?.memberCount;
+
+      // Erin confirms her membership of the first at her own PDS; nobody has confirmed in the second, so its roster counts no one.
+      expect((await confirm(sandbox, erin, first)).status).toBe(200);
+      await expect(
+        eventually(async () => (await roster(first)) === 1)
+      ).resolves.toBe(true);
+
       const mine = await ask(erin, "org.atgrp.internal.getActorGroups", {
         params: { actor: erin.did }
       });
@@ -1146,7 +1166,7 @@ describe("a group's members and roles", () => {
           address:
             did === first ? `first${HANDLE_DOMAIN}` : `second${HANDLE_DOMAIN}`,
           displayName: did === first ? "First" : "Second",
-          memberCount: 2
+          memberCount: did === first ? 1 : 0
         }))
       });
       // Bob is in many groups; Erin sees only the two she is in too, by his handle as well as his DID.

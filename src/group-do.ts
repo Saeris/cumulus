@@ -2533,7 +2533,9 @@ export class GroupDO extends DurableObject<Env> {
   async members(
     viewer: string,
     after: string
-  ): Promise<Answer<Array<{ did: string; roles: string[] }>>> {
+  ): Promise<
+    Answer<Array<{ did: string; roles: string[]; accepted: boolean }>>
+  > {
     return answer(() => this.#group.members(viewer, after));
   }
 
