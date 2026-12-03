@@ -432,7 +432,7 @@ export const redeem = async (
 
 // â”€â”€ Reading a group's spaces as any reader does â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/** Every collection the conformance tests read in a group's spaces, of any shape: the host's records are checked against the spec's lexicons, not here. */
+/** Every collection the conformance tests read in a group's spaces, and the experiment's tests in inboxes (`../group-inboxes.spec.ts`), of any shape: the host's records are checked against the spec's lexicons, not here. */
 const COLLECTIONS = [
   "org.atgrp.about",
   "org.atgrp.config",
@@ -447,7 +447,8 @@ const COLLECTIONS = [
   "org.atgrp.invite",
   "com.example.forum.post",
   "com.example.forum.settings",
-  "com.example.forum.pin"
+  "com.example.forum.pin",
+  "com.example.calendar.request"
 ] as const;
 
 const records = COLLECTIONS.map((collection) =>

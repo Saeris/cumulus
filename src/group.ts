@@ -1042,12 +1042,29 @@ export class Group {
 
   // ── Writing as the group ───────────────────────────────────────────
 
-  /** Takes `member` out of the writer set of each of the group's spaces their roles let them write in no more; with `all`, of each one. */
-  #pruneWriter(group: string, member: string, all: boolean): void {
-    const roles = this.roles(group, member);
+  /** Whether `did` may stay in the writer set of the group's space at `uri` under `policy`: by their roles, or, in an inbox, by its settings (`src/experimental/inboxes.ts`). */
+  #keepsWriter(
+    group: string,
+    uri: string,
+    policy: Policy,
+    did: string
+  ): boolean {
+    return (
+      policy.writesOwn(this.roles(group, did)) ||
+      (this.#inboxes?.keeps(uri, did) ?? false)
+    );
+  }
 
+  /** Takes `member` out of the writer set of each of the group's spaces they may write in no more; with `all`, of each one. */
+  #pruneWriter(group: string, member: string, all: boolean): void {
     for (const uri of this.#spaces.uris()) {
-      if (all || !(this.policy(uri)?.writesOwn(roles) ?? false)) {
+      const policy = this.policy(uri);
+
+      if (
+        all ||
+        policy === undefined ||
+        !this.#keepsWriter(group, uri, policy, member)
+      ) {
         this.#spaces.removeWriter(uri, member);
       }
     }
@@ -1797,7 +1814,7 @@ export class Group {
         if (
           !writer.removed &&
           writer.did !== group &&
-          !next.writesOwn(this.roles(group, writer.did))
+          !this.#keepsWriter(group, uri, next, writer.did)
         ) {
           this.#spaces.removeWriter(uri, writer.did);
         }
@@ -1867,7 +1884,7 @@ export class Group {
   // ── Inboxes, an experiment (`src/experimental/inboxes.ts`) ─────────
 
   /**
-   * Makes the group's space at `uri` an inbox on `settings`, or no inbox with none, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, as `updateSpace` asks: an admin's act, as changing who may write anywhere is. Never the meta or members space. No space is an inbox while the experiment is off.
+   * Makes the group's space at `uri` an inbox on `settings`, or no inbox with none, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, as `updateSpace` asks: an admin's act, as changing who may write anywhere is. Never the meta or members space. No space is an inbox while the experiment is off. Whoever it no longer lets write, and its policy does not, is taken out of its writer set: someone blocked stays out, whatever they write after.
    */
   setInbox(
     member: string,
@@ -1876,7 +1893,7 @@ export class Group {
     settings: InboxSettings | undefined
   ): void {
     const group = this.#active();
-    const { at } = this.#own(group, uri);
+    const { at, policy } = this.#own(group, uri);
     const inboxes = this.#inboxes;
 
     if (inboxes === undefined) {
@@ -1897,6 +1914,16 @@ export class Group {
 
     this.#transaction(() => {
       inboxes.set(uri, settings);
+
+      for (const writer of this.#spaces.writers(uri)) {
+        if (
+          !writer.removed &&
+          writer.did !== group &&
+          !this.#keepsWriter(group, uri, policy, writer.did)
+        ) {
+          this.#spaces.removeWriter(uri, writer.did);
+        }
+      }
     });
   }
 
@@ -2671,7 +2698,7 @@ export class Group {
   // ── The writer set ─────────────────────────────────────────────────
 
   /**
-   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
+   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused. In an inbox, an account its policy does not let write is kept as its settings admit them (`src/experimental/inboxes.ts`).
    */
   notifyRepoUpdate(
     space: string,
@@ -2693,7 +2720,17 @@ export class Group {
     // Nothing writes in the spaces of a group switched off; the group itself always may.
     const may =
       account.status === "active" &&
-      (repo === account.did || policy.writesOwn(this.roles(account.did, repo)));
+      (repo === account.did ||
+        policy.writesOwn(this.roles(account.did, repo)) ||
+        (this.#inboxes?.admit(
+          space,
+          repo,
+          this.#spaces
+            .writers(space)
+            .filter((writer) => writer.did !== account.did),
+          Date.now()
+        ) ??
+          false));
 
     if (!may) {
       throw forbidden("the repo may not write in this space");

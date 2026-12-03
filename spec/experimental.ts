@@ -36,7 +36,56 @@ export const claims: readonly ExperimentClaim[] = [
   {
     id: "inboxes.advertised-only",
     says: "Anyone may list the inboxes a group advertises, each with its type and the collections it takes, and is told nothing of one it does not advertise."
+  },
+  {
+    id: "inboxes.outsiders-write",
+    says: "People who are not members write in a group's inbox from their own PDSes, on either engine, which tell the group; they join its writer set, its registered syncers are told, and a member whose roles read it reads each record at its writer's PDS, while a member who doesn't, someone outside the group and the writers themselves get no credential for it."
+  },
+  {
+    id: "inboxes.blocked-stays-out",
+    says: "Blocking an account takes it out of an inbox's writer set at once, and it stays out however often it writes after."
+  },
+  {
+    id: "inboxes.allow-list",
+    says: "An inbox that names who may write takes no one else's writes, and naming others takes out whom it named before."
+  },
+  {
+    id: "inboxes.writer-cap",
+    says: "An inbox keeps at most `WRITERS_AT_MOST` writers holding something there; one more is refused while those it holds write on, and a writer whose repo there is empty again frees a place."
+  },
+  {
+    id: "inboxes.rate",
+    says: "A group's inboxes take at most `WRITES_AT_MOST` writes of one account outside the group in an hour and in a day, counted across all of them; past that it is refused, told when to write again, and others write on."
+  },
+  {
+    id: "inboxes.other-spaces-closed",
+    says: "With the flag on, a space that is not an inbox, an inbox once closed among them, takes only those its policy lets write, as before."
   }
 ];
 
-export const departs: readonly Departure[] = [];
+export const departs: readonly Departure[] = [
+  {
+    claim: "roles.write-gives-writer-set",
+    how: "An inbox's writer set holds accounts that are not members and hold no role, as its settings admit them, so their records sync to its readers; the spec has only members whose roles grant `write` there."
+  },
+  {
+    claim: "roles.public-is-not-open-writing",
+    how: "Making a space public still lets nobody in, but making it an inbox lets accounts outside the group in, and that is the host's own state beside the space, not its `org.atgrp.policy`: nobody reading the policy can tell who may write there."
+  },
+  {
+    claim: "roles.losing-write",
+    how: "A member whose role change takes away `write` on an inbox stays in its writer set while its settings would let them in as anyone else; ejection and leaving still take them out of every space."
+  },
+  {
+    claim: "invites.user-hosts-inbox",
+    how: "A group hosts inboxes too, of types of its own choosing, under its `org.atgrp.policy` with the host's settings beside it, where the spec has a person host one, under `com.atproto.memberspace.policy` with `publicWrite`; who may write is the settings', which no lexicon describes."
+  },
+  {
+    claim: "invites.only-user-reads",
+    how: "A group's inbox is read by the members whose roles read it, each with a credential from the group, not by one owner; the writers outside it still read nothing there but their own records."
+  },
+  {
+    claim: "glance.space-inbox",
+    how: "Groups host inboxes as well as people, of types of their own; a person's `org.atgrp.inbox` is still where a group's invites go, and nothing about it changes."
+  }
+];
