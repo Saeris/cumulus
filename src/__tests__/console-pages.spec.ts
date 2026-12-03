@@ -17,9 +17,16 @@ import {
   HANDLE_DOMAIN,
   serviceAuth,
   startSandbox,
+  terrariumHost,
   type Sandbox
 } from "./sandbox";
 import { GROUP_CONSOLE_URL, WORKER } from "./worker-host";
+
+/** A 1×1 PNG, a picture a browser draws. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+  "base64"
+);
 
 /**
  * The reference's console draws each page from the host's methods, and a page fails whole ("Something went wrong on the host") when any it asks isn't answered: its group page asks `listConnectedApps` of every member, which this host didn't answer, so no member could open their group's page. These are the methods the console asks that are the reference's own and not the spec's, which this host answers with what is true here (`src/absent.ts`, and `checkAddress` and `getActor`, which it has what they are about for), asked as the console asks them, each answer checked against the reference's lexicon for it. Then the console's own group page, drawn by the reference's console against the built bundle, for a plain member.
@@ -491,6 +498,87 @@ describe.skipIf(CONSOLE_BUILD === undefined)(
         expect(shown).toContain("Picnic Club");
         expect(shown).toContain("You're a member.");
         expect(shown).toContain(alice.handle);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+
+    it("keeps a group's avatar when an admin saves its profile there, and draws it", async () => {
+      const host = terrariumHost(terrarium, { alice }, "groups");
+      // What the group's about record says now, as getGroup shows it to its admin.
+      const about = async (): Promise<Record<string, unknown>> => {
+        const response = await host.fetch(
+          `/xrpc/org.atgrp.internal.getGroup?group=${club.did}`,
+          {
+            headers: {
+              authorization: `Bearer ${await serviceAuth(host, alice, "org.atgrp.internal.getGroup")}`
+            }
+          }
+        );
+
+        return (await response.json<{ group: Record<string, unknown> }>())
+          .group;
+      };
+      const context = await browser.newContext();
+
+      await route(context, terrarium, { unowned: "refuse" });
+
+      try {
+        const page = await context.newPage();
+
+        await signInToConsole(
+          page,
+          GROUP_CONSOLE_URL,
+          alice,
+          `/g/${club.handle}/settings`
+        );
+
+        // The avatar added from the settings page's dialog, as an admin adds one.
+        await page.getByRole("button", { name: "Add the avatar" }).click();
+        await page.locator('#picture-avatar input[name="file"]').setInputFiles({
+          name: "avatar.png",
+          mimeType: "image/png",
+          buffer: PNG
+        });
+        await page
+          .locator("#picture-avatar")
+          .getByRole("button", { name: "Add the avatar" })
+          .click();
+        await page.getByRole("button", { name: "Change the avatar" }).waitFor();
+
+        const { avatar } = await about();
+
+        expect(avatar).toEqual(expect.stringMatching(/^bafkrei/u));
+        // Drawn from the host, as the console draws a group's picture: decoded, a picture one pixel wide, where the console draws an initial in place of one it can't load.
+        await expect(
+          page
+            .locator(`img[src="/img/${club.did}/${String(avatar)}"]`)
+            .evaluate(
+              async (img: {
+                decode: () => Promise<void>;
+                naturalWidth: number;
+              }) => {
+                await img.decode();
+
+                return img.naturalWidth;
+              }
+            )
+        ).resolves.toBe(1);
+
+        // Then its profile saved, which writes its about record back whole, the picture as the host serves it among it.
+        await page
+          .locator('textarea[name="description"]')
+          .fill("Sandwiches on Sundays");
+        await page.getByRole("button", { name: "Save the profile" }).click();
+        await page
+          .locator('form[action="?/profile"] [role="status"]')
+          .filter({ hasText: "Saved" })
+          .waitFor();
+
+        await expect(about()).resolves.toMatchObject({
+          description: "Sandwiches on Sundays",
+          avatar
+        });
       } finally {
         await context.close();
       }

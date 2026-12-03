@@ -3,7 +3,7 @@ import { chromium, type Browser } from "playwright-core";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
-import { asGroup } from "./as-group";
+import { asGroup, prover, proven } from "./as-group";
 import { consoleSignIn } from "./console-browser";
 import { expectSpecRecord } from "./spec/conforms";
 import { asMember, exchange, loopbackClient, push } from "./oauth-app";
@@ -236,6 +236,64 @@ describe("signing a person in to the console", () => {
     ).resolves.toEqual({
       status: 200,
       body: {}
+    });
+  }, 60_000);
+
+  it("gives a member a group token by their cookie, as the console's forms write as the group with one, and nobody one by a cookie a page elsewhere sends", async () => {
+    const { context, cookie } = await consoleSignIn(browser, sandbox, alice);
+
+    await context.close();
+
+    const meta = `at:space/${group}/org.atgrp.meta/self`;
+    const key = prover();
+    const ask = async (
+      origin?: string
+    ): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const response = await proven(
+        sandbox,
+        key,
+        "/xrpc/org.atgrp.internal.getGroupAuth",
+        {
+          headers: {
+            "content-type": "application/json",
+            cookie,
+            ...(origin !== undefined && { origin })
+          },
+          body: JSON.stringify({ group, space: meta })
+        }
+      );
+
+      return {
+        status: response.status,
+        body: await response.json<Record<string, unknown>>()
+      };
+    };
+    const given = await ask();
+
+    expect(given.status).toBe(200);
+    expect(outputIssues("org.atgrp.internal.getGroupAuth", given.body)).toEqual(
+      []
+    );
+    // A token that writes as the group, as far as her roles let her: its profile, as the console's settings page saves it.
+    await expect(
+      asGroup(
+        sandbox,
+        { token: String(given.body["accessJwt"]), key },
+        "com.atproto.space.putRecord",
+        {
+          body: {
+            repo: group,
+            space: meta,
+            collection: "org.atgrp.about",
+            rkey: "self",
+            record: { $type: "org.atgrp.about", displayName: "The Console" }
+          }
+        }
+      )
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(ask("https://elsewhere.test")).resolves.toEqual({
+      status: 401,
+      body: { error: "AuthMissing", message: "service auth is required" }
     });
   }, 60_000);
 

@@ -9,15 +9,15 @@ import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { isInbox } from "./invites";
 import { spaceAt } from "./rbac";
+import { signedIn } from "./membership";
 import { acting, proved, tokenAnswered } from "./resource";
-import { serviceCaller } from "./service-auth";
 import { answered, inactive, invalid } from "./xrpc";
 
 /** The method itself. */
 export const GET_GROUP_AUTH = "org.atgrp.internal.getGroupAuth";
 
 /**
- * A token to act as the group in one of its spaces, for the caller's DPoP key, as far as their roles there let them write: `getGroupAuth`. The caller is who their service auth says; the group must be here and switched on; the space one of its own, or someone's inbox, where a member whose roles hold `invite` is given one to write the group's invite to them, as the reference issues one.
+ * A token to act as the group in one of its spaces, for the caller's DPoP key, as far as their roles there let them write: `getGroupAuth`. The caller is who their service auth says, or with none sent the console's cookie, as the reference's `signed_in` reads them: how its console writes as the group from its forms. The group must be here and switched on; the space one of its own, or someone's inbox, where a member whose roles hold `invite` is given one to write the group's invite to them, as the reference issues one.
  */
 export const getGroupAuth = async (
   env: Env,
@@ -27,11 +27,15 @@ export const getGroupAuth = async (
 ): Promise<Record<string, unknown>> => {
   checkInput(GET_GROUP_AUTH, body);
 
-  const me = await serviceCaller(headers.get("authorization"), {
-    lxm: GET_GROUP_AUTH,
-    serviceDid: config.serviceDid,
-    plcUrl: config.plcUrl
-  });
+  const me = await signedIn(
+    {
+      env,
+      config,
+      authorization: headers.get("authorization") ?? undefined,
+      headers
+    },
+    GET_GROUP_AUTH
+  );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked both are there
   const { group, space } = body as { group: string; space: string };
   const found = await hostObject(env).find(group);
