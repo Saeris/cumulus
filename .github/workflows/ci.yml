@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: Check & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # cumulus is a Worker, not a library: Node runs only its toolchain and tests, so one version, the LTS it's developed on.
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version: "lts"
+          cache: true
+
+      - run: vp check
+
+      # The bundle `wrangler deploy` would upload. The tests build it again for themselves (src/__tests__/build.ts); this fails first, and plainly, if it doesn't build.
+      - run: yarn build
+
+      # playwright-core brings no browser of its own: the one its version drives, headless.
+      - run: yarn playwright-core install --with-deps --only-shell chromium
+
+      # The reference's console (bluesky-social/group-host v0.8.0, the version Terrarium's engine patch targets), built as its own Dockerfile builds it, for the tests that draw its pages (CUMULUS_GROUP_CONSOLE). Plain Node: its build is kept, by its tag.
+      - id: console
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ runner.temp }}/group-host/web/build
+            ${{ runner.temp }}/group-host/web/package.json
+          key: group-host-console-v0.8.0
+
+      - if: steps.console.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          git clone --depth 1 --branch v0.8.0 https://github.com/bluesky-social/group-host.git
+          cd group-host/web
+          npm ci --no-audit --no-fund
+          npm run build
+
+      # Everything: the unit tests, the host in a sandbox, the console's pages, and the reference's two example apps end to end.
+      - run: yarn test:all --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
+        env:
+          CUMULUS_GROUP_CONSOLE: ${{ runner.temp }}/group-host/web/build
+
+      # Each failure with its output, per test. The sandboxes keep no logs on disk: they live in memory and go with the test.
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report
+          path: reports/
+          if-no-files-found: ignore
