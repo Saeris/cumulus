@@ -26,13 +26,15 @@ const holding = (
   actions: readonly Action[],
   rooms: readonly Room[],
   repo: readonly string[] = [],
-  calls: readonly string[] = []
+  calls: readonly string[] = [],
+  account: readonly string[] = []
 ): Holding => ({
   group: GROUP,
   actions: new Set(actions),
   calls: new Set(calls),
   repo,
   rooms,
+  account,
   forHost: (aud) =>
     aud === "did:web:cumulus.test" || aud.startsWith("did:web:cumulus.test#")
 });
@@ -166,6 +168,36 @@ describe("narrowing what an app asks for to what the approving member holds", ()
       "atproto",
       "repo:com.example.post"
     ]);
+  });
+
+  it("gives the account's identity and status only to roles whose own permissions grant them, as moving the group asks", () => {
+    // What the standard migration flow asks of the session moving an account (its PLC operation, switching it off and on), and what it doesn't (a group has no email).
+    const asked = [
+      "atproto",
+      "identity:*",
+      "identity:handle",
+      "account:status?action=manage",
+      "account:status?action=read",
+      "account:email",
+      "account:repo?action=manage"
+    ];
+    const mover = holding(
+      [],
+      [],
+      [],
+      [],
+      ["identity:*", "account:status?action=manage"]
+    );
+    const renamer = holding([], [], [], [], ["identity:handle"]);
+
+    expect(narrow(mover, asked, none)).toEqual(asked.slice(0, 5));
+    // Changing the handle is not changing everything: it gives no PLC operation.
+    expect(narrow(renamer, asked, none)).toEqual([
+      "atproto",
+      "identity:handle"
+    ]);
+    // Writing all of the group's repo is not moving it: without the permissions themselves, the admin of the fixtures above gives neither.
+    expect(narrow(admin, asked, none)).toEqual(["atproto"]);
   });
 
   it("makes space scopes of every type one for each space the roles read", () => {

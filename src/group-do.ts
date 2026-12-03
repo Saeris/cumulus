@@ -6,7 +6,9 @@
  * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
-import { toBase64 } from "@atcute/multibase";
+import { decode } from "@atcute/cbor";
+import { Secp256k1PrivateKey } from "@atcute/crypto";
+import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
 import {
@@ -16,11 +18,17 @@ import {
   createSpaceCredential,
   decapsulate,
   parseSpaceToken,
+  readRepoStar,
+  readSpaceMetaStar,
+  serializeRecord,
+  SpaceError,
   spaceHostAud,
-  writeRepoStar
+  writeRepoStar,
+  writeSpaceMetaStar
 } from "@atproto/space";
 import { commitToJson } from "@getcirrus/spaces";
-import { confirmRegistration, deliverNotice } from "./notices";
+import { configFrom } from "./config";
+import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
 import { Credentials, type Registration } from "./credentials";
 import { spaceAt } from "./rbac";
 import { recordJson } from "./repo/records";
@@ -61,7 +69,14 @@ import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
 import { Moderation } from "./moderation";
 import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
-import { answer, answerNow, inactive, XrpcError, type Answer } from "./xrpc";
+import {
+  answer,
+  answerNow,
+  inactive,
+  invalid,
+  XrpcError,
+  type Answer
+} from "./xrpc";
 
 /** How long after a failed hand-over the outbox is tried again. */
 const RETRY_MS = 5000;
@@ -463,6 +478,11 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** Whether the group is switched off (`deactivated`), taken down besides or not. */
+  isDeactivated(): boolean {
+    return this.#repo.deactivatedAt() !== undefined;
+  }
+
   #takedownNow(): { applied: boolean; ref?: string } {
     const ref = this.#repo.takedownRef();
 
@@ -849,6 +869,368 @@ export class GroupDO extends DurableObject<Env> {
     return this.#blobs.list(space, cursor, limit);
   }
 
+  // ── Moving to another host ─────────────────────────────────────────
+
+  /** Whether the group's DID document names this host as it holds the group, as a PDS checks an account's before switching it on (`validDid`): this host's rotation key among its rotation keys, this host as its PDS, and the group's signing and KEM keys here as its own. */
+  async #validDid(did: string): Promise<boolean> {
+    const config = configFrom(this.env);
+    const response = await fetch(`${config.plcUrl}/${did}/data`);
+
+    if (!response.ok) {
+      return false;
+    }
+
+    const doc = await response.json<{
+      rotationKeys?: string[];
+      verificationMethods?: Record<string, string>;
+      services?: Record<string, { endpoint?: string }>;
+    }>();
+    const rotation = await (
+      await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
+    ).exportPublicKey("did");
+    const keys = doc.verificationMethods ?? {};
+
+    return (
+      (doc.rotationKeys ?? []).includes(rotation) &&
+      doc.services?.["atproto_pds"]?.endpoint === config.publicUrl &&
+      keys["atproto"] ===
+        (await (await this.#repo.signer()).exportPublicKey("did")) &&
+      keys["atproto_kem"] ===
+        (await P256Keypair.import(this.#repo.kemKey())).did()
+    );
+  }
+
+  /** The group's account as `com.atproto.server.checkAccountStatus` answers it, switched on or not: whether it is, whether its DID document names this host as it holds it, its repo's head and what it holds, and the blobs its records reference, all of which are here. */
+  async accountStatus(): Promise<
+    Answer<{
+      activated: boolean;
+      validDid: boolean;
+      repoCommit: string;
+      repoRev: string;
+      repoBlocks: number;
+      indexedRecords: number;
+      privateStateValues: number;
+      expectedBlobs: number;
+      importedBlobs: number;
+    }>
+  > {
+    return answer(async () => {
+      const account = this.#repo.account();
+      const head = this.#repo.head();
+
+      if (account === undefined || head === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      const { blocks, records } = this.#repo.counts();
+      const { expected, imported } = this.#blobs.counts();
+
+      return {
+        activated: this.#repo.deactivatedAt() === undefined,
+        validDid: await this.#validDid(account.did),
+        repoCommit: head.cid,
+        repoRev: head.rev,
+        repoBlocks: blocks,
+        indexedRecords: records,
+        // What a PDS counts here it answers 0 for; what the group keeps privately (its requests, its moderation queue) does not move.
+        privateStateValues: 0,
+        expectedBlobs: expected,
+        importedBlobs: imported
+      };
+    });
+  }
+
+  /** Refuses `member` unless the group is switched on and their roles grant `identity:*` now, as signing its PLC operation asks. */
+  mayChangeIdentity(member: string): Answer<undefined> {
+    return answerNow(() => {
+      this.#active();
+      this.#group.mayChangeIdentity(member);
+
+      return undefined;
+    });
+  }
+
+  /** Service auth signed by the group for `lxm` at `aud`, lapsing at `exp` (in seconds) or in a minute, for `member`, whose roles let an app call it there now: what `com.atproto.server.getServiceAuth` gives a session. */
+  async serviceAuth(asked: {
+    readonly member: string;
+    readonly aud: string;
+    readonly lxm: string;
+    readonly exp?: number | undefined;
+  }): Promise<Answer<string>> {
+    return answer(async () => {
+      const did = this.#active();
+
+      this.#group.mayCallElsewhere(asked.member, asked.aud, asked.lxm);
+
+      return serviceJwt(await this.#repo.signer(), {
+        iss: did,
+        aud: asked.aud,
+        lxm: asked.lxm,
+        exp: asked.exp
+      });
+    });
+  }
+
+  /**
+   * Switches the group off (`deactivated`), for `member`, whose roles grant `account:status?action=manage` now, as `com.atproto.server.deactivateAccount` asks of a PDS: its status and the `#account` event saying so. Kept apart from a takedown. What it keeps privately stays with it here, the sessions acting as it among it, so its stewards may switch it on again; what they may do with them while it is off is only that and asking how it stands.
+   */
+  async deactivate(member: string): Promise<Answer<undefined>> {
+    return this.#changing(() => {
+      this.#group.mayManageStatus(member);
+      this.ctx.storage.transactionSync(() => {
+        this.#repo.deactivate(new Date().toISOString());
+      });
+
+      return undefined;
+    });
+  }
+
+  /**
+   * Switches the group on again, for `member`, whose roles grant `account:status?action=manage` now, as `com.atproto.server.activateAccount` asks of a PDS: only while its DID document names this host as it holds the group, so two hosts never both act for it, and never while it is taken down. Its status and the `#account` event saying so.
+   */
+  async activate(member: string): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      this.#group.mayManageStatus(member);
+
+      const account = this.#repo.account();
+
+      if (account === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      if (this.#repo.takedownRef() !== undefined) {
+        throw inactive(account.did, "takendown");
+      }
+
+      if (!(await this.#validDid(account.did))) {
+        throw invalid(
+          "the group's DID document does not name this host as it holds the group: it is switched on where it does"
+        );
+      }
+
+      this.ctx.storage.transactionSync(() => {
+        this.#repo.deactivate(undefined);
+      });
+
+      return undefined;
+    });
+  }
+
+  /** The spaces the group has a repo in that a session `member` signed in, its scope `scope`, reads, as `Group.spacesOf` has them. */
+  listSpaces(
+    member: string,
+    scope: string,
+    asked: Parameters<Group["spacesOf"]>[2]
+  ): Answer<ReturnType<Group["spacesOf"]>> {
+    return answerNow(() => this.#group.spacesOf(member, scope, asked));
+  }
+
+  /** The group's repo in `space` as a STAR archive: its commit, then each record in path order, as `com.atproto.space.getRepo` serves it. */
+  async #repoStar(group: string, space: string): Promise<Uint8Array> {
+    const head = this.#group.head(space);
+
+    if (head === undefined) {
+      throw new XrpcError(400, "RepoNotFound", `no repo in ${space}`);
+    }
+
+    const chunks: Uint8Array[] = [];
+
+    for await (const chunk of writeRepoStar(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
+      { ver: 1, repo: group, space, rev: head.rev, data: head.data } as never,
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records the host kept, by their paths
+      this.#group.allSpaceRecords(space) as never
+    )) {
+      chunks.push(chunk);
+    }
+
+    return concat(chunks);
+  }
+
+  /** The group's own repo in `space`, as a STAR archive, to a session `member` signed in, its scope `scope`, that reads it: as a PDS serves an account its own repo in a space, with no MAC, which a credential's reader asks for. */
+  async ownSpaceRepo(
+    member: string,
+    scope: string,
+    space: string
+  ): Promise<Answer<Uint8Array>> {
+    return answer(async () => {
+      this.#group.readsOwn(member, scope, space);
+
+      return this.#repoStar(this.#active(), space);
+    });
+  }
+
+  /** The blobs the group's records in `space` reference, after `cursor`, to a session `member` signed in, its scope `scope`, that reads its repo there. */
+  ownSpaceBlobs(
+    member: string,
+    scope: string,
+    space: string,
+    cursor: string,
+    limit: number
+  ): Answer<string[]> {
+    return answerNow(() => {
+      this.#group.readsOwn(member, scope, space);
+
+      return this.#blobs.list(space, cursor, limit);
+    });
+  }
+
+  /** The blob `cid`, which the group's records in `space` reference, to a session `member` signed in, its scope `scope`, that reads its repo there: `BlobNotFound` if none does. */
+  ownSpaceBlob(
+    member: string,
+    scope: string,
+    space: string,
+    cid: string
+  ): Answer<BlobRow> {
+    return answerNow(() => {
+      this.#group.readsOwn(member, scope, space);
+
+      const held = this.#blobs.held(space, cid);
+
+      if (held === undefined) {
+        throw new XrpcError(400, "BlobNotFound", `no blob ${cid} here`);
+      }
+
+      return held;
+    });
+  }
+
+  /** What the group keeps of its space `space` as its authority, as a STAR archive (`atproto-space-meta`), to a session `member` signed in, its scope `scope`, that reads it: what `com.atproto.space.exportSpaceMeta` carries to another host, as `Group.spaceMeta` has it. */
+  async exportSpaceMeta(
+    member: string,
+    scope: string,
+    space: string
+  ): Promise<Answer<Uint8Array>> {
+    return answer(async () => {
+      const { policy, writers } = this.#group.spaceMeta(member, scope, space);
+      const chunks: Uint8Array[] = [];
+
+      for await (const chunk of writeSpaceMetaStar({
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space of the group's
+        space: space as never,
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a policy the host kept, as JSON
+        policy: policy as never,
+        policyState: [],
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- writers by their DIDs
+        writers: writers as never
+      })) {
+        chunks.push(chunk);
+      }
+
+      return concat(chunks);
+    });
+  }
+
+  // ── A group arriving from another host ─────────────────────────────
+  // The pieces the arriving side's routes (`createAccount` for a DID that exists, `importRepo`, `importSpaceMeta`, `listMissingBlobs`) will use: none is routed yet.
+
+  /** Makes the account of a group arriving from another host here, under its DID, with keys of this host's: switched off, with no repo until one is imported. */
+  arrive(account: NewAccount): Answer<undefined> {
+    return answerNow(() => {
+      this.ctx.storage.transactionSync(() => {
+        this.#repo.arrive(account);
+      });
+
+      return undefined;
+    });
+  }
+
+  /** Imports the group's public repo from the CAR its old host served, its commit signed by `signedBy`, as `Repo.importCar` has it. Its head. */
+  async importRepo(
+    car: Uint8Array,
+    signedBy: string
+  ): Promise<Answer<{ cid: string; rev: string }>> {
+    return answer(async () =>
+      this.#serially(async () => this.#repo.importCar(car, signedBy))
+    );
+  }
+
+  /** Keeps a space of the group's from the archive its old host exported (`atproto-space-meta`), as `Group.importSpaceMeta` has it. */
+  async importSpaceMeta(star: Uint8Array): Promise<Answer<undefined>> {
+    return answer(async () =>
+      this.#serially(async () => {
+        let archive: Awaited<ReturnType<typeof readSpaceMetaStar>>;
+
+        try {
+          archive = await readSpaceMetaStar([star]);
+        } catch (cause) {
+          throw new XrpcError(
+            400,
+            "InvalidSpaceMeta",
+            cause instanceof Error ? cause.message : String(cause)
+          );
+        }
+
+        this.#group.importSpaceMeta(archive);
+
+        return undefined;
+      })
+    );
+  }
+
+  /** Keeps the group's repo in a space from the archive its old host served (`atproto-space-repo`), each record checked against its CID and all of them against the commit's digest, as `Group.importSpaceRepo` has it. Its commit. */
+  async importSpaceRepo(
+    star: Uint8Array
+  ): Promise<Answer<{ space: string; rev: string; data: Uint8Array }>> {
+    return answer(async () =>
+      this.#serially(async () => {
+        const records: Array<Parameters<Group["importSpaceRepo"]>[1][number]> =
+          [];
+        let commit: { repo: string; space: string; rev: string };
+
+        try {
+          const repo = await readRepoStar([star]);
+
+          commit = repo.commit;
+
+          for await (const record of repo.records) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- each record encoded in turn, as the archive streams them
+            const encoded = await serializeRecord(
+              record.collection,
+              record.rkey,
+              record.record
+            );
+
+            if (encoded.cid.toString() !== record.cid.toString()) {
+              throw invalid(
+                `${record.collection}/${record.rkey} is not canonical DRISL`
+              );
+            }
+
+            const bytes = new Uint8Array(encoded.bytes);
+
+            records.push({
+              collection: record.collection,
+              rkey: record.rkey,
+              cid: encoded.cid.toString(),
+              bytes,
+              value: decode(bytes)
+            });
+          }
+        } catch (cause) {
+          if (cause instanceof XrpcError) {
+            throw cause;
+          }
+
+          throw new XrpcError(
+            400,
+            "InvalidRepoFile",
+            cause instanceof SpaceError || cause instanceof Error
+              ? cause.message
+              : String(cause)
+          );
+        }
+
+        return this.#group.importSpaceRepo(commit, records);
+      })
+    );
+  }
+
+  /** The blobs the group's records reference that were never uploaded here, after `cursor`: what `com.atproto.repo.listMissingBlobs` lists of an account arriving. */
+  missingBlobs(cursor: string, limit: number): string[] {
+    return this.#blobs.missing(cursor, limit);
+  }
+
   /** The group's DID, while it is active: refused as `RepoTakendown` while it is taken down, `RepoDeactivated` while it is switched off. */
   #active(): string {
     const account = this.#repo.account();
@@ -1013,21 +1395,9 @@ export class GroupDO extends DurableObject<Env> {
           };
         }
         case "getRepo": {
-          const made = commit();
-          const chunks: Uint8Array[] = [];
-
-          for await (const chunk of writeRepoStar(
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
-            made.commit as never,
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records the host kept, by their paths
-            this.#group.allSpaceRecords(space) as never
-          )) {
-            chunks.push(chunk);
-          }
-
           return {
-            bytes: concat(chunks),
-            headers: await this.#mac(asked.mac, made)
+            bytes: await this.#repoStar(group, space),
+            headers: await this.#mac(asked.mac, commit())
           };
         }
         default: {

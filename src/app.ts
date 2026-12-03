@@ -24,6 +24,18 @@ import {
   switchTo
 } from "./console";
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
+import {
+  activateAccount,
+  bySession,
+  checkAccountStatus,
+  deactivateAccount,
+  exportSpaceMeta,
+  getServiceAuth,
+  listSpaces,
+  ownSpaceRead,
+  requestPlcOperationSignature,
+  signPlcOperation
+} from "./migration";
 import { hostName, isGroupAddress } from "./handles";
 import { checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
@@ -408,13 +420,64 @@ const queries: Readonly<Record<string, Method>> = {
       queryOf(c, "com.atproto.space.listRecords")
     ),
 
+  // A space credential's read, or the group's own, by a session acting as it (as a group moving away reads its space repos).
   "com.atproto.space.getRepo": async (c, config) =>
-    spaceRead(
+    (bySession(c.req.raw.headers) ? ownSpaceRead : spaceRead)(
       c.env,
       config,
       c.req.raw.headers,
       "com.atproto.space.getRepo",
       queryOf(c, "com.atproto.space.getRepo")
+    ),
+
+  // The group's files in a space, to a session acting as it: a space credential's reads of them are not answered yet.
+  "com.atproto.space.listBlobs": async (c, config) =>
+    ownSpaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.listBlobs",
+      queryOf(c, "com.atproto.space.listBlobs")
+    ),
+
+  "com.atproto.space.getBlob": async (c, config) =>
+    ownSpaceRead(
+      c.env,
+      config,
+      c.req.raw.headers,
+      "com.atproto.space.getBlob",
+      queryOf(c, "com.atproto.space.getBlob")
+    ),
+
+  "com.atproto.space.listSpaces": async (c, config) =>
+    c.json(
+      await listSpaces(
+        c.env,
+        config,
+        c.req.raw.headers,
+        queryOf(c, "com.atproto.space.listSpaces")
+      )
+    ),
+
+  "com.atproto.space.exportSpaceMeta": async (c, config) =>
+    exportSpaceMeta(
+      c.env,
+      config,
+      c.req.raw.headers,
+      queryOf(c, "com.atproto.space.exportSpaceMeta")
+    ),
+
+  "com.atproto.server.checkAccountStatus": async (c, config) =>
+    c.json(await checkAccountStatus(c.env, config, c.req.raw.headers)),
+
+  "com.atproto.server.getServiceAuth": async (c, config) =>
+    c.json(
+      await getServiceAuth(
+        c.env,
+        config,
+        c.req.raw.headers,
+        queryOf(c, "com.atproto.server.getServiceAuth")
+      )
     ),
 
   "com.atproto.space.getLatestCommit": async (c, config) =>
@@ -719,7 +782,25 @@ const procedures: Readonly<Record<string, Method>> = {
     c.json(await notifyRepoUpdate(asking(c, config), await input(c))),
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
-    c.json(await declineInvite(asking(c, config), await input(c)))
+    c.json(await declineInvite(asking(c, config), await input(c))),
+
+  "com.atproto.identity.requestPlcOperationSignature": async (c, config) =>
+    c.json(
+      await requestPlcOperationSignature(c.env, config, c.req.raw.headers)
+    ),
+
+  "com.atproto.identity.signPlcOperation": async (c, config) =>
+    c.json(
+      await signPlcOperation(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.server.deactivateAccount": async (c, config) =>
+    c.json(
+      await deactivateAccount(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.server.activateAccount": async (c, config) =>
+    c.json(await activateAccount(c.env, config, c.req.raw.headers))
 };
 
 export const app = new Hono<{ Bindings: Env }>();

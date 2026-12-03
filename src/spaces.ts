@@ -677,6 +677,88 @@ export class Spaces {
       .map(writerOf);
   }
 
+  /** The spaces elsewhere the group has a repo in (an invitee's inbox), by URI: those it writes in but is not the authority of. */
+  elsewhere(): string[] {
+    return this.#sql
+      .exec(
+        "SELECT space FROM space_repo WHERE space NOT IN (SELECT uri FROM space) ORDER BY space"
+      )
+      .toArray()
+      .map((row) => text(row["space"]));
+  }
+
+  /** Keeps `writers`, a space's writer set as another host exported it, each at the revisions it had there, so the space's syncers read on without waiting for a write: the space made here just now, with none of its own. */
+  importWriters(
+    space: string,
+    writers: ReadonlyArray<{
+      did: string;
+      repoRev: string;
+      data: Uint8Array;
+      spaceRev: string;
+    }>
+  ): void {
+    for (const { did, repoRev, data, spaceRev } of writers) {
+      this.#sql.exec(
+        "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, removed) VALUES (?, ?, ?, ?, ?, 0)",
+        space,
+        did,
+        repoRev,
+        data,
+        spaceRev
+      );
+    }
+  }
+
+  /**
+   * Keeps `records`, the group's repo in `space` as another host exported it, at the revision `rev` it had there: its records and their CIDs, its set hash, and the blobs they reference, to be uploaded. No op is kept, as an import keeps none: a syncer asking for ops from before it reads the repo whole. Only into a space where the group has no repo yet. Its commit.
+   */
+  importRepo(
+    space: string,
+    rev: string,
+    records: ReadonlyArray<{
+      collection: string;
+      rkey: string;
+      cid: string;
+      bytes: Uint8Array<ArrayBuffer>;
+      value: unknown;
+    }>
+  ): SpaceCommit {
+    if (this.head(space) !== undefined) {
+      throw invalid(`the group's repo in ${space} is here already`);
+    }
+
+    const hash = new LtHash();
+
+    for (const { collection, rkey, cid, bytes } of records) {
+      hash.add(element(collection, rkey, cid));
+      this.#sql.exec(
+        "INSERT INTO space_record (space, collection, rkey, cid, value, rev) VALUES (?, ?, ?, ?, ?, ?)",
+        space,
+        collection,
+        rkey,
+        cid,
+        bytes,
+        rev
+      );
+    }
+
+    this.#blobs.referenced(
+      space,
+      records.map(({ collection, rkey, value }) => [
+        `${collection}/${rkey}`,
+        value
+      ])
+    );
+    this.#sql.exec(
+      "INSERT INTO space_repo (space, rev, state) VALUES (?, ?, ?)",
+      space,
+      rev,
+      hash.state()
+    );
+
+    return { space, rev, data: hash.digest() };
+  }
+
   /** Forgets every space here, what the group wrote in each, their writer sets, and the requests waiting: the group is gone. */
   forget(): void {
     for (const table of [

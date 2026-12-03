@@ -3,17 +3,28 @@
  *
  * Adapted from Cirrus's `packages/pds/src/repo/engine.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): one engine owning the signing key and every write, at most 200 ops a commit, each op's `prev`, and a commit's CAR slice holding the new blocks and the covering proof of each changed path (sync 1.1). Changed here: built on `@atcute/mst` rather than `@atproto/repo`'s `Repo`; records kept by path, as the reference group host keeps them, with their existence and `$type` checked as it checks them; and a commit's event written to an outbox in the same transaction as the commit, for the host's Durable Object to sequence (`GroupDO`), rather than sequenced here.
  */
-import { decode, encode, toBytes, type CidLink } from "@atcute/cbor";
+import { fromUint8Array } from "@atcute/car";
+import {
+  decode,
+  encode,
+  fromBytes,
+  isBytes,
+  isCidLink,
+  toBytes,
+  type CidLink
+} from "@atcute/cbor";
 import * as CID from "@atcute/cid";
-import { Secp256k1PrivateKey } from "@atcute/crypto";
+import { Secp256k1PrivateKey, verifySigWithDidKey } from "@atcute/crypto";
 import {
   MemoryBlockStore,
   MSTNode,
   NodeStore,
+  NodeWalker,
   NodeWrangler,
   OverlayBlockStore,
   findRpathAndBuildProof,
-  mstDiff
+  mstDiff,
+  type BlockMap
 } from "@atcute/mst";
 import * as TID from "@atcute/tid";
 import {
@@ -50,7 +61,8 @@ export const SCHEMA = `
     kem_key BLOB NOT NULL,
     created_at TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active',
-    takedown_ref TEXT
+    takedown_ref TEXT,
+    deactivated_at TEXT
   );
   CREATE TABLE IF NOT EXISTS head (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -267,37 +279,74 @@ export class Repo {
     return ref === null || ref === undefined ? undefined : text(ref);
   }
 
+  /** When the account was switched off (`deactivated`), if it is: kept apart from a takedown, so lifting one never lifts the other. */
+  deactivatedAt(): string | undefined {
+    const [row] = this.#sql
+      .exec("SELECT deactivated_at FROM account WHERE status != 'deleted'")
+      .toArray();
+    const at = row?.["deactivated_at"];
+
+    return at === null || at === undefined ? undefined : text(at);
+  }
+
   /**
-   * Takes the account down, `ref` saying by what, or puts it back with none: its status `takendown` or `active`, and an `#account` event saying so for the host to hand on, as a PDS tells the network of an account's takedown. Whether its status changed; a takedown applied again keeps its new reference.
+   * The account's status made what its takedown and its switch say, as a PDS reads them (a takedown first, then switched off): `takendown`, `deactivated` or `active`, and an `#account` event saying so for the host to hand on when that changes it. Whether it did.
    */
-  takedown(ref: string | undefined): boolean {
+  #settle(account: { did: string; status: string }): boolean {
+    const status =
+      this.takedownRef() === undefined
+        ? this.deactivatedAt() === undefined
+          ? "active"
+          : "deactivated"
+        : "takendown";
+
+    if (status === account.status) {
+      return false;
+    }
+
+    this.#sql.exec("UPDATE account SET status = ?", status);
+    this.queue([
+      accountEvent(
+        account.did,
+        new Date().toISOString(),
+        status === "active" ? undefined : status
+      )
+    ]);
+
+    return true;
+  }
+
+  /** The account here, not deleted, or `RepoNotFound`. */
+  #here(): { did: string; handle: string; status: string } {
     const account = this.account();
 
     if (account === undefined) {
       throw new XrpcError(400, "RepoNotFound", "no such repo here");
     }
 
-    const status = ref === undefined ? "active" : "takendown";
+    return account;
+  }
 
-    this.#sql.exec(
-      "UPDATE account SET status = ?, takedown_ref = ?",
-      status,
-      ref ?? null
-    );
+  /**
+   * Takes the account down, `ref` saying by what, or lifts its takedown with none, as a PDS's operator does: its status, and an `#account` event saying so for the host to hand on, as a PDS tells the network of an account's takedown. Lifting it leaves an account switched off as it was. Whether its status changed; a takedown applied again keeps its new reference.
+   */
+  takedown(ref: string | undefined): boolean {
+    const account = this.#here();
 
-    if (status === account.status) {
-      return false;
-    }
+    this.#sql.exec("UPDATE account SET takedown_ref = ?", ref ?? null);
 
-    this.queue([
-      accountEvent(
-        account.did,
-        new Date().toISOString(),
-        ref === undefined ? undefined : "takendown"
-      )
-    ]);
+    return this.#settle(account);
+  }
 
-    return true;
+  /**
+   * Switches the account off (`deactivated`), or on again with `at` undefined, as `deactivateAccount` and `activateAccount` ask of a PDS: its status, and an `#account` event saying so when that changes it. A takedown is kept apart: switching on an account taken down leaves it taken down. Whether its status changed.
+   */
+  deactivate(at: string | undefined): boolean {
+    const account = this.#here();
+
+    this.#sql.exec("UPDATE account SET deactivated_at = ?", at ?? null);
+
+    return this.#settle(account);
   }
 
   head(): Head | undefined {
@@ -402,6 +451,27 @@ export class Repo {
     this.#key = key;
 
     return { cid: commit.cid, rev, data, block: commit.block };
+  }
+
+  /**
+   * Makes the account of a group arriving from another host, under the DID it has there: its own keys kept, switched off (`deactivated`) until it is switched on here, and no repo until one is imported (`importCar`). No event: what the network is told of it is for its switching on to say.
+   */
+  arrive(account: NewAccount): void {
+    if (this.owner() !== undefined) {
+      throw new Error(`${account.did} is made here already`);
+    }
+
+    const time = new Date().toISOString();
+
+    this.#sql.exec(
+      "INSERT INTO account (id, did, handle, signing_key, kem_key, created_at, status, deactivated_at) VALUES (1, ?, ?, ?, ?, ?, 'deactivated', ?)",
+      account.did,
+      account.handle,
+      account.signingKey,
+      account.kemKey,
+      time,
+      time
+    );
   }
 
   /** Keeps `events` in the outbox, for the host to sequence: in the transaction of what they say. */
@@ -840,6 +910,162 @@ export class Repo {
     await walk(head.data);
 
     return writeCar(head.cid, blocks);
+  }
+
+  /** How much the repo holds, as `checkAccountStatus` counts it: its blocks (the commit, its tree's nodes and its records') and its records. */
+  counts(): { blocks: number; records: number } {
+    const count = (query: string): number =>
+      integer(this.#sql.exec(query).one()["n"]);
+
+    return {
+      blocks:
+        1 +
+        count("SELECT COUNT(*) AS n FROM mst_block") +
+        count("SELECT COUNT(DISTINCT cid) AS n FROM record"),
+      records: count("SELECT COUNT(*) AS n FROM record")
+    };
+  }
+
+  /**
+   * Imports a repo exported from another host (`com.atproto.sync.getRepo`'s CAR) into the account arriving here, as a PDS's `com.atproto.repo.importRepo` takes one: its commit, which `signedBy` (the account's `#atproto` key there, as its DID document says) must have signed, kept as it is, with its revision; every node of its tree and every record the tree holds, each checked against its CID as it is read; and the blobs its records reference, to be uploaded. Records and their CIDs, the tree and the commit are the same here as there. A repo is imported once, into an account that has none yet. Its head.
+   */
+  async importCar(
+    car: Uint8Array,
+    signedBy: string
+  ): Promise<{ cid: string; rev: string }> {
+    const account = this.#here();
+
+    if (this.head() !== undefined) {
+      throw invalid("the repo is here already");
+    }
+
+    const blocks: BlockMap = new Map();
+    let root: string | undefined;
+
+    try {
+      const reader = fromUint8Array(car);
+
+      if (reader.roots.length !== 1) {
+        throw invalid("a repo's CAR has one root, its commit");
+      }
+
+      root = reader.roots[0]?.$link;
+
+      for (const entry of reader) {
+        blocks.set(CID.toString(entry.cid), new Uint8Array(entry.bytes));
+      }
+    } catch (cause) {
+      throw cause instanceof XrpcError
+        ? cause
+        : invalid(`not a CAR: ${cause instanceof Error ? cause.message : ""}`);
+    }
+
+    const block = root === undefined ? undefined : blocks.get(root);
+
+    if (root === undefined || block === undefined) {
+      throw invalid("the CAR holds no commit at its root");
+    }
+
+    const decoded: unknown = decode(block);
+    const fields = new Map<string, unknown>(
+      typeof decoded === "object" && decoded !== null
+        ? Object.entries(decoded)
+        : []
+    );
+    const sig = fields.get("sig");
+    const unsigned = Object.fromEntries(
+      [...fields].filter(([key]) => key !== "sig")
+    );
+    const data = unsigned["data"];
+    const rev = unsigned["rev"];
+
+    if (
+      unsigned["did"] !== account.did ||
+      unsigned["version"] !== 3 ||
+      !isCidLink(data) ||
+      typeof rev !== "string" ||
+      !isBytes(sig)
+    ) {
+      throw invalid(`the CAR's root is no commit of ${account.did}'s`);
+    }
+
+    if (
+      !(await verifySigWithDidKey(
+        signedBy,
+        new Uint8Array(fromBytes(sig)),
+        encode(unsigned)
+      ))
+    ) {
+      throw invalid(`the commit is not signed by ${signedBy}`);
+    }
+
+    const ns = new NodeStore(new MemoryBlockStore(blocks));
+    const nodes: string[] = [];
+    const records: Array<{ path: string; cid: string; bytes: Uint8Array }> = [];
+
+    try {
+      for await (const cid of (
+        await NodeWalker.create(ns, data.$link)
+      ).nodeCids()) {
+        nodes.push(cid.$link);
+      }
+
+      for await (const [path, cid] of (
+        await NodeWalker.create(ns, data.$link)
+      ).entries()) {
+        const bytes = blocks.get(cid.$link);
+
+        if (bytes === undefined) {
+          throw invalid(`the CAR lacks the record at ${path}`);
+        }
+
+        records.push({ path, cid: cid.$link, bytes });
+      }
+    } catch (cause) {
+      throw cause instanceof XrpcError
+        ? cause
+        : invalid(
+            `the CAR's tree is not whole: ${cause instanceof Error ? cause.message : ""}`
+          );
+    }
+
+    this.#transaction(() => {
+      for (const cid of nodes) {
+        this.#sql.exec(
+          "INSERT OR IGNORE INTO mst_block (cid, bytes) VALUES (?, ?)",
+          cid,
+          blocks.get(cid) ?? null
+        );
+      }
+
+      for (const { path, cid, bytes } of records) {
+        const [collection = "", rkey = ""] = path.split("/");
+
+        checkPath(collection, rkey);
+        this.#sql.exec(
+          "INSERT INTO record (path, collection, rkey, cid, value) VALUES (?, ?, ?, ?, ?)",
+          path,
+          collection,
+          rkey,
+          cid,
+          bytes
+        );
+      }
+
+      this.#sql.exec(
+        "INSERT INTO head (id, cid, rev, data, block) VALUES (1, ?, ?, ?, ?)",
+        root,
+        rev,
+        data.$link,
+        block
+      );
+      this.#blobs.referenced(
+        "",
+        records.map(({ path, bytes }) => [path, decode(bytes)])
+      );
+    });
+
+    return { cid: root, rev };
   }
 
   /**

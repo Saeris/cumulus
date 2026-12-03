@@ -4,11 +4,15 @@
  * As the reference group host reads them (`oauth_scope.rs`, `scopes.rs`): a space scope's authority is `self`, the group, unless named; a space scope naming no action grants every one but `read_self`, which `read` holds; and a scope whose grammar atproto doesn't take grants nothing.
  */
 import {
+  AccountPermission,
   BlobPermission,
+  IdentityPermission,
   IncludeScope,
   RepoPermission,
   RpcPermission,
   SpacePermission,
+  type AccountAttribute,
+  type IdentityAttribute,
   type SpacePermissionMatch
 } from "@atproto/oauth-scopes";
 import authManageAdmin from "../spec/upstream/lexicons/org/atgrp/authManageAdmin.json";
@@ -253,8 +257,16 @@ export class Permissions {
   readonly #repos: readonly RepoPermission[];
   readonly #blobs: readonly string[];
   readonly #rpcs: readonly RpcPermission[];
+  readonly #identities: readonly IdentityPermission[];
+  readonly #accounts: readonly AccountPermission[];
 
   constructor(scopes: readonly string[], group: string) {
+    this.#identities = scopes.flatMap(
+      (scope) => IdentityPermission.fromString(scope) ?? []
+    );
+    this.#accounts = scopes.flatMap(
+      (scope) => AccountPermission.fromString(scope) ?? []
+    );
     this.#blobs = scopes.filter(
       (scope) => BlobPermission.fromString(scope) !== null
     );
@@ -284,6 +296,21 @@ export class Permissions {
       (rpc) =>
         rpc.lxm.some((one) => one === lxm) && (rpc.aud === "*" || ours(rpc.aud))
     );
+  }
+
+  /** May they call `lxm` at the service `aud`, as a PDS asks of a scope before it gives service auth for it: an `rpc:` scope naming it, or every method, for that audience or any. */
+  rpc(aud: string, lxm: string): boolean {
+    return this.#rpcs.some((rpc) => rpc.matches({ aud, lxm }));
+  }
+
+  /** May they change the account's identity, its `attr` (`handle`, or `*`, all of it: its keys, services and PLC operations), as `identity:` grants it? */
+  identity(attr: IdentityAttribute): boolean {
+    return this.#identities.some((held) => held.matches({ attr }));
+  }
+
+  /** May they `action` (`read`, `manage`) the account's `attr` (`status`, `repo`, `email`), as `account:` grants it? */
+  account(attr: AccountAttribute, action: "read" | "manage"): boolean {
+    return this.#accounts.some((held) => held.matches({ attr, action }));
   }
 
   /** May they `op` (`create`, `update`, `delete`) `space` itself? */

@@ -1,7 +1,7 @@
 /**
  * What the host's operators, the accounts `HOST_ADMINS` names, may do to a group's account, as a PDS's operator does to an account (`com.atproto.admin.*`): take it down and put it back (`updateSubjectStatus`), and read whether it is (`getSubjectStatus`). So the group account, like any account, stays subject to takedowns from the wider network: whoever acts for it asks the host's operators, as they would ask a PDS's. They call by their own service auth, or the console's cookie, as the reference's operators read its logs and stats (`admin.rs`); a PDS takes its admin password, or its moderation service's service auth, instead.
  *
- * Only an account is taken down here. A record's content in the group's spaces is the group's own `!takedown` labels' to take out, and a group is switched off (`deactivated`) by nobody yet.
+ * Only an account is taken down here. A record's content in the group's spaces is the group's own `!takedown` labels' to take out. A group is switched off (`deactivated`) by its own stewards, as it moves to another host (`src/migration.ts`), not by the host's operators; a takedown and being switched off are kept apart, so lifting one never lifts the other.
  */
 import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
@@ -32,18 +32,13 @@ const operator = async (asking: Asking, lxm: string): Promise<void> => {
   }
 };
 
-/** The group `did` is, here and not deleted, taken down or not, and its status; `NotFound` otherwise, as a PDS answers of a subject it doesn't hold. */
-const groupHere = async (
-  asking: Asking,
-  did: string
-): Promise<{ status: string }> => {
+/** The group `did` is, here and not deleted, taken down or not; `NotFound` otherwise, as a PDS answers of a subject it doesn't hold. */
+const groupHere = async (asking: Asking, did: string): Promise<void> => {
   const found = await hostObject(asking.env).find(did);
 
   if (found?.did !== did) {
     throw new XrpcError(400, "NotFound", "subject not found");
   }
-
-  return found;
 };
 
 /** A group's account as the subject of an admin method. */
@@ -117,11 +112,13 @@ export const getSubjectStatus = async (
     throw invalid("only a group's account, by its did, is taken down here");
   }
 
-  const { status } = await groupHere(asking, did);
+  await groupHere(asking, did);
+
+  const group = groupObject(asking.env, did);
 
   return {
     subject: subjectOf(did),
-    takedown: await answered(groupObject(asking.env, did).subjectStatus()),
-    deactivated: { applied: status === "deactivated" }
+    takedown: await answered(group.subjectStatus()),
+    deactivated: { applied: await group.isDeactivated() }
   };
 };

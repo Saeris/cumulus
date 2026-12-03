@@ -55,15 +55,42 @@ export class Blobs {
     sql.exec(BLOBS_SCHEMA);
   }
 
-  /** Keeps an upload, temporary unless a record references it already. */
+  /** Keeps an upload, temporary unless a record references it already: one imported with a group arriving from another host, whose files come after its records. */
   upload(cid: string, mimeType: string, size: number, now: number): void {
     this.#sql.exec(
-      "INSERT OR IGNORE INTO blob (cid, mime_type, size, temporary, created_at) VALUES (?, ?, ?, 1, ?)",
+      "INSERT OR IGNORE INTO blob (cid, mime_type, size, temporary, created_at) VALUES (?, ?, ?, NOT EXISTS (SELECT 1 FROM record_blob WHERE cid = ?), ?)",
       cid,
       mimeType,
       size,
+      cid,
       now
     );
+  }
+
+  /** The blobs records reference, in any of the group's repos, and how many of them are here: as `checkAccountStatus` counts them. */
+  counts(): { expected: number; imported: number } {
+    const row = this.#sql
+      .exec(
+        "SELECT COUNT(DISTINCT r.cid) AS expected, COUNT(DISTINCT b.cid) AS imported FROM record_blob r LEFT JOIN blob b ON b.cid = r.cid"
+      )
+      .one();
+
+    return {
+      expected: integer(row["expected"]),
+      imported: integer(row["imported"])
+    };
+  }
+
+  /** The blobs records reference that were never uploaded here, by CID, those after `cursor`: what a group arriving from another host has still to bring. */
+  missing(cursor: string, limit: number): string[] {
+    return this.#sql
+      .exec(
+        "SELECT DISTINCT r.cid FROM record_blob r WHERE r.cid > ? AND NOT EXISTS (SELECT 1 FROM blob b WHERE b.cid = r.cid) ORDER BY r.cid LIMIT ?",
+        cursor,
+        limit
+      )
+      .toArray()
+      .map((row) => text(row["cid"]));
   }
 
   /** The blob `cid`, uploaded here, whether or not a record references it yet. */

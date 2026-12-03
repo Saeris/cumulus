@@ -232,7 +232,7 @@ describe("a group's members and roles", () => {
         $type: "org.atgrp.config",
         joinPolicy: "approval"
       });
-      // Its founders run everything: every action, and every role theirs to give.
+      // Its founders run everything: every action, every role theirs to give, and moving the group by the standard account migration flow.
       expect(admin).toEqual({
         $type: "org.atgrp.role",
         displayName: "Admin",
@@ -243,7 +243,9 @@ describe("a group's members and roles", () => {
           "space:*?manage=update",
           "space:*?manage=create&manage=delete",
           "space:*?collection=*",
-          "repo:*"
+          "repo:*",
+          "identity:*",
+          "account:status?action=manage"
         ],
         canAssign: ["*"]
       });
@@ -419,7 +421,9 @@ describe("a group's members and roles", () => {
                 scope: "space:*?collection=*",
                 actions: ["admit", "eject", "label", "role.assign"]
               },
-              { scope: "repo:*", actions: [] }
+              { scope: "repo:*", actions: [] },
+              { scope: "identity:*", actions: [] },
+              { scope: "account:status?action=manage", actions: [] }
             ]
           },
           {

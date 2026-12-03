@@ -47,6 +47,8 @@ import getViewer from "../lexicons/org/atgrp/internal/getViewer.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
 import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
 import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
+import identityRequestPlcOperationSignature from "../lexicons/upstream/com/atproto/identity/requestPlcOperationSignature.json";
+import identitySignPlcOperation from "../lexicons/upstream/com/atproto/identity/signPlcOperation.json";
 import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
 import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
 import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
@@ -57,7 +59,11 @@ import repoDefs from "../lexicons/upstream/com/atproto/repo/defs.json";
 import repoDeleteRecord from "../lexicons/upstream/com/atproto/repo/deleteRecord.json";
 import repoPutRecord from "../lexicons/upstream/com/atproto/repo/putRecord.json";
 import repoUploadBlob from "../lexicons/upstream/com/atproto/repo/uploadBlob.json";
+import serverActivateAccount from "../lexicons/upstream/com/atproto/server/activateAccount.json";
+import serverCheckAccountStatus from "../lexicons/upstream/com/atproto/server/checkAccountStatus.json";
+import serverDeactivateAccount from "../lexicons/upstream/com/atproto/server/deactivateAccount.json";
 import serverDefs from "../lexicons/upstream/com/atproto/server/defs.json";
+import serverGetServiceAuth from "../lexicons/upstream/com/atproto/server/getServiceAuth.json";
 import serverGetSession from "../lexicons/upstream/com/atproto/server/getSession.json";
 import spaceApplyWrites from "../lexicons/upstream/com/atproto/space/applyWrites.json";
 import spaceAuthorizeSpaceSync from "../lexicons/upstream/com/atproto/space/authorizeSpaceSync.json";
@@ -66,6 +72,7 @@ import spaceCreateSpace from "../lexicons/upstream/com/atproto/space/createSpace
 import spaceDefs from "../lexicons/upstream/com/atproto/space/defs.json";
 import spaceDeleteRecord from "../lexicons/upstream/com/atproto/space/deleteRecord.json";
 import spaceDeleteSpace from "../lexicons/upstream/com/atproto/space/deleteSpace.json";
+import spaceExportSpaceMeta from "../lexicons/upstream/com/atproto/space/exportSpaceMeta.json";
 import spaceGetBlob from "../lexicons/upstream/com/atproto/space/getBlob.json";
 import spaceGetDelegationToken from "../lexicons/upstream/com/atproto/space/getDelegationToken.json";
 import spaceGetLatestCommit from "../lexicons/upstream/com/atproto/space/getLatestCommit.json";
@@ -75,6 +82,7 @@ import spaceGetSpace from "../lexicons/upstream/com/atproto/space/getSpace.json"
 import spaceListBlobs from "../lexicons/upstream/com/atproto/space/listBlobs.json";
 import spaceListRecords from "../lexicons/upstream/com/atproto/space/listRecords.json";
 import spaceListRepoOps from "../lexicons/upstream/com/atproto/space/listRepoOps.json";
+import spaceListSpaces from "../lexicons/upstream/com/atproto/space/listSpaces.json";
 import spaceListWriters from "../lexicons/upstream/com/atproto/space/listWriters.json";
 import spaceNotifyCredentialsRevoked from "../lexicons/upstream/com/atproto/space/notifyCredentialsRevoked.json";
 import spaceNotifyRepoUpdate from "../lexicons/upstream/com/atproto/space/notifyRepoUpdate.json";
@@ -101,6 +109,8 @@ const DOCS = [
   adminDefs,
   adminGetSubjectStatus,
   adminUpdateSubjectStatus,
+  identityRequestPlcOperationSignature,
+  identitySignPlcOperation,
   labelRecord,
   managedspacePolicy,
   memberspacePolicy,
@@ -111,7 +121,11 @@ const DOCS = [
   repoDeleteRecord,
   repoPutRecord,
   repoUploadBlob,
+  serverActivateAccount,
+  serverCheckAccountStatus,
+  serverDeactivateAccount,
   serverDefs,
+  serverGetServiceAuth,
   serverGetSession,
   spaceApplyWrites,
   spaceAuthorizeSpaceSync,
@@ -120,6 +134,7 @@ const DOCS = [
   spaceDefs,
   spaceDeleteRecord,
   spaceDeleteSpace,
+  spaceExportSpaceMeta,
   spaceGetBlob,
   spaceGetDelegationToken,
   spaceGetLatestCommit,
@@ -129,6 +144,7 @@ const DOCS = [
   spaceListBlobs,
   spaceListRecords,
   spaceListRepoOps,
+  spaceListSpaces,
   spaceListWriters,
   spaceNotifyCredentialsRevoked,
   spaceNotifyRepoUpdate,

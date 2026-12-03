@@ -107,14 +107,16 @@ export const REASONS = [
   "org.atgrp.mod.defs#reasonOther"
 ];
 
-/** What the group's founders may do, the admin role every group starts with: administering it, labelling, making, changing and ending spaces, writing any record as it, in its repo and in its spaces (so that they may give any permission a space's policy may hold), and giving any role. */
+/** What the group's founders may do, the admin role every group starts with, which the spec has grant every permission: administering it, labelling, making, changing and ending spaces, writing any record as it, in its repo and in its spaces (so that they may give any permission a space's policy may hold), giving any role, and moving it to another host by the standard account migration flow, which asks `identity:*` (its PLC operation) and `account:status?action=manage` (switching it off and on). */
 export const ADMIN_PERMISSIONS = [
   `include:${NS}.authManageAdmin`,
   `space:*?collection=${LABEL}`,
   "space:*?manage=update",
   "space:*?manage=create&manage=delete",
   "space:*?collection=*",
-  "repo:*"
+  "repo:*",
+  "identity:*",
+  "account:status?action=manage"
 ];
 
 const collection = (name: string): string => `${NS}.${name}`;
@@ -1277,6 +1279,9 @@ export class Group {
       ),
       repo: repoCollectionsFor(granted, roles),
       rooms,
+      account: heldBy(granted, roles).filter(
+        (scope) => scope.startsWith("identity:") || scope.startsWith("account:")
+      ),
       forHost
     };
   }
@@ -1681,6 +1686,282 @@ export class Group {
     }
 
     this.#end(uri);
+  }
+
+  // ── Moving to another host ─────────────────────────────────────────
+
+  /** Refuses `member` unless the permissions their roles grant across the group, now, do what `holds` asks: as each call of the standard migration flow asks again of the member whose approval its session acts on. */
+  #grantsNow(
+    member: string,
+    holds: (held: Permissions) => boolean,
+    what: string
+  ): void {
+    const { did } = this.#group();
+    const held = new Permissions(
+      heldBy(this.grants(did), this.roles(did, member)),
+      did
+    );
+
+    if (!holds(held)) {
+      throw forbidden(`no role of yours grants ${what}`);
+    }
+  }
+
+  /** Refuses `member` unless their roles grant `identity:*` now: what a PDS asks of a session before it signs the account's PLC operation. */
+  mayChangeIdentity(member: string): void {
+    this.#grantsNow(member, (held) => held.identity("*"), "identity:*");
+  }
+
+  /** Refuses `member` unless their roles grant `account:status?action=manage` now: what a PDS asks of a session before it switches the account off or on. */
+  mayManageStatus(member: string): void {
+    this.#grantsNow(
+      member,
+      (held) => held.account("status", "manage"),
+      "account:status?action=manage"
+    );
+  }
+
+  /** Refuses `member` unless their roles let an app call `lxm` at `aud` as the group, as narrowing gives another service's method: by roles writing all of the group's repo, or a permission for that method there. */
+  mayCallElsewhere(member: string, aud: string, lxm: string): void {
+    const { did } = this.#group();
+
+    this.#grantsNow(
+      member,
+      (held) =>
+        held.rpc(aud, lxm) ||
+        repoCollectionsFor(this.grants(did), this.roles(did, member)).includes(
+          "*"
+        ),
+      `rpc:${lxm}?aud=${aud}`
+    );
+  }
+
+  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. */
+  #readsOwn(
+    group: string,
+    member: string,
+    held: Permissions,
+    uri: string
+  ): boolean {
+    const at = spaceAt(uri);
+
+    if (at === undefined || !held.space(at, undefined, "read_self")) {
+      return false;
+    }
+
+    return at.authority === group
+      ? this.reads(uri, member) || this.mayManage(uri, member, "update")
+      : this.#may(group, member, "invite");
+  }
+
+  /** Refuses a session `member` signed in, its scope `scope`, a read of the group's own repo in `uri` it may not make (`#readsOwn`): `RepoNotFound` where the group has no repo, as a PDS answers. */
+  readsOwn(member: string, scope: string, uri: string): void {
+    const group = this.#active();
+    const at = spaceAt(uri);
+    const has =
+      at !== undefined &&
+      (at.authority === group
+        ? this.policy(uri) !== undefined
+        : isInbox(at) && this.#spaces.head(uri) !== undefined);
+
+    if (!has) {
+      throw bad("RepoNotFound", `the group has no repo in ${uri}`);
+    }
+
+    if (
+      !this.#readsOwn(
+        group,
+        member,
+        new Permissions(scope.split(" "), group),
+        uri
+      )
+    ) {
+      throw notAuthorized("this session does not read the group's repo there");
+    }
+  }
+
+  /**
+   * The spaces the group has a repo in, as `com.atproto.space.listSpaces` lists an account's, for a session `member` signed in, its scope `scope`: those of its own and those elsewhere it writes in (an invitee's inbox) the session reads (`#readsOwn`), of `spaceDid` and `spaceType` if named, after `cursor`, in URI order. Each with its repo's revision and digest there, and, of its own, the space's revision.
+   */
+  spacesOf(
+    member: string,
+    scope: string,
+    asked: {
+      readonly spaceDid?: string | undefined;
+      readonly spaceType?: string | undefined;
+      readonly cursor: string;
+      readonly limit: number;
+    }
+  ): Array<{
+    space: string;
+    repoRev?: string;
+    data?: Uint8Array;
+    spaceRev?: string;
+  }> {
+    const group = this.#active();
+    const held = new Permissions(scope.split(" "), group);
+    const out: ReturnType<Group["spacesOf"]> = [];
+
+    for (const uri of [
+      ...this.#spaces.uris(),
+      ...this.#spaces.elsewhere()
+    ].toSorted()) {
+      const at = spaceAt(uri);
+
+      if (
+        at === undefined ||
+        uri <= asked.cursor ||
+        (asked.spaceDid !== undefined && at.authority !== asked.spaceDid) ||
+        (asked.spaceType !== undefined && at.spaceType !== asked.spaceType) ||
+        !this.#readsOwn(group, member, held, uri)
+      ) {
+        continue;
+      }
+
+      const head = this.#spaces.head(uri);
+      const spaceRev =
+        at.authority === group ? this.#spaces.spaceRev(uri) : undefined;
+
+      out.push({
+        space: uri,
+        ...(head !== undefined && { repoRev: head.rev, data: head.data }),
+        ...(spaceRev !== undefined && { spaceRev })
+      });
+
+      if (out.length === asked.limit) {
+        break;
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * What the group keeps of its space at `uri` as its authority, beside its own repo there, for a session `member` signed in, its scope `scope`, that reads it (`#readsOwn`): the space's policy, and its writer set, each repo at the revisions it is at. What `com.atproto.space.exportSpaceMeta` carries to another host. The requests waiting to join and the moderation queue are private to this host, and stay.
+   */
+  spaceMeta(
+    member: string,
+    scope: string,
+    uri: string
+  ): {
+    policy: unknown;
+    writers: Array<{
+      did: string;
+      repoRev: string;
+      data: Uint8Array;
+      spaceRev: string;
+    }>;
+  } {
+    const group = this.#active();
+
+    if (spaceAt(uri)?.authority !== group) {
+      throw notAuthorized("the group is not this space's authority");
+    }
+
+    if (this.policy(uri) === undefined) {
+      throw bad("SpaceNotFound", "the group has no such space");
+    }
+
+    this.readsOwn(member, scope, uri);
+
+    return {
+      policy: this.keptPolicy(uri),
+      writers: this.#spaces
+        .writers(uri)
+        .filter((writer) => !writer.removed)
+        .map(({ did, repoRev, data, spaceRev }) => ({
+          did,
+          repoRev,
+          data,
+          spaceRev
+        }))
+    };
+  }
+
+  /**
+   * Keeps a space of a group arriving from another host, as that host exported it (`com.atproto.space.exportSpaceMeta`), as a PDS's `importSpaceMeta` takes one: the space made here under its policy, which must be an `org.atgrp.policy`, the only policy this host keeps a group's spaces under, and its writer set as it was there. A space of the group's own, made here once.
+   */
+  importSpaceMeta(archive: {
+    readonly space: string;
+    readonly policy: unknown;
+    readonly policyState: readonly unknown[];
+    readonly writers: ReadonlyArray<{
+      did: string;
+      repoRev: string;
+      data: Uint8Array;
+      spaceRev: string;
+    }>;
+  }): void {
+    const account = this.#repo.account();
+
+    if (account === undefined) {
+      throw bad("RepoNotFound", "no such repo here");
+    }
+
+    if (spaceAt(archive.space)?.authority !== account.did) {
+      throw notAuthorized("the group is not this space's authority");
+    }
+
+    if (field(archive.policy, "$type") !== POLICY) {
+      throw bad(
+        "UnsupportedPolicy",
+        `a group's spaces are kept under ${POLICY}`
+      );
+    }
+
+    checkRecord(POLICY, archive.policy);
+
+    // An org.atgrp.policy keeps everything in the group's records: state beside them is none this host knows how to keep.
+    if (archive.policyState.length > 0) {
+      throw bad(
+        "UnsupportedPolicy",
+        `${POLICY} keeps no state beside the group's records`
+      );
+    }
+
+    this.#transaction(() => {
+      this.#spaces.create(archive.space, archive.policy);
+      this.#spaces.importWriters(archive.space, archive.writers);
+    });
+  }
+
+  /**
+   * Keeps the repo of a group arriving from another host in one of its spaces, as that host exported it (`com.atproto.space.getRepo`), as a PDS's `com.atproto.space.importRepo` takes one: its records and their CIDs, at the revision they had there, in a space of its own, made here first (`importSpaceMeta`), or one elsewhere it writes in, an invitee's inbox. Its commit.
+   */
+  importSpaceRepo(
+    commit: {
+      readonly repo: string;
+      readonly space: string;
+      readonly rev: string;
+    },
+    records: Parameters<Spaces["importRepo"]>[2]
+  ): SpaceCommit {
+    const account = this.#repo.account();
+    const at = spaceAt(commit.space);
+
+    if (account === undefined) {
+      throw bad("RepoNotFound", "no such repo here");
+    }
+
+    if (commit.repo !== account.did) {
+      throw bad("RepoMismatch", `the repo is not ${account.did}'s`);
+    }
+
+    if (
+      at === undefined ||
+      (at.authority === account.did
+        ? this.#spaces.policy(commit.space) === undefined
+        : !isInbox(at))
+    ) {
+      throw bad(
+        "SpaceNotFound",
+        "the group has no such space here: its state comes first"
+      );
+    }
+
+    return this.#transaction(() =>
+      this.#spaces.importRepo(commit.space, commit.rev, records)
+    );
   }
 
   // ── Joining and leaving ────────────────────────────────────────────

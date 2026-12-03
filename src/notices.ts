@@ -31,13 +31,21 @@ interface Signer {
 const b64 = (value: unknown): string =>
   toBase64Url(encodeUtf8(JSON.stringify(value)));
 
-/** Service auth the group signs for `aud`, for `lxm`, good for a minute. */
-const serviceJwt = async (
+/** Service auth the group signs for `aud`, for `lxm`, good for a minute unless `exp` (in seconds since the epoch) says otherwise. */
+export const serviceJwt = async (
   signer: Signer,
-  claims: { iss: string; aud: string; lxm: string }
+  {
+    exp,
+    ...claims
+  }: {
+    iss: string;
+    aud: string;
+    lxm: string;
+    exp?: number | undefined;
+  }
 ): Promise<string> => {
   const iat = Math.floor(Date.now() / 1000);
-  const signed = `${b64({ typ: "JWT", alg: signer.jwtAlg })}.${b64({ ...claims, iat, exp: iat + 60, jti: random(16) })}`;
+  const signed = `${b64({ typ: "JWT", alg: signer.jwtAlg })}.${b64({ ...claims, iat, exp: exp ?? iat + 60, jti: random(16) })}`;
 
   return `${signed}.${toBase64Url(await signer.sign(encodeUtf8(signed)))}`;
 };

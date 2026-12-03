@@ -4,13 +4,16 @@
  * The standard's permission sets (`org.atgrp.authManageBasic`, `authManageMembers`, `authModerate`, `authManageAdmin`, and `authParticipate`) are read from the spec's own lexicons, each an upper bound, of which the parts the roles grant are kept, under a set's name when they make up a whole one. Other apps' sets are read as they publish them (`src/permission-sets.ts`), their repo and rpc parts kept as `repo:` and `rpc:` scopes would be.
  */
 import {
+  AccountPermission,
   BlobPermission,
+  IdentityPermission,
   RepoPermission,
   RpcPermission,
   SpacePermission
 } from "@atproto/oauth-scopes";
 import {
   NS,
+  Permissions,
   WRITES,
   included,
   otherInclude,
@@ -60,6 +63,8 @@ export interface Holding {
   /** The public-repo collections their roles let them write (`*` for every one). */
   readonly repo: readonly string[];
   readonly rooms: readonly Room[];
+  /** The `identity:` and `account:` permissions their roles grant across the group: what moving the group asks. */
+  readonly account: readonly string[];
   /** Whether an audience is this host's: its DID, or one of its services. */
   readonly forHost: (aud: string) => boolean;
 }
@@ -330,9 +335,10 @@ const repoCollections = (scope: string): readonly string[] | undefined =>
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
  * - `space:*?…`, made into one scope for each of the group's spaces the roles read;
  * - `space:T?…`, where some space of the group's of type `T` lets the roles write each collection asked for, as asked; or read it, if reading is all it asks; and a scope that only reads where the group has no such space yet, as each credential asks again;
+ * - `identity:` and `account:`, for roles whose own permissions grant all each asks (the admin role every group starts with grants `identity:*` and `account:status?action=manage`, what the standard migration flow asks of the account it moves);
  * - `blob:`, beside anything above that writes.
  *
- * Everything else is withheld: `identity:`, `account:`, any space scope for another authority.
+ * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and any space scope for another authority.
  */
 export const narrow = (
   held: Holding,
@@ -350,6 +356,8 @@ export const narrow = (
     const ours = space !== undefined && forGroup(space, group);
     const rpc = RpcPermission.fromString(scope);
     const repoAsked = repoCollections(scope);
+    const identity = IdentityPermission.fromString(scope);
+    const account = AccountPermission.fromString(scope);
 
     if (tier !== undefined) {
       each.push(parts(tier, actions, calls, rooms));
@@ -385,6 +393,12 @@ export const narrow = (
       scope === "transition:chat.bsky"
     ) {
       keep = everything;
+    } else if (identity !== null) {
+      keep = new Permissions(held.account, group).identity(identity.attr);
+    } else if (account !== null) {
+      keep = account.action.every((action) =>
+        new Permissions(held.account, group).account(account.attr, action)
+      );
     } else if (repoAsked !== undefined) {
       keep =
         everything ||

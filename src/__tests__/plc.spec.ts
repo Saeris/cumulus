@@ -7,8 +7,18 @@ import {
   isSignedOperationValid,
   validateIncomingOp
 } from "@atcute/did-plc";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { genesis, publish } from "../plc";
+import { createTerrarium, type Terrarium } from "@saeris/terrarium";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi
+} from "vite-plus/test";
+import { genesis, publish, submit, tombstone, updateOperation } from "../plc";
 
 /**
  * A group's identity is its genesis operation: whoever signs it controls the DID, so it must be signed by the host's rotation key alone, name the group's own signing key (which its commits are checked against), its handle and this host as its PDS, and carry the KEM key a space's syncer needs. A directory refusing it must say so, as `AccountCreationFailed`, with the directory's own words, since nothing else explains why no group was made.
@@ -128,6 +138,126 @@ describe("publishing it", () => {
     ).rejects.toMatchObject({
       error: "AccountCreationFailed",
       message: `${did}'s operation: connection refused`
+    });
+  });
+});
+
+describe("moving a group's DID to another host", () => {
+  /** The sandbox's PLC directory, which checks each operation as plc.directory does: its signature by a rotation key the last operation lists, and its `prev`. */
+  let terrarium: Terrarium;
+  const PLC = "https://plc.directory";
+
+  beforeAll(async () => {
+    terrarium = await createTerrarium();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) =>
+        terrarium.fetch(new Request(input, init))
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  afterAll(async () => {
+    await terrarium.dispose();
+  });
+
+  /** A group's DID, published as this host publishes one, with its keys. */
+  const published = async (): Promise<{
+    did: string;
+    keys: Awaited<ReturnType<typeof make>>;
+  }> => {
+    const keys = await make();
+    const { did, operation } = await genesis({
+      signingKey: await keys.signing.exportPublicKey("did"),
+      kemKey: await keys.kem.exportPublicKey("did"),
+      handle: "riders.groups.test",
+      pds: "https://host.test",
+      rotationKey: keys.rotation
+    });
+
+    await publish(PLC, did, operation);
+
+    return { did, keys };
+  };
+
+  /** `did`'s document data, as the directory serves it now. */
+  const data = async (did: string): Promise<Record<string, unknown>> =>
+    (await fetch(`${PLC}/${did}/data`)).json<Record<string, unknown>>();
+
+  it("signs the operation after the last with the host's rotation key, naming what the new host recommends and keeping the rest, which the directory takes", async () => {
+    const { did, keys } = await published();
+    const next = await make();
+    const moved = {
+      rotationKeys: [await next.rotation.exportPublicKey("did")],
+      verificationMethods: {
+        atproto: await next.signing.exportPublicKey("did"),
+        atproto_kem: await next.kem.exportPublicKey("did")
+      },
+      services: {
+        atproto_pds: {
+          type: "AtprotoPersonalDataServer",
+          endpoint: "https://elsewhere.test"
+        }
+      }
+    };
+    const operation = await updateOperation(PLC, did, keys.rotation, moved);
+    const ours = await keys.rotation.exportPublicKey("did");
+    const [genesisEntry] = await (
+      await fetch(`${PLC}/${did}/log/audit`)
+    ).json<{ cid: string }[]>();
+
+    // After the genesis, by its CID, and signed by the key the genesis lists: the only one that can change the DID.
+    expect(operation.prev).toBe(genesisEntry?.cid);
+    await expect(isSignedOperationValid([ours], operation)).resolves.toBe(ours);
+
+    await submit(PLC, did, operation);
+
+    // The directory took it: the new host's keys and address, the group's handle kept as it was, as nothing asked to change it.
+    await expect(data(did)).resolves.toEqual({
+      did,
+      ...moved,
+      alsoKnownAs: ["at://riders.groups.test"]
+    });
+
+    // This host's key is listed no more, so it can't move the group again: the directory refuses what it signs, and says why.
+    await expect(
+      submit(
+        PLC,
+        did,
+        await updateOperation(PLC, did, keys.rotation, {
+          alsoKnownAs: ["at://taken.groups.test"]
+        })
+      )
+    ).rejects.toMatchObject({
+      status: 400,
+      error: "InvalidRequest",
+      message: expect.stringContaining("the PLC directory refused") as unknown
+    });
+  });
+
+  it("refuses an operation no directory would take, and a DID that is ended", async () => {
+    const { did, keys } = await published();
+
+    // The input's verification methods and services are anything a caller sends: what isn't an operation's is refused here, not signed.
+    await expect(
+      updateOperation(PLC, did, keys.rotation, {
+        verificationMethods: { atproto: "not a key" }
+      })
+    ).rejects.toMatchObject({ status: 400, error: "InvalidRequest" });
+
+    await expect(tombstone(PLC, did, keys.rotation)).resolves.toBe(true);
+    await expect(
+      updateOperation(PLC, did, keys.rotation, {})
+    ).rejects.toMatchObject({
+      status: 400,
+      error: "InvalidRequest",
+      message: `${did} is tombstoned`
     });
   });
 });
