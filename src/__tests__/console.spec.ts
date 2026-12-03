@@ -400,34 +400,25 @@ describe("signing a person in to the console", () => {
   });
 
   it("fails a sign-in the host refuses where it is refused, in the host's words, rather than handing back the cookie from before", async () => {
-    // Alice is signed in already; carol's sign-in is refused at its callback, as the host refuses one whose DID it can't read in time (held back here past the host's three seconds). A page at the console's address is the host's refusal as much as its welcome, so only its answer at the callback says she is signed in.
+    // Alice is signed in already; carol's sign-in is refused at its callback: her PDS won't exchange the code (a request only the host makes), so the host can't sign her in. A page at the console's address is the host's refusal as much as its welcome, so only its answer at the callback says she is signed in.
     const first = await consoleSignIn(browser, sandbox, alice);
     const answer = sandbox.terrarium.fetch.bind(sandbox.terrarium);
-    let calledBack = false;
+    const token = new URL("/oauth/token", carol.endpoint).href;
 
-    first.context.on("request", (request) => {
-      calledBack ||= request
-        .url()
-        .startsWith(`${CONSOLE_URL}/console/callback`);
-    });
-    Reflect.set(sandbox.terrarium, "fetch", async (request: Request) => {
-      if (
-        calledBack &&
-        decodeURIComponent(request.url) === `https://plc.directory/${carol.did}`
-      ) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 3500);
-        });
-      }
-
-      return answer(request);
-    });
+    Reflect.set(sandbox.terrarium, "fetch", async (request: Request) =>
+      request.method === "POST" && request.url === token
+        ? Response.json(
+            { error: "invalid_grant", error_description: "Code expired" },
+            { status: 400 }
+          )
+        : answer(request)
+    );
 
     try {
       await expect(
         consoleSignIn(browser, sandbox, carol, { context: first.context })
       ).rejects.toThrow(
-        `the host refused ${carol.handle}'s sign-in to the console: 400 Signing in failed: no account we can find: ${carol.did} has no PDS`
+        `the host refused ${carol.handle}'s sign-in to the console: 403 Signing in failed: ${new URL(carol.endpoint).origin} refused the code: Code expired`
       );
     } finally {
       Reflect.set(sandbox.terrarium, "fetch", answer);
