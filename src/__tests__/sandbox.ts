@@ -121,7 +121,7 @@ export interface Sandbox extends HostReach {
 export interface SandboxOptions {
   /** The sandbox's accounts, by name: each on a Cirrus of its own. */
   readonly accounts: readonly string[];
-  /** Accounts on the reference PDS (`@atproto/pds`, the spaces alpha), which they share, by name. */
+  /** Accounts on the reference PDS (`@atproto/pds`, the spaces beta), which they share, by name. */
   readonly reference?: readonly string[];
   /** Who the host starts groups for, by name: anyone when left out. */
   readonly founders?: readonly string[];
