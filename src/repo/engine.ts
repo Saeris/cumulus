@@ -49,7 +49,8 @@ export const SCHEMA = `
     signing_key BLOB NOT NULL,
     kem_key BLOB NOT NULL,
     created_at TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'active'
+    status TEXT NOT NULL DEFAULT 'active',
+    takedown_ref TEXT
   );
   CREATE TABLE IF NOT EXISTS head (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -254,6 +255,49 @@ export class Repo {
       accountEvent(account.did, new Date().toISOString(), "deleted")
     ]);
     this.#key = undefined;
+  }
+
+  /** The account's takedown, as an operator applied it: its reference, if it is taken down. */
+  takedownRef(): string | undefined {
+    const [row] = this.#sql
+      .exec("SELECT takedown_ref FROM account WHERE status != 'deleted'")
+      .toArray();
+    const ref = row?.["takedown_ref"];
+
+    return ref === null || ref === undefined ? undefined : text(ref);
+  }
+
+  /**
+   * Takes the account down, `ref` saying by what, or puts it back with none: its status `takendown` or `active`, and an `#account` event saying so for the host to hand on, as a PDS tells the network of an account's takedown. Whether its status changed; a takedown applied again keeps its new reference.
+   */
+  takedown(ref: string | undefined): boolean {
+    const account = this.account();
+
+    if (account === undefined) {
+      throw new XrpcError(400, "RepoNotFound", "no such repo here");
+    }
+
+    const status = ref === undefined ? "active" : "takendown";
+
+    this.#sql.exec(
+      "UPDATE account SET status = ?, takedown_ref = ?",
+      status,
+      ref ?? null
+    );
+
+    if (status === account.status) {
+      return false;
+    }
+
+    this.queue([
+      accountEvent(
+        account.did,
+        new Date().toISOString(),
+        ref === undefined ? undefined : "takendown"
+      )
+    ]);
+
+    return true;
   }
 
   head(): Head | undefined {

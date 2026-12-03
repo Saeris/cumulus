@@ -84,11 +84,11 @@ export const identityEvent = (
   body: encode({ did, handle, time } satisfies IdentityBody)
 });
 
-/** An account's status: active with none, or not, saying why (`deactivated`, `deleted`). */
+/** An account's status: active with none, or not, saying why (`takendown`, `deactivated`, `deleted`). */
 export const accountEvent = (
   did: string,
   time: string,
-  status?: "deactivated" | "deleted"
+  status?: "takendown" | "deactivated" | "deleted"
 ): Unsequenced => ({
   kind: "#account",
   body: encode(

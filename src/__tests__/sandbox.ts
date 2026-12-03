@@ -97,6 +97,8 @@ export interface SandboxOptions {
   readonly reference?: readonly string[];
   /** Who the host starts groups for, by name: anyone when left out. */
   readonly founders?: readonly string[];
+  /** Who runs the host (`HOST_ADMINS`), by name: nobody when left out. */
+  readonly admins?: readonly string[];
   /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
   readonly entry?: string;
 }
@@ -135,6 +137,7 @@ export const startSandbox = async ({
   accounts: names,
   reference = [],
   founders,
+  admins,
   entry: main
 }: SandboxOptions): Promise<Sandbox> => {
   const terrarium = await createTerrarium();
@@ -179,6 +182,11 @@ export const startSandbox = async ({
             PDS_CRAWLERS: RELAY,
             ...(founders !== undefined && {
               GROUP_FOUNDERS: founders
+                .map((name) => accounts[name]?.did ?? name)
+                .join(",")
+            }),
+            ...(admins !== undefined && {
+              HOST_ADMINS: admins
                 .map((name) => accounts[name]?.did ?? name)
                 .join(",")
             }),

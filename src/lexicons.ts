@@ -44,6 +44,9 @@ import declineAuthorization from "../lexicons/org/atgrp/internal/declineAuthoriz
 import getAuthorization from "../lexicons/org/atgrp/internal/getAuthorization.json";
 import getBrand from "../lexicons/org/atgrp/internal/getBrand.json";
 import getViewer from "../lexicons/org/atgrp/internal/getViewer.json";
+import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
+import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
+import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
 import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
 import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
 import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
@@ -54,6 +57,7 @@ import repoDefs from "../lexicons/upstream/com/atproto/repo/defs.json";
 import repoDeleteRecord from "../lexicons/upstream/com/atproto/repo/deleteRecord.json";
 import repoPutRecord from "../lexicons/upstream/com/atproto/repo/putRecord.json";
 import repoUploadBlob from "../lexicons/upstream/com/atproto/repo/uploadBlob.json";
+import serverDefs from "../lexicons/upstream/com/atproto/server/defs.json";
 import serverGetSession from "../lexicons/upstream/com/atproto/server/getSession.json";
 import spaceApplyWrites from "../lexicons/upstream/com/atproto/space/applyWrites.json";
 import spaceAuthorizeSpaceSync from "../lexicons/upstream/com/atproto/space/authorizeSpaceSync.json";
@@ -94,6 +98,9 @@ const DOCS = [
   getAuthorization,
   getBrand,
   getViewer,
+  adminDefs,
+  adminGetSubjectStatus,
+  adminUpdateSubjectStatus,
   labelRecord,
   managedspacePolicy,
   memberspacePolicy,
@@ -104,6 +111,7 @@ const DOCS = [
   repoDeleteRecord,
   repoPutRecord,
   repoUploadBlob,
+  serverDefs,
   serverGetSession,
   spaceApplyWrites,
   spaceAuthorizeSpaceSync,

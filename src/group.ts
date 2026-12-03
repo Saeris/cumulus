@@ -84,7 +84,7 @@ import {
   type ModEvent,
   type Subject
 } from "./moderation";
-import { invalid, XrpcError } from "./xrpc";
+import { inactive, invalid, XrpcError } from "./xrpc";
 
 /** The kinds of image a group's avatar may be, and the most it may be, as its about record's lexicon has it. */
 const PROFILE_IMAGES: readonly string[] = [
@@ -594,12 +594,12 @@ export class Group {
     return account;
   }
 
-  /** The group's DID, refused as `RepoDeactivated` while it is switched off. */
+  /** The group's DID, refused as `RepoTakendown` while it is taken down and `RepoDeactivated` while it is switched off. */
   #active(): string {
     const { did, status } = this.#group();
 
     if (status !== "active") {
-      throw bad("RepoDeactivated", `${did} is deactivated`);
+      throw inactive(did, status);
     }
 
     return did;
@@ -2480,10 +2480,11 @@ export class Group {
   }
 
   /**
-   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them.
+   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Nothing of it while it is not active, when none of its spaces is read.
    */
   view(viewer: string): GroupView {
-    const { did: group, handle } = this.#group();
+    const group = this.#active();
+    const { handle } = this.#group();
     const meta = metaSpace(group);
     const members = membersSpace(group);
     const roles = this.roles(group, viewer);
@@ -2667,12 +2668,12 @@ export class Group {
     return view;
   }
 
-  /** The group's members after `after` (a membership's key), each their DID and roles, in key order, for `viewer`, who must read its members space. */
+  /** The group's members after `after` (a membership's key), each their DID and roles, in key order, for `viewer`, who must read its members space, while the group is active. */
   members(
     viewer: string,
     after: string
   ): Array<{ did: string; roles: string[] }> {
-    const { did: group } = this.#group();
+    const group = this.#active();
     const space = membersSpace(group);
 
     if (!this.#reads(space, this.roles(group, viewer))) {

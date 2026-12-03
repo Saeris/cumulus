@@ -329,6 +329,12 @@ export class Grants {
     this.#sql.exec("DELETE FROM oauth_code WHERE member = ?", member);
   }
 
+  /** Ends every grant, and every code an approval left: the group is taken down. What was spent stays spent. */
+  revokeAll(): void {
+    this.#sql.exec("DELETE FROM grant_token");
+    this.#sql.exec("DELETE FROM oauth_code");
+  }
+
   /** Forgets every grant and everything spent: the group is gone. */
   forget(): void {
     this.#sql.exec("DELETE FROM grant_token");

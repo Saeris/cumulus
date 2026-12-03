@@ -23,6 +23,8 @@ export interface Env {
   readonly GROUP_FOUNDERS?: string;
   /** The relays asked to read its firehose, comma-separated. */
   readonly PDS_CRAWLERS?: string;
+  /** Who runs this host, comma-separated DIDs: who may take a group down and put it back. */
+  readonly HOST_ADMINS?: string;
   /** Secret: the K256 key it signs its groups' PLC operations with, as hex. */
   readonly PLC_ROTATION_KEY?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
@@ -37,6 +39,7 @@ export interface Config {
   readonly consoleUrl: string;
   readonly groupFounders: readonly string[];
   readonly crawlers: readonly string[];
+  readonly hostAdmins: readonly string[];
   readonly rotationKey: string;
   readonly signingKey: string;
 }
@@ -90,6 +93,7 @@ export const configFrom = (env: Env): Config => {
     groupFounders: list(env.GROUP_FOUNDERS),
     // A service's URL is one with or without its trailing slash.
     crawlers: list(env.PDS_CRAWLERS).map((url) => url.replace(/\/+$/u, "")),
+    hostAdmins: list(env.HOST_ADMINS),
     rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
     signingKey: hex("SIGNING_KEY", env.SIGNING_KEY)
   };

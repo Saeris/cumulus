@@ -19,7 +19,7 @@ import { pendingRequest, redirectTo } from "./oauth";
 import { permissionSets } from "./permission-sets";
 import type { Pushed } from "./requests";
 import { permissionSetOf, type OtherSet } from "./scopes";
-import { answered, XrpcError } from "./xrpc";
+import { answered, inactive, XrpcError } from "./xrpc";
 
 const INTERNAL = "org.atgrp.internal";
 
@@ -210,7 +210,7 @@ export const approveAuthorization = async (
   }
 
   if (found.status !== "active") {
-    throw new XrpcError(400, "RepoDeactivated", `${group} is deactivated`);
+    throw inactive(group, found.status);
   }
 
   if (named !== undefined && named !== group) {

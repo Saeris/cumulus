@@ -5,6 +5,7 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import { Hono, type Context } from "hono";
 import manifest from "../package.json";
+import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
 import { authorize, par, revoke, serverMetadata, token } from "./oauth";
 import {
@@ -70,7 +71,15 @@ import {
   listWriters,
   spaceRead
 } from "./space-reads";
-import { failure, invalid, page, param, repoNotFound, XrpcError } from "./xrpc";
+import {
+  failure,
+  inactive,
+  invalid,
+  page,
+  param,
+  repoNotFound,
+  XrpcError
+} from "./xrpc";
 
 type Ctx = Context<{ Bindings: Env }>;
 type Method = (c: Ctx, config: Config) => Response | Promise<Response>;
@@ -103,7 +112,7 @@ const open = (response: Response, asked: string | undefined): Response => {
   return answer;
 };
 
-/** The group a request's `repo` or `did` names, by DID or handle, or `RepoNotFound` (a deleted one among them); `RepoDeactivated` while it is switched off. */
+/** The group a request's `repo` or `did` names, by DID or handle, or `RepoNotFound` (a deleted one among them); `RepoTakendown` while it is taken down, and `RepoDeactivated` while it is switched off. */
 const groupNamed = async (
   c: Ctx,
   repo: string
@@ -115,7 +124,7 @@ const groupNamed = async (
   }
 
   if (found.status !== "active") {
-    throw new XrpcError(400, "RepoDeactivated", `${found.did} is deactivated`);
+    throw inactive(found.did, found.status);
   }
 
   return found;
@@ -165,7 +174,8 @@ const queries: Readonly<Record<string, Method>> = {
     ).toLowerCase();
     const found = await hostObject(c.env).find(handle);
 
-    if (found?.handle !== handle) {
+    // A group taken down or switched off is no handle's, as a PDS resolves none of an account that is not active.
+    if (found?.handle !== handle || found.status !== "active") {
       throw new XrpcError(
         400,
         "HandleNotFound",
@@ -455,6 +465,14 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "com.atproto.admin.getSubjectStatus": async (c, config) =>
+    c.json(
+      await getSubjectStatus(
+        asking(c, config),
+        queryOf(c, "com.atproto.admin.getSubjectStatus")
+      )
+    ),
+
   "org.atgrp.internal.getGroup": async (c, config) =>
     c.json(
       await getGroup(
@@ -582,6 +600,9 @@ const procedures: Readonly<Record<string, Method>> = {
         await input(c)
       )
     ),
+
+  "com.atproto.admin.updateSubjectStatus": async (c, config) =>
+    c.json(await updateSubjectStatus(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(
@@ -857,7 +878,9 @@ app.get("/.well-known/atproto-did", async (c) => {
   const name = hostName(new URL(c.req.url).host);
   const group = await hostObject(c.env).find(name);
 
-  return group?.handle === name ? c.text(group.did) : c.body(null, 404);
+  return group?.handle === name && group.status === "active"
+    ? c.text(group.did)
+    : c.body(null, 404);
 });
 
 app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {

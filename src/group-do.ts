@@ -61,7 +61,7 @@ import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
 import { Moderation } from "./moderation";
 import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
-import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
+import { answer, answerNow, inactive, XrpcError, type Answer } from "./xrpc";
 
 /** How long after a failed hand-over the outbox is tried again. */
 const RETRY_MS = 5000;
@@ -430,6 +430,43 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs.forget();
       this.#credentials.forget();
     });
+  }
+
+  /**
+   * Takes the group down, `ref` saying by what, or puts it back with none, as `com.atproto.admin.updateSubjectStatus` asks of a PDS: its status changed and the `#account` event saying so handed to the host. Taken down, every grant that acts as it ends, as a PDS ends a taken-down account's sessions, and what the grants bought of its spaces ends with them. Its takedown as it is then.
+   */
+  async takedown(
+    ref: string | undefined
+  ): Promise<Answer<{ applied: boolean; ref?: string }>> {
+    return this.#changing(() => {
+      this.ctx.storage.transactionSync(() => {
+        this.#repo.takedown(ref);
+
+        if (ref !== undefined) {
+          this.#grants.revokeAll();
+          this.#endGrantReads();
+        }
+      });
+
+      return this.#takedownNow();
+    });
+  }
+
+  /** The group's takedown, as `com.atproto.admin.getSubjectStatus` answers it: applied, and by what, or not. */
+  subjectStatus(): Answer<{ applied: boolean; ref?: string }> {
+    return answerNow(() => {
+      if (this.#repo.account() === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      return this.#takedownNow();
+    });
+  }
+
+  #takedownNow(): { applied: boolean; ref?: string } {
+    const ref = this.#repo.takedownRef();
+
+    return ref === undefined ? { applied: false } : { applied: true, ref };
   }
 
   /**
@@ -812,7 +849,7 @@ export class GroupDO extends DurableObject<Env> {
     return this.#blobs.list(space, cursor, limit);
   }
 
-  /** The group's DID, while it is switched on: refused as `RepoDeactivated` otherwise. */
+  /** The group's DID, while it is active: refused as `RepoTakendown` while it is taken down, `RepoDeactivated` while it is switched off. */
   #active(): string {
     const account = this.#repo.account();
 
@@ -821,11 +858,7 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     if (account.status !== "active") {
-      throw new XrpcError(
-        400,
-        "RepoDeactivated",
-        `${account.did} is deactivated`
-      );
+      throw inactive(account.did, account.status);
     }
 
     return account.did;

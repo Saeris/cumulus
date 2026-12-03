@@ -24,7 +24,9 @@ describe("the host's config", () => {
       handleDomain: ".test",
       consoleUrl: "https://host.test",
       groupFounders: [],
-      crawlers: []
+      crawlers: [],
+      // Nobody runs it, so nobody takes a group down, unless it is told who does.
+      hostAdmins: []
     });
   });
 
@@ -38,11 +40,13 @@ describe("the host's config", () => {
     const config = configFrom(
       env({
         GROUP_FOUNDERS: " did:plc:a , did:plc:b,",
-        PDS_CRAWLERS: "https://relay.test/, https://other.test"
+        PDS_CRAWLERS: "https://relay.test/, https://other.test",
+        HOST_ADMINS: "did:plc:c,, did:plc:d "
       })
     );
 
     expect(config.groupFounders).toEqual(["did:plc:a", "did:plc:b"]);
+    expect(config.hostAdmins).toEqual(["did:plc:c", "did:plc:d"]);
     expect(config.crawlers).toEqual([
       "https://relay.test",
       "https://other.test"

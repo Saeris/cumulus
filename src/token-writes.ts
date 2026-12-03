@@ -13,7 +13,7 @@ import { LABEL } from "./rbac";
 import type { Committed } from "./repo/engine";
 import { encodeRecord, type Made, type Write } from "./repo/records";
 import { acting, type Acting } from "./resource";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { answered, inactive, invalid, XrpcError } from "./xrpc";
 
 const tooLarge = (): XrpcError =>
   new XrpcError(
@@ -476,11 +476,7 @@ export const uploadBlob = async (
   const found = await hostObject(env).find(token.group);
 
   if (found?.status !== "active") {
-    throw new XrpcError(
-      400,
-      "RepoDeactivated",
-      `${token.group} is deactivated`
-    );
+    throw inactive(token.group, found?.status ?? "deleted");
   }
 
   const group = groupObject(env, token.group);

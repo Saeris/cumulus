@@ -11,7 +11,7 @@ import { isInbox } from "./invites";
 import { spaceAt } from "./rbac";
 import { acting, proved, tokenAnswered } from "./resource";
 import { serviceCaller } from "./service-auth";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { answered, inactive, invalid } from "./xrpc";
 
 /** The method itself. */
 export const GET_GROUP_AUTH = "org.atgrp.internal.getGroupAuth";
@@ -41,7 +41,7 @@ export const getGroupAuth = async (
   }
 
   if (found.status !== "active") {
-    throw new XrpcError(400, "RepoDeactivated", `${group} is deactivated`);
+    throw inactive(group, found.status);
   }
 
   const at = spaceAt(space);

@@ -37,7 +37,6 @@ export type Claim =
 
 // What has to exist first, named once so each pending claim says it the same way.
 const MIGRATION = "migration of a group to another host";
-const STATUS = "a group account's status: takedown and deactivation";
 
 const SPEC = "Atmosphere Groups specification";
 const HOSTS = "Group hosts";
@@ -1123,7 +1122,9 @@ export const claims: readonly Claim[] = [
     quote:
       "Like any account, the group account itself remains subject to labels and takedowns from the wider network.",
     binds: "host",
-    status: pending(STATUS)
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host gives the network no way to take a group's account down: its operators (HOST_ADMINS) read its logs and stats, and a group is switched off only by its own stewards (org.atgrp.internal.deactivateGroup). cumulus takes com.atproto.admin.updateSubjectStatus from the operators HOST_ADMINS names, by their service auth, as a PDS takes it from its own: the group's status takendown, said on the firehose, its repo, spaces and handle served to nobody and its sessions ended, until they put it back. Labels from the wider network ask nothing of the host: they are the labelers', about a DID like any other."
   },
 
   // ── Invites ─────────────────────────────────────────────────────────

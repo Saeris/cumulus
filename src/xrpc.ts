@@ -65,6 +65,12 @@ export const unauthorized = (error: string, message: string): XrpcError =>
 export const repoNotFound = (repo: string): XrpcError =>
   new XrpcError(400, "RepoNotFound", `no repo ${repo} here`);
 
+/** The refusal of `did`'s repo while it is not active, named for its `status` as atproto names it: `RepoTakendown` for an account taken down, `RepoDeactivated` for one switched off. */
+export const inactive = (did: string, status: string): XrpcError =>
+  status === "takendown"
+    ? new XrpcError(400, "RepoTakendown", `${did} has been taken down`)
+    : new XrpcError(400, "RepoDeactivated", `${did} is deactivated`);
+
 /**
  * A failure as its caller is told it. A refusal says what it is; anything else went wrong inside the host, and the caller learns only that it did (`Internal Server Error`), while the log says what.
  */

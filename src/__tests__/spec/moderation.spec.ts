@@ -4,7 +4,7 @@ import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup } from "../as-group";
 import { groupSession } from "../oauth-app";
-import { startSandbox, type Sandbox } from "../sandbox";
+import { startSandbox, subscribe, type Sandbox } from "../sandbox";
 import { expectSpecOutput, expectSpecRecord } from "./conforms";
 import {
   admit,
@@ -19,6 +19,7 @@ import {
   membersOf,
   membership,
   metaOf,
+  query,
   readRecord,
   readRepo,
   recordIn,
@@ -67,6 +68,8 @@ describe('the section "Moderation"', () => {
   let gwen: Account;
   let hank: Account;
   let rita: Account;
+  /** Who runs the host. */
+  let oscar: Account;
   let members: string;
   let meta: string;
   let forum: string;
@@ -138,11 +141,13 @@ describe('the section "Moderation"', () => {
         "erin",
         "frank",
         "gwen",
-        "hank"
+        "hank",
+        "oscar"
       ],
-      reference: ["rita"]
+      reference: ["rita"],
+      admins: ["oscar"]
     });
-    [alice, bob, carol, dave, erin, frank, gwen, hank, rita] = [
+    [alice, bob, carol, dave, erin, frank, gwen, hank, rita, oscar] = [
       "alice",
       "bob",
       "carol",
@@ -151,8 +156,10 @@ describe('the section "Moderation"', () => {
       "frank",
       "gwen",
       "hank",
-      "rita"
+      "rita",
+      "oscar"
     ].map((name) => sandbox.accounts[name]!) as [
+      Account,
       Account,
       Account,
       Account,
@@ -945,5 +952,182 @@ describe('the section "Moderation"', () => {
       expect.arrayContaining(["eject", "appeal"])
     );
     await expect(queued(carol.did)).resolves.toMatchObject({ status: "open" });
+  });
+  it(claim("moderation.group-account-subject-to-network"), async () => {
+    // A group like any other: its face in its meta space, and an app signed in as it.
+    const outcast = await makeGroup(sandbox, "frank", "outcast");
+    const itsMeta = metaOf(outcast.did);
+    const app = await groupSession(
+      sandbox,
+      frank,
+      outcast.did,
+      "atproto include:org.atgrp.authManageBasic"
+    );
+    const putAbout = async (session: typeof app, displayName: string) =>
+      asGroup(sandbox, session, "com.atproto.space.putRecord", {
+        body: {
+          repo: outcast.did,
+          space: itsMeta,
+          collection: "org.atgrp.about",
+          rkey: "self",
+          record: { $type: "org.atgrp.about", displayName }
+        }
+      });
+    const UPDATE = "com.atproto.admin.updateSubjectStatus";
+    const subject = {
+      $type: "com.atproto.admin.defs#repoRef",
+      did: outcast.did
+    };
+    const takedown = async (by: Account, applied: boolean) =>
+      call(sandbox, by, UPDATE, {
+        body: {
+          subject,
+          takedown: { applied, ...(applied && { ref: "case-1" }) }
+        }
+      });
+    const json = async (
+      nsid: string,
+      params: Record<string, string>
+    ): Promise<Answer> => {
+      const response = await query(sandbox, nsid, params);
+
+      return {
+        status: response.status,
+        body: await response.json<Record<string, unknown>>()
+      };
+    };
+    /** The next `#account` event the firehose carries of the group. */
+    const accountEvent = async (
+      firehose: Awaited<ReturnType<typeof subscribe>>
+    ): Promise<Record<string, unknown>> => {
+      for (;;) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each frame in turn, until the group's #account
+        const { header, body } = await firehose.next();
+
+        if (header.t === "#account" && body["did"] === outcast.did) {
+          return body;
+        }
+      }
+    };
+
+    expect((await putAbout(app, "Outcast")).status).toBe(200);
+
+    // Taking it down is for those who run the host, as an account's takedown is its PDS operator's: not for the group's own admin.
+    await expect(takedown(frank, true)).resolves.toMatchObject({
+      status: 403
+    });
+
+    const firehose = await subscribe(sandbox);
+
+    try {
+      await expect(takedown(oscar, true)).resolves.toMatchObject({
+        status: 200,
+        body: { subject, takedown: { applied: true, ref: "case-1" } }
+      });
+      // The network is told as it is told of any account taken down: on the firehose, and by the host's account of its repos.
+      await expect(accountEvent(firehose)).resolves.toMatchObject({
+        did: outcast.did,
+        active: false,
+        status: "takendown"
+      });
+    } finally {
+      firehose.close();
+    }
+
+    await expect(
+      json("com.atproto.sync.getRepoStatus", { did: outcast.did })
+    ).resolves.toMatchObject({
+      body: { did: outcast.did, active: false, status: "takendown" }
+    });
+    const { body: listed } = await json("com.atproto.sync.listRepos", {
+      limit: "1000"
+    });
+
+    expect(
+      (listed["repos"] as { did: string }[]).find(
+        ({ did }) => did === outcast.did
+      )
+    ).toMatchObject({ active: false, status: "takendown" });
+    await expect(
+      call(sandbox, oscar, "com.atproto.admin.getSubjectStatus", {
+        params: { did: outcast.did }
+      })
+    ).resolves.toMatchObject({
+      body: { subject, takedown: { applied: true, ref: "case-1" } }
+    });
+
+    // While it is down the host serves nothing of it, to anyone: not its repo, not its spaces, not its handle.
+    for (const nsid of [
+      "com.atproto.sync.getRepo",
+      "com.atproto.sync.getLatestCommit"
+    ]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(json(nsid, { did: outcast.did })).resolves.toMatchObject({
+        status: 400,
+        body: { error: "RepoTakendown" }
+      });
+    }
+
+    await expect(mayRead(sandbox, itsMeta, frank)).resolves.toBe(
+      "RepoTakendown"
+    );
+    await expect(
+      call(sandbox, frank, "org.atgrp.internal.getGroup", {
+        params: { group: outcast.did }
+      })
+    ).resolves.toMatchObject({ status: 400, body: { error: "RepoTakendown" } });
+    expect(
+      (
+        await sandbox.miniflare.dispatchFetch(
+          `https://${outcast.handle}/.well-known/atproto-did`
+        )
+      ).status
+    ).toBe(404);
+
+    // Nor does anything act as it: the app's session ended with the takedown, and no member is given a token for it.
+    expect((await putAbout(app, "Back again")).status).toBe(401);
+    await expect(
+      call(sandbox, frank, "org.atgrp.internal.getGroupAuth", {
+        body: { group: outcast.did, space: itsMeta }
+      })
+    ).resolves.toMatchObject({ status: 400, body: { error: "RepoTakendown" } });
+
+    // Put back, it is as it was and the network is told so; the session the takedown ended stays ended.
+    const again = await subscribe(sandbox);
+
+    try {
+      await expect(takedown(oscar, false)).resolves.toMatchObject({
+        status: 200,
+        body: { takedown: { applied: false } }
+      });
+      await expect(accountEvent(again)).resolves.toMatchObject({
+        did: outcast.did,
+        active: true
+      });
+    } finally {
+      again.close();
+    }
+
+    await expect(
+      json("com.atproto.sync.getRepoStatus", { did: outcast.did })
+    ).resolves.toMatchObject({ body: { active: true } });
+    await expect(
+      readRecord(
+        sandbox,
+        itsMeta,
+        outcast.did,
+        "org.atgrp.about",
+        "self",
+        frank
+      )
+    ).resolves.toMatchObject({ displayName: "Outcast" });
+    expect((await putAbout(app, "Back again")).status).toBe(401);
+    expect(
+      (
+        await writeAs(sandbox, frank, outcast.did, itsMeta, [
+          update("org.atgrp.about", "self", { displayName: "Back again" })
+        ])
+      ).status
+    ).toBe(200);
   });
 });
