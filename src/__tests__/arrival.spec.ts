@@ -1,0 +1,251 @@
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { sha256 } from "../dpop";
+import { groupSession } from "./oauth-app";
+import {
+  answerOf,
+  arriving,
+  bytesOf,
+  consent,
+  CREATE_ACCOUNT,
+  move,
+  MOVING,
+  sessionGet,
+  type Hosts
+} from "./moving";
+import {
+  createGroup,
+  startSandbox,
+  terrariumHost,
+  type HostReach,
+  type Sandbox
+} from "./sandbox";
+import { eventually, makeGroup, query } from "./spec/groups";
+import { WORKER } from "./worker-host";
+
+/**
+ * A group arriving at this host from another, where this host is the sandbox's own (`sandbox.ts`), so its settings can be chosen and its objects reached, and the other is a Terrarium group host running the same bundle with keys and storage of its own: who may bring a group here (`GROUP_FOUNDERS`), what clears an arrival left unfinished, what `createAccount` refuses, and a group whose public repo holds nothing. The whole move, between two hosts Terrarium runs, is `spec/migration.spec.ts`'s.
+ */
+
+/** `did`'s document data, as the sandbox's directory serves it now. */
+const plcData = async (
+  sandbox: Sandbox,
+  did: string
+): Promise<Record<string, unknown>> =>
+  (
+    await sandbox.terrarium.fetch(
+      new Request(`https://plc.directory/${did}/data`)
+    )
+  ).json<Record<string, unknown>>();
+
+describe("a group arriving here from another host", () => {
+  let sandbox: Sandbox;
+  let source: HostReach;
+  let hosts: Hosts;
+
+  beforeAll(async () => {
+    // This host starts groups for alice alone; the other starts them for anyone.
+    sandbox = await startSandbox({
+      accounts: ["alice", "bob"],
+      founders: ["alice"],
+      groupHost: { worker: WORKER }
+    });
+    source = terrariumHost(sandbox.terrarium, sandbox.accounts, "groups");
+    hosts = { from: source, to: sandbox };
+  }, 180_000);
+
+  afterAll(async () => {
+    await sandbox?.dispose();
+  });
+
+  it("takes in only a group one of whose stewards it would start groups for, asked before its identity moves here", async () => {
+    const bob = sandbox.accounts["bob"]!;
+    const alice = sandbox.accounts["alice"]!;
+    // Bob, whom this host starts no groups for, founded this one at the other host: he is its only steward.
+    const outsiders = await makeGroup(source, "bob", "outsiders");
+    const moving = await move(
+      hosts,
+      outsiders,
+      await groupSession(source, bob, outsiders.did, MOVING),
+      "outsiders.cumulus.test",
+      "signed"
+    );
+
+    // Its PLC operation is not sent to the directory: once it names this host the old host cannot take the group back, so the group would be stranded.
+    await expect(
+      answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.identity.submitPlcOperation",
+          { json: { operation: moving.operation } }
+        )
+      )
+    ).resolves.toMatchObject({ status: 403, body: { error: "NotAllowed" } });
+    await expect(plcData(sandbox, outsiders.did)).resolves.toMatchObject({
+      services: { atproto_pds: { endpoint: source.url } }
+    });
+
+    // One whose stewards include alice, who could have founded it here, is taken in.
+    const insiders = await makeGroup(source, "alice", "insiders");
+
+    await move(
+      hosts,
+      insiders,
+      await groupSession(source, alice, insiders.did, MOVING),
+      "insiders.cumulus.test",
+      "activated"
+    );
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", {
+        did: insiders.did
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ active: true });
+  });
+
+  it("clears an arrival left unfinished once a day passes, so it holds no DID and no handle", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const stray = await makeGroup(source, "alice", "stray");
+    const handle = "stray.cumulus.test";
+    const { token } = await move(
+      hosts,
+      stray,
+      await groupSession(source, alice, stray.did, MOVING),
+      handle,
+      "imported"
+    );
+    const make = async (): Promise<Response> =>
+      createGroup(sandbox, alice, { handle, displayName: "Stray" });
+
+    // While the move is under way, its handle is held for it.
+    await expect(
+      make().then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ error: "HandleTaken" });
+
+    // The day passing, set up by reaching into the group's object: its arrival made again as createAccount made it, under the same session, but a day old. Nothing else is done by hand.
+    await sandbox.call("GROUP", stray.did, "arrive", {
+      account: {
+        did: stray.did,
+        handle,
+        signingKey: await (
+          await Secp256k1PrivateKeyExportable.createKeypair()
+        ).exportPrivateKey("raw"),
+        kemKey: await (
+          await P256PrivateKeyExportable.createKeypair()
+        ).exportPrivateKey("raw")
+      },
+      tokenHash: await sha256(token),
+      lapsesAt: Date.now() - 1
+    });
+
+    // Its alarm forgets it: the session that brought it is refused, and its handle is free for a group made here.
+    await expect(eventually(async () => (await make()).ok)).resolves.toBe(true);
+    await expect(
+      answerOf(
+        await arriving(sandbox, token, "com.atproto.server.checkAccountStatus")
+      )
+    ).resolves.toMatchObject({ status: 401, body: { error: "InvalidToken" } });
+    // The group goes on where it was.
+    await expect(
+      query(source, "com.atproto.sync.getRepoStatus", { did: stray.did }).then(
+        async (answer) => answer.json()
+      )
+    ).resolves.toMatchObject({ active: true });
+  });
+
+  it("refuses createAccount but for a DID not here, by the group's own service auth for this host", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const one = await makeGroup(source, "alice", "one");
+    const other = await makeGroup(source, "alice", "other");
+    const mover = await groupSession(source, alice, one.did, MOVING);
+    const creating = async (
+      auth: string,
+      input: Record<string, unknown>
+    ): Promise<unknown> =>
+      answerOf(await arriving(sandbox, auth, CREATE_ACCOUNT, { json: input }));
+
+    // A group is made here by createGroup: createAccount takes one in, by its DID.
+    await expect(
+      creating(await consent(hosts, mover), { handle: "one.cumulus.test" })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+    // Its service auth is for its own DID alone.
+    await expect(
+      creating(await consent(hosts, mover), {
+        handle: "other.cumulus.test",
+        did: other.did
+      })
+    ).resolves.toMatchObject({
+      status: 401,
+      body: { error: "AuthenticationRequired" }
+    });
+    // And for this host alone.
+    const elsewhere = await sessionGet(
+      source,
+      mover,
+      "com.atproto.server.getServiceAuth",
+      { aud: "did:web:elsewhere.test", lxm: CREATE_ACCOUNT }
+    );
+
+    await expect(
+      creating((await elsewhere.json<{ token: string }>()).token, {
+        handle: "one.cumulus.test",
+        did: one.did
+      })
+    ).resolves.toMatchObject({
+      status: 401,
+      body: { error: "BadJwtAudience" }
+    });
+
+    // A group here already is not taken in again.
+    const home = await makeGroup(sandbox, "alice", "home");
+    const own = await groupSession(sandbox, alice, home.did, MOVING);
+    const auth = await sessionGet(
+      sandbox,
+      own,
+      "com.atproto.server.getServiceAuth",
+      { aud: sandbox.did, lxm: CREATE_ACCOUNT }
+    );
+
+    await expect(
+      creating((await auth.json<{ token: string }>()).token, {
+        handle: "home2.cumulus.test",
+        did: home.did
+      })
+    ).resolves.toMatchObject({ status: 400, body: { error: "AlreadyExists" } });
+  });
+
+  it("takes in a public repo holding nothing, as a group whose face is private has, the same tree and commit", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    // No declaration is published for a group whose meta space only its members read, so its public repo is a tree of no height.
+    const hidden = await makeGroup(source, "alice", "hidden", {
+      metaPublicRead: false
+    });
+    const car = await bytesOf(
+      await query(source, "com.atproto.sync.getRepo", { did: hidden.did })
+    );
+
+    await move(
+      hosts,
+      hidden,
+      await groupSession(source, alice, hidden.did, MOVING),
+      "hidden.cumulus.test",
+      "activated"
+    );
+    await expect(
+      bytesOf(
+        await query(sandbox, "com.atproto.sync.getRepo", { did: hidden.did })
+      )
+    ).resolves.toEqual(car);
+    await expect(
+      query(sandbox, "com.atproto.repo.describeRepo", {
+        repo: hidden.did
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ collections: [] });
+  });
+});

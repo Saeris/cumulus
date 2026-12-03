@@ -10,18 +10,31 @@
  * Each asks of the session's scope what a PDS asks of an OAuth session (`rpc:`, `space:…?action=read_self`, `identity:*`, `account:status?action=manage`), and again of the approving member's roles at the call, as every write as the group does: the admin role every group starts with grants all of them.
  *
  * A group has no email, so no code is sent: `requestPlcOperationSignature` answers without sending anything, and `signPlcOperation` takes no `token`, the member's approval of the session and their roles at the call standing in for the code an account's owner confirms. The reference host moves a group by four calls of its own instead (`migratePrepare` and the rest), which this host does not answer.
+ *
+ * And a group arriving here from another host, as a PDS answers an account bringing its DID: `createAccount` for the group's service auth, which gives a session for the move alone (`Bearer`, as a PDS's legacy session is sent, `byArrival`); with it `importRepo`, `listMissingBlobs` and `uploadBlob`, `space.importSpaceMeta` and `space.importRepo`, `getRecommendedDidCredentials` and `submitPlcOperation`, `checkAccountStatus` and `activateAccount`.
  */
-import { Secp256k1PrivateKey } from "@atcute/crypto";
+import * as CID from "@atcute/cid";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKey,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import { isDid } from "@atcute/lexicons/syntax";
 import { fromBase16, toBase64 } from "@atcute/multibase";
-import { blobKey } from "./blobs";
+import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
 import type { Config, Env } from "./config";
-import { groupObject } from "./groups";
+import { resolveDid } from "./did-resolver";
+import { sha256 } from "./dpop";
+import { groupOfToken, tokenFor } from "./grants";
+import type { GroupDO } from "./group-do";
+import { CREATE_GROUP, groupObject, hostObject } from "./groups";
+import { groupHandle } from "./handles";
 import { checkInput } from "./lexicons";
 import { updateOperation, type Change } from "./plc";
 import { spaceAt } from "./rbac";
 import { acting, type Acting } from "./resource";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { serviceCaller } from "./service-auth";
+import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
 
 const SERVER = "com.atproto.server";
 const IDENTITY = "com.atproto.identity";
@@ -318,6 +331,349 @@ export const exportSpaceMeta = async (
 /** Whether a request is made with a session as the group (`Authorization: DPoP …`), not a space credential. */
 export const bySession = (headers: Headers): boolean =>
   /^dpop /iu.test(headers.get("authorization") ?? "");
+
+// ── A group arriving from another host ───────────────────────────────
+
+/** How long a group arriving here has, from `createAccount`, for the directory to name this host, before what it brought is forgotten and its handle is free again: a day, as an upload no record takes is kept a day. */
+const ARRIVAL_MS = 24 * 60 * 60 * 1000;
+
+/** The most an archive taken in may be: what one call to the group's object carries, whose arguments Workers cap at 32 MiB. */
+export const IMPORT_AT_MOST = 30 * 1024 * 1024;
+
+/** Whether a request is made with the session `createAccount` gave a group arriving here (`Authorization: Bearer …`), as a PDS's legacy session is sent. */
+export const byArrival = (headers: Headers): boolean =>
+  /^bearer /iu.test(headers.get("authorization") ?? "");
+
+/** This host's rotation key, as a `did:key`. */
+const rotationDid = async (config: Config): Promise<string> =>
+  (
+    await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
+  ).exportPublicKey("did");
+
+/**
+ * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
+ *
+ * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one.
+ */
+export const createAccount = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, unknown>> => {
+  checkInput(CREATE_ACCOUNT, body);
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+  const asked = body as { handle: string; did?: string };
+
+  if (asked.did === undefined) {
+    throw invalid(
+      `a group is made here by ${CREATE_GROUP}: ${CREATE_ACCOUNT} takes one in from another host, by its DID`
+    );
+  }
+
+  const group = await serviceCaller(headers.get("authorization"), {
+    lxm: CREATE_ACCOUNT,
+    serviceDid: config.serviceDid,
+    plcUrl: config.plcUrl
+  });
+
+  if (group !== asked.did) {
+    throw unauthorized(
+      "AuthenticationRequired",
+      `Missing auth to create account with did: ${asked.did}`
+    );
+  }
+
+  if (!group.startsWith("did:plc:")) {
+    throw new XrpcError(
+      400,
+      "IncompatibleDidDoc",
+      "a group here is a did:plc, whose identity this host's rotation key changes"
+    );
+  }
+
+  if (!asked.handle.toLowerCase().endsWith(config.handleDomain)) {
+    throw new XrpcError(
+      400,
+      "UnsupportedDomain",
+      `a group's handle here is under ${config.handleDomain}`
+    );
+  }
+
+  const handle = groupHandle(asked.handle, config.handleDomain);
+  const held = await hostObject(env).arrive(group, handle);
+
+  if (held === "HandleTaken") {
+    throw new XrpcError(400, "HandleNotAvailable", `${handle} is taken`);
+  }
+
+  if (held === "AlreadyExists") {
+    throw new XrpcError(400, "AlreadyExists", `${group} is here already`);
+  }
+
+  const token = await tokenFor(config.rotationKey, group);
+  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
+  const kem = await P256PrivateKeyExportable.createKeypair();
+
+  try {
+    await answered(
+      groupObject(env, group).arrive({
+        account: {
+          did: group,
+          handle,
+          signingKey: await signing.exportPrivateKey("raw"),
+          kemKey: await kem.exportPrivateKey("raw")
+        },
+        tokenHash: await sha256(token),
+        lapsesAt: Date.now() + ARRIVAL_MS
+      })
+    );
+  } catch (cause) {
+    await hostObject(env).forgetArrival(group);
+    throw cause;
+  }
+
+  const didDoc = await resolveDid(config.plcUrl, group);
+
+  return {
+    handle,
+    did: group,
+    ...(didDoc !== undefined && { didDoc }),
+    accessJwt: token,
+    refreshJwt: token
+  };
+};
+
+/** The group arriving here that the session on a request (`Authorization: Bearer`, as `createAccount` gave it) acts as, while its arrival lasts. */
+const arriving = async (
+  env: Env,
+  config: Config,
+  headers: Headers
+): Promise<{ did: string; group: DurableObjectStub<GroupDO> }> => {
+  const authorization = headers.get("authorization") ?? "";
+  const token = byArrival(headers) ? authorization.slice(7) : undefined;
+
+  if (token === undefined) {
+    throw new XrpcError(401, "AuthMissing", "a token is required");
+  }
+
+  const did = await groupOfToken(config.rotationKey, token);
+
+  if (did === undefined) {
+    throw new XrpcError(401, "InvalidToken", "the token is invalid");
+  }
+
+  const group = groupObject(env, did);
+
+  await answered(group.arrivalSession(await sha256(token), Date.now()));
+
+  return { did, group };
+};
+
+/** A request's body, of `encoding`, read whole up to `most` bytes: `PayloadTooLargeError` past it. */
+const bodyOf = async (
+  request: Request,
+  encoding: string,
+  most: number
+): Promise<Uint8Array> => {
+  if (!(request.headers.get("content-type") ?? "").startsWith(encoding)) {
+    throw invalid(`the input is ${encoding}`);
+  }
+
+  const tooLarge = new XrpcError(
+    413,
+    "PayloadTooLargeError",
+    `the input is at most ${String(most)} bytes`
+  );
+
+  if (Number(request.headers.get("content-length") ?? "0") > most) {
+    throw tooLarge;
+  }
+
+  const bytes = new Uint8Array(await request.arrayBuffer());
+
+  if (bytes.length > most) {
+    throw tooLarge;
+  }
+
+  return bytes;
+};
+
+/** How the arriving group stands, to its session: `checkAccountStatus`, as for any session as it. */
+export const arrivingStatus = async (
+  env: Env,
+  config: Config,
+  headers: Headers
+): Promise<unknown> => {
+  const { group } = await arriving(env, config, headers);
+
+  return answered(group.accountStatus());
+};
+
+/** Takes in the arriving group's public repo from the CAR its old host served (`com.atproto.sync.getRepo`), as `com.atproto.repo.importRepo` does: its commit kept as it was signed, which the key its DID document names now must have signed, so before its identity moves here, as the standard flow orders it. */
+export const importRepo = async (
+  env: Env,
+  config: Config,
+  request: Request
+): Promise<Record<string, never>> => {
+  const { did, group } = await arriving(env, config, request.headers);
+  const car = await bodyOf(request, "application/vnd.ipld.car", IMPORT_AT_MOST);
+  const data = await fetch(`${config.plcUrl}/${did}/data`);
+  const signedBy = data.ok
+    ? (await data.json<{ verificationMethods?: Record<string, string> }>())
+        .verificationMethods?.["atproto"]
+    : undefined;
+
+  if (signedBy === undefined) {
+    throw new XrpcError(
+      400,
+      "UnresolvableDid",
+      `no #atproto key found for ${did}`
+    );
+  }
+
+  await answered(group.importRepo(car, signedBy));
+
+  return {};
+};
+
+/** The files the arriving group's records reference that it has not brought yet, as `com.atproto.repo.listMissingBlobs` lists them, a page at a time. */
+export const listMissingBlobs = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  params: Record<string, unknown>
+): Promise<{ blobs: unknown[]; cursor?: string }> => {
+  const { group } = await arriving(env, config, headers);
+  const limit = typeof params["limit"] === "number" ? params["limit"] : 500;
+  const blobs = await answered(
+    group.missingBlobs(
+      typeof params["cursor"] === "string" ? params["cursor"] : "",
+      limit
+    )
+  );
+  const last = blobs.at(-1);
+
+  return {
+    blobs,
+    ...(last !== undefined && blobs.length === limit && { cursor: last.cid })
+  };
+};
+
+/** A file the arriving group brings, as `com.atproto.repo.uploadBlob` takes one for an account switched off: kept under its CID, for good once a record of the group's references it. */
+export const arrivingUpload = async (
+  env: Env,
+  config: Config,
+  request: Request
+): Promise<Record<string, unknown>> => {
+  const { did, group } = await arriving(env, config, request.headers);
+  const named = request.headers.get("content-type")?.split(";")[0]?.trim();
+  const mimeType =
+    named === undefined || named === "" ? "application/octet-stream" : named;
+  const bytes = await bodyOf(request, "", BLOB_UPLOAD_LIMIT);
+  const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
+
+  await env.BLOBS.put(blobKey(did, cid), bytes, {
+    httpMetadata: { contentType: mimeType }
+  });
+  await answered(group.keepArrivingUpload(cid, mimeType, bytes.length));
+
+  return {
+    blob: { $type: "blob", ref: { $link: cid }, mimeType, size: bytes.length }
+  };
+};
+
+/** Takes in one of the arriving group's spaces, its policy and writer set, from the archive its old host exported (`exportSpaceMeta`), as `com.atproto.space.importSpaceMeta` does: only under `org.atgrp.policy` (`UnsupportedPolicy` otherwise), and before its repo there. */
+export const importSpaceMeta = async (
+  env: Env,
+  config: Config,
+  request: Request
+): Promise<Record<string, never>> => {
+  const { group } = await arriving(env, config, request.headers);
+
+  await answered(
+    group.importSpaceMeta(
+      await bodyOf(request, "application/vnd.dasl.star", IMPORT_AT_MOST)
+    )
+  );
+
+  return {};
+};
+
+/** Takes in the arriving group's repo in a space, from the archive its old host served (`com.atproto.space.getRepo`), as `com.atproto.space.importRepo` does: in one of its own spaces, taken in first, or an invitee's inbox. */
+export const importSpaceRepo = async (
+  env: Env,
+  config: Config,
+  request: Request
+): Promise<Record<string, never>> => {
+  const { group } = await arriving(env, config, request.headers);
+
+  await answered(
+    group.importSpaceRepo(
+      await bodyOf(request, "application/vnd.dasl.star", IMPORT_AT_MOST)
+    )
+  );
+
+  return {};
+};
+
+/** What the arriving group's DID document should name for this host to hold it, as `com.atproto.identity.getRecommendedDidCredentials` answers: what its old host's `signPlcOperation` is asked to sign. */
+export const getRecommendedDidCredentials = async (
+  env: Env,
+  config: Config,
+  headers: Headers
+): Promise<unknown> => {
+  const { group } = await arriving(env, config, headers);
+
+  return answered(
+    group.recommendedCredentials({
+      rotationKey: await rotationDid(config),
+      publicUrl: config.publicUrl
+    })
+  );
+};
+
+/** Sends the arriving group's PLC operation, signed by its old host, to the directory, as `com.atproto.identity.submitPlcOperation` does, once it names what this host recommends (`GroupDO.submitPlcOperation`). */
+export const submitPlcOperation = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = `${IDENTITY}.submitPlcOperation`;
+
+  checkInput(lxm, body);
+
+  const { group } = await arriving(env, config, headers);
+
+  await answered(
+    group.submitPlcOperation(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+      (body as { operation: unknown }).operation,
+      {
+        rotationKey: await rotationDid(config),
+        publicUrl: config.publicUrl,
+        founders: config.groupFounders
+      }
+    )
+  );
+
+  return {};
+};
+
+/** Switches the arriving group on, as `com.atproto.server.activateAccount` switches on an account a PDS took in, as `GroupDO.activateArrived` has it, by who this host starts groups for (`GROUP_FOUNDERS`). */
+export const activateArriving = async (
+  env: Env,
+  config: Config,
+  headers: Headers
+): Promise<Record<string, never>> => {
+  const { group } = await arriving(env, config, headers);
+
+  await answered(group.activateArrived(config.groupFounders));
+
+  return {};
+};
 
 /**
  * A read of the group's own repo in a space by a session acting as it, as a PDS answers its account's own reads there (`com.atproto.space.getRepo`, `listBlobs`, `getBlob`), with no MAC, which a credential's reader asks for: the space one of the group's own or one elsewhere it writes in, and the session reading it (`Group.readsOwn`). What its old host serves a group moving away of its space repos and their files.

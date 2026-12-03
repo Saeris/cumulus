@@ -35,11 +35,6 @@ export type Claim =
     })
   | (Said & { readonly binds: "app" | "pds" });
 
-// What has to exist first, named once so each pending claim says it the same way.
-/** What moving a group still lacks: the arriving host's half of the standard flow, and two hosts to move it between. */
-const ARRIVING =
-  "the arriving host's half of the standard account migration flow, routed (createAccount for a DID that exists, repo.importRepo, listMissingBlobs and uploadBlob for an account switched off, space.importSpaceMeta and space.importRepo, identity.getRecommendedDidCredentials and submitPlcOperation, activateAccount) with a decision on how a group's arriving caller authenticates, and a sandbox running two hosts to show a whole move between. The leaving host's half is answered (src/migration.ts) and the arriving host's pieces are built (Repo.importCar, Group.importSpaceMeta and importSpaceRepo, plc.ts submit), fed what the running host exports and shown to rebuild the same group in fresh storage once a PLC operation this host signs names the keys there (src/__tests__/migration.spec.ts), but nothing routes them";
-
 const SPEC = "Atmosphere Groups specification";
 const HOSTS = "Group hosts";
 const CONFIG_SPACES = "Group configuration spaces";
@@ -96,9 +91,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Groups should be able to migrate from one group host to another without disrupting how members interact with the group.",
     binds: "host",
-    status: pending(
-      `${ARRIVING}. Members' PDSes find the new host through the group's DID document; its syncers' registrations and the space credentials it issued stay here, as private host state, so a syncer authorizes again there`
-    )
+    status: verified("migration.spec.ts")
   },
   {
     id: "spec.hosts-implement-policy",
@@ -1221,11 +1214,9 @@ export const claims: readonly Claim[] = [
     quote:
       "A group migrates to a new host through the standard account migration flow, including the migration of its space repos and space policies.",
     binds: "host",
-    status: pending(
-      `${ARRIVING}. Leaving, a session as the group, approved by a member whose roles grant what a PDS asks of each call (identity:* for the PLC operation, account:status?action=manage to switch it off and on, the rpc: permission for createAccount's service auth), asked again at the call, gets every call of the standard flow; a group having no email, no code is sent, and the member's approval and roles stand in for it`
-    ),
+    status: verified("migration.spec.ts"),
     differs:
-      "The reference host moves a group in four calls of its own (org.atgrp.internal.migratePrepare at the source, migrateReceive at the destination, migrateComplete at the source, migrateActivate at the destination), the source host signing the PLC operation with its rotation key, since no person owns a group's identity to confirm the emailed code the standard flow asks for (docs/design/moving.md). It asks group.configure of the member moving it, where cumulus asks the permissions a PDS asks of the session."
+      "The reference host moves a group in four calls of its own (org.atgrp.internal.migratePrepare at the source, migrateReceive at the destination, migrateComplete at the source, migrateActivate at the destination), the source host signing the PLC operation with its rotation key, since no person owns a group's identity to confirm the emailed code the standard flow asks for (docs/design/moving.md). It asks group.configure of the member moving it, where cumulus asks the permissions a PDS asks of the session; its destination asks that member to be one it starts groups for, where cumulus, told only of the group by its service auth, asks it of the stewards the group's own records name; and its operation keeps the stewards' recovery keys first, where the credentials cumulus recommends, as a PDS's do, name the new host's rotation key alone."
   },
   {
     id: "migration.needs-policy",
@@ -1233,9 +1224,7 @@ export const claims: readonly Claim[] = [
     quote:
       "A group can only migrate to a host that implements `org.atgrp.policy`.",
     binds: "host",
-    status: pending(
-      `${ARRIVING}. Arriving, a space's state under any policy but org.atgrp.policy is refused (UnsupportedPolicy), shown in fresh storage; leaving, the standard flow gives the old host no way to ask what the new one implements`
-    )
+    status: verified("migration.spec.ts")
   },
   {
     id: "migration.repos-move",
@@ -1243,9 +1232,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Everything the group stores in repos, including labels, moves with it.",
     binds: "host",
-    status: pending(
-      `${ARRIVING}. Leaving, the group's public repo, its repo in each of its spaces and in each invitee's inbox, labels among their records, and every file they reference are served to the session moving it, and rebuilt record for record, CID for CID, in fresh storage`
-    ),
+    status: verified("migration.spec.ts"),
     differs:
       "The reference host leaves the group's repos in other accounts' spaces (its invites in invitees' inboxes) behind, and rebuilds the repos it moves as new commits under the destination's keys, each record keeping its CID but the commits not kept (docs/design/moving.md)."
   },
@@ -1254,9 +1241,7 @@ export const claims: readonly Claim[] = [
     section: MIGRATING,
     quote: "Private host state does not migrate.",
     binds: "host",
-    status: pending(
-      `${ARRIVING}. Join requests, the moderation queue and history, and sessions are in nothing the leaving host exports, are kept here once the group is switched off, and are absent from the fresh storage it is rebuilt in`
-    )
+    status: verified("migration.spec.ts")
   },
 
   // ── At a glance: space types ────────────────────────────────────────

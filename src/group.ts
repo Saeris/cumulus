@@ -901,6 +901,57 @@ export class Group {
     });
   }
 
+  /** Forgets a group that arrived from another host and was never switched on here: everything it brought, with nothing said to the network, which never heard of it here. */
+  discard(): void {
+    this.#transaction(() => {
+      this.#invites.forgetAll();
+      this.#moderation.forget();
+      this.#spaces.forget();
+      this.#repo.discard();
+    });
+  }
+
+  /** Whether any of `dids` is a member whose roles let them configure the group: one who could have founded it, as a founder is its first admin. */
+  configuredByAny(dids: readonly string[]): boolean {
+    const { did } = this.#group();
+
+    return dids.some((member) => this.#may(did, member, "group.configure"));
+  }
+
+  /**
+   * What a group arriving from another host keeps beside its records, made again from them as it is switched on here, in the transaction that does it: the host's index of its members, from its memberships; and its own list of its invites waiting, with the host's index of them, from its invites in invitees' inboxes, each lapsing when its record says, who sent it unknown here (the old host's to know). Who asked to join, the moderation queue and the sessions acting as it were the old host's, and stay there.
+   */
+  settleArrival(): void {
+    const { did } = this.#group();
+
+    for (const [rkey] of this.records(
+      membersSpace(did),
+      collection("membership")
+    )) {
+      this.#repo.queue([memberEntry(rkeyDid(rkey), true)]);
+    }
+
+    for (const inbox of this.#spaces.elsewhere()) {
+      const invitee = spaceAt(inbox)?.authority ?? "";
+
+      for (const [rkey, value] of this.records(inbox, INVITE)) {
+        const message = field(value, "message");
+        const created = field(value, "createdAt");
+        const lapses = field(value, "expiresAt");
+
+        this.#invites.keep({
+          invitee,
+          rkey,
+          by: "",
+          message: typeof message === "string" ? message : undefined,
+          createdAt: typeof created === "string" ? Date.parse(created) : 0,
+          expiresAt: typeof lapses === "string" ? Date.parse(lapses) : undefined
+        });
+        this.#repo.queue([inviteEntry(invitee, true)]);
+      }
+    }
+  }
+
   // ── Writing as the group ───────────────────────────────────────────
 
   /** Takes `member` out of the writer set of each of the group's spaces their roles let them write in no more; with `all`, of each one. */

@@ -13,7 +13,8 @@ import {
   serviceAuth as signedFor,
   type Account,
   type GroupHostClient,
-  type Terrarium
+  type Terrarium,
+  type TerrariumOptions
 } from "@saeris/terrarium";
 import { mount, outbound } from "@saeris/terrarium/miniflare";
 import {
@@ -65,12 +66,41 @@ export default {
 `;
 const ROOT = resolvePath(import.meta.dirname, "../..");
 
-export interface Sandbox {
+/** A group host as the tests reach it, through a sandbox: where it is, its DID (the audience of service auth for its methods), the domain its groups' handles are under, and the sandbox's accounts. This file's own host, or one of a Terrarium sandbox's (`terrariumHost`). */
+export interface HostReach {
   readonly terrarium: Terrarium;
+  readonly accounts: Readonly<Record<string, Account>>;
+  readonly url: string;
+  readonly did: string;
+  readonly handleDomain: string;
+  /** A request to the host, at its address in the sandbox. */
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+}
+
+/** The group host Terrarium runs under `name` (`groups` unless named), as its addresses are made from its name. */
+export const terrariumHost = (
+  terrarium: Terrarium,
+  accounts: Readonly<Record<string, Account>>,
+  name: string
+): HostReach => {
+  const url = `https://${name}.terrarium.test`;
+
+  return {
+    terrarium,
+    accounts,
+    url,
+    did: `did:web:${name}.terrarium.test`,
+    handleDomain: `.${name}.test`,
+    async fetch(path, init) {
+      return terrarium.fetch(new Request(`${url}${path}`, init));
+    }
+  };
+};
+
+export interface Sandbox extends HostReach {
   readonly miniflare: Miniflare;
   /** Where Miniflare listens, for a socket from this process. */
   readonly local: URL;
-  readonly accounts: Readonly<Record<string, Account>>;
   /** The host's rotation and signing keys, as `did:key`s. */
   readonly rotationKey: string;
   readonly signingKey: string;
@@ -78,8 +108,6 @@ export interface Sandbox {
   readonly crawls: unknown[];
   /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. */
   intercept: ((request: Request) => Response | undefined) | undefined;
-  /** A request to the host, at its address in the sandbox. */
-  fetch(path: string, init?: RequestInit): Promise<Response>;
   /** A method of one of the host's Durable Objects, called as the host's own code calls it, over RPC: the object `name` names in `namespace`. */
   call<T>(
     namespace: "GROUP" | "HOST",
@@ -101,6 +129,8 @@ export interface SandboxOptions {
   readonly admins?: readonly string[];
   /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
   readonly entry?: string;
+  /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
+  readonly groupHost?: TerrariumOptions["groupHost"];
 }
 
 /** The Worker bundled as it deploys, from `main` if given, into a directory of its own. */
@@ -138,9 +168,10 @@ export const startSandbox = async ({
   reference = [],
   founders,
   admins,
-  entry: main
+  entry: main,
+  groupHost
 }: SandboxOptions): Promise<Sandbox> => {
-  const terrarium = await createTerrarium();
+  const terrarium = await createTerrarium({ groupHost });
   const accounts: Record<string, Account> = {};
 
   for (const name of names) {
@@ -241,6 +272,9 @@ export const startSandbox = async ({
     miniflare,
     local,
     accounts,
+    url: HOST_URL,
+    did: SERVICE_DID,
+    handleDomain: HANDLE_DOMAIN,
     rotationKey: await rotation.exportPublicKey("did"),
     signingKey: await signing.exportPublicKey("did"),
     crawls,
@@ -283,25 +317,25 @@ export const startSandbox = async ({
 
 /** The host as Terrarium's group helpers reach it, through the sandbox: at its address, with `aud` as the audience of the service auth they sign for it. */
 export const hostClient = (
-  { terrarium }: Sandbox,
-  aud = SERVICE_DID
+  host: HostReach,
+  aud = host.did
 ): GroupHostClient => ({
-  fetch: async (request) => terrarium.fetch(request),
-  host: HOST_URL,
+  fetch: async (request) => host.terrarium.fetch(request),
+  host: host.url,
   did: aud
 });
 
 /** Service auth for `lxm` at `aud`, as `account`'s own PDS signs it for them: Terrarium's `serviceAuth`. */
 export const serviceAuth = async (
-  sandbox: Sandbox,
+  host: HostReach,
   account: Account,
   lxm: string,
-  aud = SERVICE_DID
-): Promise<string> => signedFor(hostClient(sandbox, aud), account, lxm);
+  aud = host.did
+): Promise<string> => signedFor(hostClient(host, aud), account, lxm);
 
 /** `createGroup`, as `founder`'s app asks it. */
 export const createGroup = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   founder: Account,
   input: Record<string, unknown>
 ): Promise<Response> =>

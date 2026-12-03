@@ -32,6 +32,7 @@ import {
   commitEvent,
   identityEvent,
   kindOf,
+  syncEvent,
   type RepoOp,
   type Unsequenced
 } from "../events";
@@ -472,6 +473,52 @@ export class Repo {
       time,
       time
     );
+  }
+
+  /** Forgets an account that arrived from another host and was never switched on here, its repo and every block of it, with no event: the network never heard of it here. */
+  discard(): void {
+    for (const table of ["account", "head", "mst_block", "record", "outbox"]) {
+      this.#sql.exec(`DELETE FROM ${table}`);
+    }
+
+    this.#key = undefined;
+  }
+
+  /**
+   * Switches on an account that arrived from another host, once its repo is imported, as a PDS switches on an account whose identity names it now: active, then its `#account`, `#identity` and `#sync` events, in that order as a PDS sequences them, the last declaring the imported repo whole from its commit, for readers to start it over from. Run in the transaction that ends its arrival.
+   */
+  activateArrived(syncBlocks: Uint8Array): void {
+    const account = this.#here();
+    const head = this.head();
+
+    if (head === undefined) {
+      throw invalid("the group's repo has not been imported yet");
+    }
+
+    this.deactivate(undefined);
+
+    const time = new Date().toISOString();
+
+    this.queue([
+      identityEvent(account.did, account.handle, time),
+      syncEvent({
+        did: account.did,
+        rev: head.rev,
+        blocks: toBytes(syncBlocks),
+        time
+      })
+    ]);
+  }
+
+  /** The CAR a `#sync` of the repo as it is carries: its commit, alone. */
+  async syncBlocks(): Promise<Uint8Array<ArrayBuffer>> {
+    const head = this.head();
+
+    if (head === undefined) {
+      throw invalid("the group's repo has not been imported yet");
+    }
+
+    return writeCar(head.cid, [[head.cid, head.block]]);
   }
 
   /** Keeps `events` in the outbox, for the host to sequence: in the transaction of what they say. */

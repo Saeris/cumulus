@@ -26,15 +26,26 @@ import {
 import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
 import {
   activateAccount,
+  activateArriving,
+  arrivingStatus,
+  arrivingUpload,
+  byArrival,
   bySession,
   checkAccountStatus,
+  createAccount,
   deactivateAccount,
   exportSpaceMeta,
+  getRecommendedDidCredentials,
   getServiceAuth,
+  importRepo,
+  importSpaceMeta,
+  importSpaceRepo,
+  listMissingBlobs,
   listSpaces,
   ownSpaceRead,
   requestPlcOperationSignature,
-  signPlcOperation
+  signPlcOperation,
+  submitPlcOperation
 } from "./migration";
 import { hostName, isGroupAddress } from "./handles";
 import { checkParams, INPUT_AT_MOST } from "./lexicons";
@@ -467,8 +478,28 @@ const queries: Readonly<Record<string, Method>> = {
       queryOf(c, "com.atproto.space.exportSpaceMeta")
     ),
 
+  // To a session as the group, or the one a group arriving here was given.
   "com.atproto.server.checkAccountStatus": async (c, config) =>
-    c.json(await checkAccountStatus(c.env, config, c.req.raw.headers)),
+    c.json(
+      await (
+        byArrival(c.req.raw.headers) ? arrivingStatus : checkAccountStatus
+      )(c.env, config, c.req.raw.headers)
+    ),
+
+  "com.atproto.repo.listMissingBlobs": async (c, config) =>
+    c.json(
+      await listMissingBlobs(
+        c.env,
+        config,
+        c.req.raw.headers,
+        queryOf(c, "com.atproto.repo.listMissingBlobs")
+      )
+    ),
+
+  "com.atproto.identity.getRecommendedDidCredentials": async (c, config) =>
+    c.json(
+      await getRecommendedDidCredentials(c.env, config, c.req.raw.headers)
+    ),
 
   "com.atproto.server.getServiceAuth": async (c, config) =>
     c.json(
@@ -739,8 +770,34 @@ const procedures: Readonly<Record<string, Method>> = {
       await repoApplyWrites(c.env, config, c.req.raw.headers, await input(c))
     ),
 
+  // A file the group's session uploads, or one a group arriving here brings.
   "com.atproto.repo.uploadBlob": async (c, config) =>
-    c.json(await uploadBlob(c.env, config, c.req.raw)),
+    c.json(
+      await (byArrival(c.req.raw.headers) ? arrivingUpload : uploadBlob)(
+        c.env,
+        config,
+        c.req.raw
+      )
+    ),
+
+  "com.atproto.server.createAccount": async (c, config) =>
+    c.json(
+      await createAccount(c.env, config, c.req.raw.headers, await input(c))
+    ),
+
+  "com.atproto.repo.importRepo": async (c, config) =>
+    c.json(await importRepo(c.env, config, c.req.raw)),
+
+  "com.atproto.space.importSpaceMeta": async (c, config) =>
+    c.json(await importSpaceMeta(c.env, config, c.req.raw)),
+
+  "com.atproto.space.importRepo": async (c, config) =>
+    c.json(await importSpaceRepo(c.env, config, c.req.raw)),
+
+  "com.atproto.identity.submitPlcOperation": async (c, config) =>
+    c.json(
+      await submitPlcOperation(c.env, config, c.req.raw.headers, await input(c))
+    ),
 
   "com.atproto.space.createSpace": async (c, config) =>
     c.json(
@@ -799,8 +856,15 @@ const procedures: Readonly<Record<string, Method>> = {
       await deactivateAccount(c.env, config, c.req.raw.headers, await input(c))
     ),
 
+  // A group switched on again by a session as it, or one arriving here switched on by the session it was given.
   "com.atproto.server.activateAccount": async (c, config) =>
-    c.json(await activateAccount(c.env, config, c.req.raw.headers))
+    c.json(
+      await (byArrival(c.req.raw.headers) ? activateArriving : activateAccount)(
+        c.env,
+        config,
+        c.req.raw.headers
+      )
+    )
 };
 
 export const app = new Hono<{ Bindings: Env }>();

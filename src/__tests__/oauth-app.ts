@@ -9,7 +9,7 @@ import {
 } from "node:crypto";
 import type { Account } from "@saeris/terrarium";
 import { prover, type Prover } from "./as-group";
-import { HOST_URL, serviceAuth, type Sandbox } from "./sandbox";
+import { HOST_URL, serviceAuth, type HostReach } from "./sandbox";
 
 const b64 = (bytes: Buffer | string): string =>
   Buffer.from(bytes).toString("base64url");
@@ -66,7 +66,7 @@ export const signer = (kid = "app"): Signer => {
 
 /** A form posted to the authorization server at `path`, proved by `key`, once more with the host's nonce if it asks for one: its status, body and nonce. */
 export const toServer = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   key: Prover | undefined,
   path: string,
   form: Record<string, string>
@@ -108,10 +108,10 @@ export interface Started {
 
 /** Pushes a request for `clientId` with `form` besides PKCE, a state and the code response type: the sign-in started. Throws if the host refuses it. */
 export const push = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   clientId: string,
   form: Record<string, string>,
-  key = prover()
+  key = prover(sandbox.url)
 ): Promise<Started> => {
   const { verifier, challenge } = pkce();
   const state = b64(randomBytes(8));
@@ -140,7 +140,7 @@ export const push = async (
 
 /** `nsid` asked of the host by `member`, with their own service auth: a GET with `params`, or a POST of `body`. Its status and body. */
 export const asMember = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   member: Account,
   nsid: string,
   { params, body }: { params?: Record<string, string>; body?: unknown }
@@ -166,7 +166,7 @@ export const asMember = async (
 
 /** `member` approves the request for `group`: where the browser goes back to the app. Throws if the host refuses it. */
 export const approve = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   member: Account,
   requestUri: string,
   group: string
@@ -189,7 +189,7 @@ export const approve = async (
 
 /** The code an approval sent the browser back with exchanged, by the app that started the sign-in: the token endpoint's answer. */
 export const exchange = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   started: Started,
   back: URL,
   form: Record<string, string>
@@ -208,7 +208,7 @@ const CALLBACK = "http://127.0.0.1/callback";
  * A session for an app on this machine signed in as `group`, asking `scope`, approved by `member` with their own service auth: its token and key (as `asGroup` takes them), and the token response. Throws if any step is refused.
  */
 export const groupSession = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   member: Account,
   group: string,
   scope: string

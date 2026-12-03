@@ -12,10 +12,9 @@ import {
 import { asGroup, groupToken } from "../as-group";
 import {
   createGroup,
-  HANDLE_DOMAIN,
   hostClient,
   serviceAuth,
-  type Sandbox
+  type HostReach
 } from "../sandbox";
 
 export interface Group {
@@ -25,7 +24,7 @@ export interface Group {
 
 /** A group at `label` under the host's handle domain, made by `founder` (an account's name in the sandbox). */
 export const makeGroup = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   founder: string,
   label: string,
   input: Record<string, unknown> = {}
@@ -36,7 +35,7 @@ export const makeGroup = async (
     throw new Error(`the sandbox has no ${founder}`);
   }
 
-  const handle = `${label}${HANDLE_DOMAIN}`;
+  const handle = `${label}${sandbox.handleDomain}`;
   const response = await createGroup(sandbox, account, {
     handle,
     displayName: label,
@@ -54,7 +53,7 @@ export const makeGroup = async (
 
 /** A query to the host, as anyone asks it. */
 export const query = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   nsid: string,
   params: Record<string, string> = {}
 ): Promise<Response> =>
@@ -62,14 +61,14 @@ export const query = async (
 
 /** `did`'s document, as the sandbox's PLC directory serves it. */
 export const didDocument = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   did: string
 ): Promise<DidDocument> =>
   (
     await sandbox.terrarium.fetch(new Request(`https://plc.directory/${did}`))
   ).json<DidDocument>();
 
-// ── A group's spaces, by URI ────────────────────────────────────────
+// â”€â”€ A group's spaces, by URI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const spaceOf = (did: string, type: string, skey = "self"): string =>
   `at:space/${did}/${type}/${skey}`;
@@ -77,7 +76,7 @@ export const metaOf = (did: string): string => spaceOf(did, "org.atgrp.meta");
 /** Terrarium's `membersSpace`. */
 export const membersOf = membersSpace;
 
-// ── People, as themselves ──────────────────────────────────────────
+// â”€â”€ People, as themselves â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /** An answer: its status, and its body as JSON (`{}` for none). */
 export interface Answer {
@@ -97,7 +96,7 @@ const answerOf = async (response: Response): Promise<Answer> => {
 
 /** A session at `person`'s own PDS, signed in with their password. */
 export const session = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account
 ): Promise<string> => {
   const response = await sandbox.terrarium.fetch(
@@ -116,7 +115,7 @@ export const session = async (
 
 /** A method of the host's that a person calls as themselves, with service auth from their own PDS: a GET with `params`, or a POST of `body` as JSON. */
 export const call = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   who: Account,
   lxm: string,
   { params, body }: { params?: Record<string, string>; body?: unknown } = {}
@@ -139,7 +138,7 @@ export const call = async (
 
 /** `person` asking to join `group`. */
 export const requestJoin = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account,
   group: string
 ): Promise<Answer> =>
@@ -147,7 +146,7 @@ export const requestJoin = async (
 
 /** A record of `person`'s own in `space`, written at their own PDS, which tells the space's authority: the PDS's answer. */
 export const writeOwn = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account,
   space: string,
   collection: string,
@@ -175,7 +174,7 @@ export const writeOwn = async (
 
 /** `person`'s confirmation of their membership of `group`, written by their own PDS in its members space. */
 export const confirm = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account,
   group: string
 ): Promise<Answer> =>
@@ -188,7 +187,7 @@ export const confirm = async (
     { createdAt: new Date().toISOString() }
   );
 
-// ── Writing as the group ───────────────────────────────────────────
+// â”€â”€ Writing as the group â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export type Token = Awaited<ReturnType<typeof groupToken>>;
 
@@ -232,7 +231,7 @@ export const membership = (
 
 /** `writes` to the group's repo in `space`, with `token`: the answer. */
 export const writeAsGroup = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   token: Token,
   group: string,
   space: string,
@@ -244,7 +243,7 @@ export const writeAsGroup = async (
 
 /** `writes` in `group`'s `space` with a token `who` buys for it then: the answer, or the refusal of the token itself. */
 export const writeAs = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   who: Account,
   group: string,
   space: string,
@@ -263,7 +262,7 @@ export const writeAs = async (
 
 /** `people`, who are asked to ask to join `group`, admitted by `steward` with `roles`. */
 export const admit = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   steward: Account,
   group: string,
   people: readonly Account[],
@@ -291,7 +290,7 @@ export const admit = async (
 
 /** `createSpace`, `updateSpace` or `deleteSpace` of the space `space`, as the group, with a token `who` buys for it. */
 export const manage = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   who: Account,
   group: string,
   space: string,
@@ -312,7 +311,7 @@ export const manage = async (
   return asGroup(sandbox, token, nsid, { body });
 };
 
-// ── Moderation ─────────────────────────────────────────────────────
+// â”€â”€ Moderation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const LABEL = "com.atproto.label.record";
 
@@ -336,14 +335,14 @@ export const recordIn = (
   rkey: string
 ): string => `${space}/${author}/${collection}/${rkey}`;
 
-// ── Invites ────────────────────────────────────────────────────────
+// â”€â”€ Invites â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /** `person`'s inbox, where groups write their invites to them. */
 export const inboxOf = (did: string): string => spaceOf(did, "org.atgrp.inbox");
 
 /** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. The PDS's answer. */
 export const makeInbox = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account
 ): Promise<Answer> =>
   answerOf(
@@ -377,7 +376,7 @@ export const inviteRecord = (
 
 /** `steward`'s app inviting `invitee` to `group`: a group token for the invitee's inbox, and `com.atproto.space.createRecord` there as the group. The answer, or the refusal of the token itself. */
 export const invite = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   steward: Account,
   group: string,
   invitee: string,
@@ -404,7 +403,7 @@ export const invite = async (
 
 /** `steward`'s app taking the group's invite at `uri` back: `com.atproto.space.deleteRecord` as the group, in the invitee's inbox. */
 export const uninvite = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   steward: Account,
   group: string,
   uri: string
@@ -422,7 +421,7 @@ export const uninvite = async (
 
 /** `person` asking to join `group`, naming the invite at `uri` if given. */
 export const redeem = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   person: Account,
   group: string,
   uri?: string
@@ -431,7 +430,7 @@ export const redeem = async (
     body: { group, ...(uri !== undefined && { invite: uri }) }
   });
 
-// ── Reading a group's spaces as any reader does ────────────────────
+// â”€â”€ Reading a group's spaces as any reader does â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /** Every collection the conformance tests read in a group's spaces, of any shape: the host's records are checked against the spec's lexicons, not here. */
 const COLLECTIONS = [
@@ -458,11 +457,12 @@ const records = COLLECTIONS.map((collection) =>
 type Nsid = `${string}.${string}.${string}`;
 type Did = `did:${string}:${string}`;
 
-/** A reader of the space at `uri`, signed in by `delegation` (anyone, signed out, without one). */
+/** A reader of the space at `uri`, signed in by `delegation` (anyone, signed out, without one), or reading with whatever credential `credentials` gives it. */
 export const reader = (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
-  delegation?: (space: { toString(): string }) => Promise<string>
+  delegation?: (space: { toString(): string }) => Promise<string>,
+  credentials?: SpaceReader.Options["credentialProvider"]
 ): SpaceReader =>
   SpaceReader.openSpace(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the space's type, as its URI names it
@@ -476,13 +476,14 @@ export const reader = (
             ? input
             : new Request(input, init)
         ),
-      ...(delegation !== undefined && { delegationTokenProvider: delegation })
+      ...(delegation !== undefined && { delegationTokenProvider: delegation }),
+      ...(credentials !== undefined && { credentialProvider: credentials })
     }
   );
 
 /** Delegation tokens from `person`'s own PDS, for whatever space a reader asks. */
 export const fromPds =
-  (sandbox: Sandbox, person: Account) =>
+  (sandbox: HostReach, person: Account) =>
   async (space: { toString(): string }): Promise<string> => {
     const response = await sandbox.terrarium.fetch(
       new Request(
@@ -506,7 +507,7 @@ export const fromPds =
 
 /** The space at `uri` read by `person`, with a delegation from their own PDS; by anyone, signed out, if `person` is left out. */
 export const readerFor = (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
   person?: Account
 ): SpaceReader =>
@@ -528,7 +529,7 @@ const refusal = (cause: unknown): string => {
 
 /** Whether `person` (anyone, signed out, if left out) is given a credential to read the space at `uri`: `true`, or the error the host refused them with. */
 export const mayRead = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
   person?: Account
 ): Promise<true | string> => {
@@ -543,7 +544,7 @@ export const mayRead = async (
 
 /** The group's own record at `collection/rkey` in the space at `uri`, as `person` reads it with a credential, checked against the group's MAC: its value, or `undefined` if there is none. */
 export const readRecord = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
   group: string,
   collection: string,
@@ -571,7 +572,7 @@ export const readRecord = async (
 
 /** Every record of `repo` in the space at `uri`, as `person` reads them with a credential, by `collection/rkey`. */
 export const readRepo = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
   repo: string,
   person?: Account
@@ -590,7 +591,7 @@ export const readRepo = async (
 
 /** The repos in the writer set of the space at `uri` now, as `person` lists it with a credential. */
 export const writers = async (
-  sandbox: Sandbox,
+  sandbox: HostReach,
   uri: string,
   person: Account
 ): Promise<string[]> => {

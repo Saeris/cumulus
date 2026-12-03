@@ -47,8 +47,10 @@ import getViewer from "../lexicons/org/atgrp/internal/getViewer.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
 import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
 import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
+import identityGetRecommendedDidCredentials from "../lexicons/upstream/com/atproto/identity/getRecommendedDidCredentials.json";
 import identityRequestPlcOperationSignature from "../lexicons/upstream/com/atproto/identity/requestPlcOperationSignature.json";
 import identitySignPlcOperation from "../lexicons/upstream/com/atproto/identity/signPlcOperation.json";
+import identitySubmitPlcOperation from "../lexicons/upstream/com/atproto/identity/submitPlcOperation.json";
 import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
 import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
 import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
@@ -57,10 +59,13 @@ import repoApplyWrites from "../lexicons/upstream/com/atproto/repo/applyWrites.j
 import repoCreateRecord from "../lexicons/upstream/com/atproto/repo/createRecord.json";
 import repoDefs from "../lexicons/upstream/com/atproto/repo/defs.json";
 import repoDeleteRecord from "../lexicons/upstream/com/atproto/repo/deleteRecord.json";
+import repoImportRepo from "../lexicons/upstream/com/atproto/repo/importRepo.json";
+import repoListMissingBlobs from "../lexicons/upstream/com/atproto/repo/listMissingBlobs.json";
 import repoPutRecord from "../lexicons/upstream/com/atproto/repo/putRecord.json";
 import repoUploadBlob from "../lexicons/upstream/com/atproto/repo/uploadBlob.json";
 import serverActivateAccount from "../lexicons/upstream/com/atproto/server/activateAccount.json";
 import serverCheckAccountStatus from "../lexicons/upstream/com/atproto/server/checkAccountStatus.json";
+import serverCreateAccount from "../lexicons/upstream/com/atproto/server/createAccount.json";
 import serverDeactivateAccount from "../lexicons/upstream/com/atproto/server/deactivateAccount.json";
 import serverDefs from "../lexicons/upstream/com/atproto/server/defs.json";
 import serverGetServiceAuth from "../lexicons/upstream/com/atproto/server/getServiceAuth.json";
@@ -79,6 +84,8 @@ import spaceGetLatestCommit from "../lexicons/upstream/com/atproto/space/getLate
 import spaceGetRecord from "../lexicons/upstream/com/atproto/space/getRecord.json";
 import spaceGetRepo from "../lexicons/upstream/com/atproto/space/getRepo.json";
 import spaceGetSpace from "../lexicons/upstream/com/atproto/space/getSpace.json";
+import spaceImportRepo from "../lexicons/upstream/com/atproto/space/importRepo.json";
+import spaceImportSpaceMeta from "../lexicons/upstream/com/atproto/space/importSpaceMeta.json";
 import spaceListBlobs from "../lexicons/upstream/com/atproto/space/listBlobs.json";
 import spaceListRecords from "../lexicons/upstream/com/atproto/space/listRecords.json";
 import spaceListRepoOps from "../lexicons/upstream/com/atproto/space/listRepoOps.json";
@@ -109,8 +116,10 @@ const DOCS = [
   adminDefs,
   adminGetSubjectStatus,
   adminUpdateSubjectStatus,
+  identityGetRecommendedDidCredentials,
   identityRequestPlcOperationSignature,
   identitySignPlcOperation,
+  identitySubmitPlcOperation,
   labelRecord,
   managedspacePolicy,
   memberspacePolicy,
@@ -119,10 +128,13 @@ const DOCS = [
   repoCreateRecord,
   repoDefs,
   repoDeleteRecord,
+  repoImportRepo,
+  repoListMissingBlobs,
   repoPutRecord,
   repoUploadBlob,
   serverActivateAccount,
   serverCheckAccountStatus,
+  serverCreateAccount,
   serverDeactivateAccount,
   serverDefs,
   serverGetServiceAuth,
@@ -141,6 +153,8 @@ const DOCS = [
   spaceGetRecord,
   spaceGetRepo,
   spaceGetSpace,
+  spaceImportRepo,
+  spaceImportSpaceMeta,
   spaceListBlobs,
   spaceListRecords,
   spaceListRepoOps,

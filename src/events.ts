@@ -5,9 +5,12 @@
  *
  * The event shapes and framing are adapted from Cirrus's `packages/pds/src/repo/sequencer.ts` and `firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane). Changed here: a group's Durable Object makes an event's body, without its `seq`, and the host's sequences it, so the body is kept as bytes and given its `seq` as it is framed, as the reference group host frames it.
  */
+import { fromUint8Array } from "@atcute/car";
 import {
   decode,
   encode,
+  fromBytes,
+  isBytes,
   isCidLink,
   type Bytes,
   type CidLink
@@ -15,7 +18,13 @@ import {
 import { concat } from "@atcute/uint8array";
 
 /** The kinds of event this host sends, and `member`, an entry of its index of members, which it doesn't. */
-export type Kind = "#identity" | "#account" | "#commit" | "member" | "invite";
+export type Kind =
+  | "#identity"
+  | "#account"
+  | "#commit"
+  | "#sync"
+  | "member"
+  | "invite";
 
 /** An op of a `#commit`: what changed at `path`. */
 export interface RepoOp {
@@ -60,6 +69,7 @@ export const kindOf = (kind: string): Kind => {
     kind !== "#identity" &&
     kind !== "#account" &&
     kind !== "#commit" &&
+    kind !== "#sync" &&
     kind !== "member" &&
     kind !== "invite"
   ) {
@@ -174,6 +184,20 @@ export const commitEvent = (body: CommitBody): Unsequenced => ({
   body: encode(body)
 });
 
+export interface SyncBody {
+  readonly did: string;
+  readonly rev: string;
+  /** A CAR of the repo's commit alone, rooted at it: where a reader starts the repo over from. */
+  readonly blocks: Bytes;
+  readonly time: string;
+}
+
+/** A repo's state declared whole, as a PDS declares an account's arriving from another host when it switches it on: its commit, at its revision, for readers to take as the repo's from here on. */
+export const syncEvent = (body: SyncBody): Unsequenced => ({
+  kind: "#sync",
+  body: encode(body)
+});
+
 /** An event's frame: its header, then its body with its `seq`. */
 export const frame = (
   kind: string,
@@ -189,14 +213,17 @@ export const frame = (
   return concat([encode({ op: 1, t: kind }), encode({ ...decoded, seq })]);
 };
 
-/** The head a `#commit`'s body moves its repo to. */
+/** The head a `#commit`'s body moves its repo to, or a `#sync`'s, whose commit is its CAR's root. */
 export const commitHead = (body: Uint8Array): { cid: string; rev: string } => {
   const read = fields(body);
-  const commit = read.get("commit");
+  const blocks = read.get("blocks");
+  const commit =
+    read.get("commit") ??
+    (isBytes(blocks) ? fromUint8Array(fromBytes(blocks)).roots[0] : undefined);
   const rev = read.get("rev");
 
   if (!isCidLink(commit) || typeof rev !== "string") {
-    throw new TypeError("a #commit names its commit and rev");
+    throw new TypeError("a #commit or #sync names its commit and rev");
   }
 
   return { cid: commit.$link, rev };

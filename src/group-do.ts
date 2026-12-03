@@ -8,6 +8,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { decode } from "@atcute/cbor";
 import { Secp256k1PrivateKey } from "@atcute/crypto";
+import { defs } from "@atcute/did-plc";
 import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
@@ -27,7 +28,11 @@ import {
   writeSpaceMetaStar
 } from "@atproto/space";
 import { commitToJson } from "@getcirrus/spaces";
+import * as v from "valibot";
 import { configFrom } from "./config";
+import { identityEvent } from "./events";
+import { integer, text } from "./sql";
+import { submit } from "./plc";
 import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
 import { Credentials, type Registration } from "./credentials";
 import { spaceAt } from "./rbac";
@@ -71,6 +76,7 @@ import { Moderation } from "./moderation";
 import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
 import {
   answer,
+  answered,
   answerNow,
   inactive,
   invalid,
@@ -90,6 +96,16 @@ const invalidGrant = (message: string): XrpcError =>
 
 /** How long a code waits on its client, as the reference has it. */
 const CODE_MS = 60_000;
+
+/** A group arriving from another host, while it does: the hash of the session `createAccount` gave, when the arrival lapses unless the directory names this host by then, and whether it does. */
+const ARRIVAL_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS arrival (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    token_hash TEXT NOT NULL,
+    lapses_at INTEGER NOT NULL,
+    submitted INTEGER NOT NULL DEFAULT 0
+  );
+`;
 
 /** A request to the token endpoint, as the Worker has checked it: the client and how it authenticated, the DPoP proof's key and `jti`, the client assertion's `jti` if it sent one, each to be spent until it would lapse anyway. */
 interface TokenRequest {
@@ -147,6 +163,7 @@ export class GroupDO extends DurableObject<Env> {
       },
       new Moderation(ctx.storage.sql)
     );
+    ctx.storage.sql.exec(ARRIVAL_SCHEMA);
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
       if (
@@ -344,10 +361,8 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Deletes the files of blobs no record holds any more, and of uploads no record took within a day: on a failure, the alarm tries again. */
-  async #dropFiles(): Promise<void> {
-    const did = this.#repo.owner();
-
+  /** Deletes the files of blobs no record holds any more, and of uploads no record took within a day: on a failure, the alarm tries again. `did`'s, the group's here unless named: an arrival forgotten is no group's here any more. */
+  async #dropFiles(did = this.#repo.owner()): Promise<void> {
     if (did === undefined) {
       return;
     }
@@ -401,8 +416,9 @@ export class GroupDO extends DurableObject<Env> {
     return done;
   }
 
-  /** Takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
+  /** Ends an arrival lapsed, takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
   override async alarm(): Promise<void> {
+    await this.#lapseArrival(Date.now());
     await this.#sweepInvites();
     await this.#deliver();
     await this.#dropFiles();
@@ -412,6 +428,12 @@ export class GroupDO extends DurableObject<Env> {
 
     if (sweep !== undefined) {
       await this.#rearm(sweep);
+    }
+
+    const arrival = this.#arrival();
+
+    if (arrival !== undefined && !arrival.submitted) {
+      await this.#rearm(arrival.lapsesAt);
     }
   }
 
@@ -1122,33 +1144,166 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   // ── A group arriving from another host ─────────────────────────────
-  // The pieces the arriving side's routes (`createAccount` for a DID that exists, `importRepo`, `importSpaceMeta`, `listMissingBlobs`) will use: none is routed yet.
+  // The arriving host's half of the standard account migration flow (`src/migration.ts`): the account made switched off, its repos, spaces and files taken in, its PLC operation submitted, and it switched on, each by the session `createAccount` gave, which lasts the arrival and no longer.
 
-  /** Makes the account of a group arriving from another host here, under its DID, with keys of this host's: switched off, with no repo until one is imported. */
-  arrive(account: NewAccount): Answer<undefined> {
+  /** The arrival under way here, if the group is arriving: its session's hash, when it lapses unless the directory names this host by then, and whether it does. */
+  #arrival():
+    | { tokenHash: string; lapsesAt: number; submitted: boolean }
+    | undefined {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT token_hash, lapses_at, submitted FROM arrival")
+      .toArray();
+
+    return row === undefined
+      ? undefined
+      : {
+          tokenHash: text(row["token_hash"]),
+          lapsesAt: integer(row["lapses_at"]),
+          submitted: integer(row["submitted"]) === 1
+        };
+  }
+
+  /** The arrival under way here, or `InvalidRequest`: the group is here already, switched on, or was never brought here. */
+  #arriving(): { tokenHash: string; lapsesAt: number; submitted: boolean } {
+    const arrival = this.#arrival();
+
+    if (arrival === undefined) {
+      throw invalid("the group is not arriving here");
+    }
+
+    return arrival;
+  }
+
+  /**
+   * Makes the account of a group arriving from another host, under its DID, with keys of this host's, as `com.atproto.server.createAccount` makes one for a DID that exists: switched off, with no repo until one is imported, and its session, kept by `tokenHash`, good for the move alone until `lapsesAt`. An arrival never switched on, a move started before and not finished, gives way to this one, everything it took in forgotten; a group here otherwise is refused.
+   */
+  async arrive(asked: {
+    readonly account: NewAccount;
+    readonly tokenHash: string;
+    readonly lapsesAt: number;
+  }): Promise<Answer<undefined>> {
+    return answer(async () =>
+      this.#serially(async () => {
+        // The host's registry has the new arrival already, in place of this one.
+        if (this.#arrival() !== undefined) {
+          await this.#discardArrival(false);
+        }
+
+        if (this.#repo.owner() !== undefined) {
+          throw new XrpcError(
+            400,
+            "AlreadyExists",
+            "the group is here already"
+          );
+        }
+
+        this.ctx.storage.transactionSync(() => {
+          this.#repo.arrive(asked.account);
+          this.ctx.storage.sql.exec(
+            "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
+            asked.tokenHash,
+            asked.lapsesAt
+          );
+        });
+        await this.#rearm(asked.lapsesAt);
+
+        return undefined;
+      })
+    );
+  }
+
+  /** The group a session `createAccount` gave acts as, by its token's hash, while the arrival lasts: refused as `InvalidToken` for another, or one whose arrival has ended or lapsed. */
+  arrivalSession(tokenHash: string, now: number): Answer<string> {
     return answerNow(() => {
-      this.ctx.storage.transactionSync(() => {
-        this.#repo.arrive(account);
-      });
+      const arrival = this.#arrival();
+      const did = this.#repo.owner();
 
-      return undefined;
+      if (
+        arrival === undefined ||
+        did === undefined ||
+        arrival.tokenHash !== tokenHash ||
+        (!arrival.submitted && arrival.lapsesAt <= now)
+      ) {
+        throw new XrpcError(
+          401,
+          "InvalidToken",
+          "the token is not of a group arriving here"
+        );
+      }
+
+      return did;
     });
   }
 
-  /** Imports the group's public repo from the CAR its old host served, its commit signed by `signedBy`, as `Repo.importCar` has it. Its head. */
+  /** Refuses to take in an arriving group whose members space is not here yet (`GroupNotFound`), or, where this host starts groups only for some (`founders`), none of whom is among those its roles let configure it (`NotAllowed`): who may bring a group here is who may start one, as a group's founder is its first admin, read from the group's own records since the service auth that brought it names the group and no person. */
+  #mayTakeIn(founders: readonly string[]): void {
+    this.#group.ensure();
+
+    if (founders.length > 0 && !this.#group.configuredByAny(founders)) {
+      throw new XrpcError(
+        403,
+        "NotAllowed",
+        "this host is not taking in groups none of whose stewards it starts groups for"
+      );
+    }
+  }
+
+  /** Forgets the arrival under way, whatever it took in, its files' too, and, with `unregister`, tells the host its handle is free again: nothing is said to the network, which never heard of it here. */
+  async #discardArrival(unregister: boolean): Promise<void> {
+    const did = this.#repo.owner();
+
+    if (did === undefined) {
+      return;
+    }
+
+    this.ctx.storage.transactionSync(() => {
+      this.#group.discard();
+      this.#blobs.forget();
+      this.#credentials.forget();
+      this.#grants.forget();
+      this.ctx.storage.sql.exec("DELETE FROM arrival");
+    });
+    await this.#dropFiles(did);
+
+    if (unregister) {
+      await this.env.HOST.get(this.env.HOST.idFromName("host")).forgetArrival(
+        did
+      );
+    }
+  }
+
+  /** Ends an arrival whose session has lapsed before the directory named this host: what a move abandoned leaves here, so it squats on no DID and no handle. Once the directory names this host the group is this host's, and only switching it on ends its arrival. */
+  async #lapseArrival(now: number): Promise<void> {
+    const arrival = this.#arrival();
+
+    if (
+      arrival !== undefined &&
+      !arrival.submitted &&
+      arrival.lapsesAt <= now
+    ) {
+      await this.#serially(async () => this.#discardArrival(true));
+    }
+  }
+
+  /** Imports the group's public repo from the CAR its old host served, its commit signed by `signedBy`, as `Repo.importCar` has it, while it arrives. Its head. */
   async importRepo(
     car: Uint8Array,
     signedBy: string
   ): Promise<Answer<{ cid: string; rev: string }>> {
     return answer(async () =>
-      this.#serially(async () => this.#repo.importCar(car, signedBy))
+      this.#serially(async () => {
+        this.#arriving();
+
+        return this.#repo.importCar(car, signedBy);
+      })
     );
   }
 
-  /** Keeps a space of the group's from the archive its old host exported (`atproto-space-meta`), as `Group.importSpaceMeta` has it. */
+  /** Keeps a space of the group's from the archive its old host exported (`atproto-space-meta`), as `Group.importSpaceMeta` has it, while it arrives. */
   async importSpaceMeta(star: Uint8Array): Promise<Answer<undefined>> {
     return answer(async () =>
       this.#serially(async () => {
+        this.#arriving();
         let archive: Awaited<ReturnType<typeof readSpaceMetaStar>>;
 
         try {
@@ -1168,12 +1323,14 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Keeps the group's repo in a space from the archive its old host served (`atproto-space-repo`), each record checked against its CID and all of them against the commit's digest, as `Group.importSpaceRepo` has it. Its commit. */
+  /** Keeps the group's repo in a space from the archive its old host served (`atproto-space-repo`), each record checked against its CID and all of them against the commit's digest, as `Group.importSpaceRepo` has it, while it arrives. Its commit. */
   async importSpaceRepo(
     star: Uint8Array
   ): Promise<Answer<{ space: string; rev: string; data: Uint8Array }>> {
     return answer(async () =>
       this.#serially(async () => {
+        this.#arriving();
+
         const records: Array<Parameters<Group["importSpaceRepo"]>[1][number]> =
           [];
         let commit: { repo: string; space: string; rev: string };
@@ -1226,9 +1383,194 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** The blobs the group's records reference that were never uploaded here, after `cursor`: what `com.atproto.repo.listMissingBlobs` lists of an account arriving. */
-  missingBlobs(cursor: string, limit: number): string[] {
-    return this.#blobs.missing(cursor, limit);
+  /** The blobs the group's records reference that were never uploaded here, after `cursor`, each with a record of the group's referencing it: what `com.atproto.repo.listMissingBlobs` lists of an account arriving. A record in its public repo is named by its `at://` URI, one in a space by its URI there. */
+  missingBlobs(
+    cursor: string,
+    limit: number
+  ): Answer<Array<{ cid: string; recordUri: string }>> {
+    return answerNow(() => {
+      const did = this.#repo.owner();
+
+      if (did === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      return this.#blobs.missing(cursor, limit).map(({ cid, space, path }) => ({
+        cid,
+        recordUri:
+          space === "" ? `at://${did}/${path}` : `${space}/${did}/${path}`
+      }));
+    });
+  }
+
+  /** Keeps a file the group brought with it, its bytes already in R2, while it arrives: kept for good if a record of its references it, until a day passes if none does, as any upload. */
+  async keepArrivingUpload(
+    cid: string,
+    mimeType: string,
+    size: number
+  ): Promise<Answer<undefined>> {
+    return answer(async () => {
+      this.#arriving();
+      await this.keepUpload(cid, mimeType, size);
+
+      return undefined;
+    });
+  }
+
+  /** What the arriving group's DID document should say for this host to hold it, as `com.atproto.identity.getRecommendedDidCredentials` answers: `rotationKey`, this host's, alone; its handle here; its signing and KEM keys here; and this host as its PDS. */
+  async recommendedCredentials(asked: {
+    readonly rotationKey: string;
+    readonly publicUrl: string;
+  }): Promise<
+    Answer<{
+      rotationKeys: string[];
+      alsoKnownAs: string[];
+      verificationMethods: { atproto: string; atproto_kem: string };
+      services: {
+        atproto_pds: { type: string; endpoint: string };
+      };
+    }>
+  > {
+    return answer(async () => {
+      this.#arriving();
+
+      const account = this.#repo.account();
+
+      if (account === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      return {
+        rotationKeys: [asked.rotationKey],
+        alsoKnownAs: [`at://${account.handle}`],
+        verificationMethods: {
+          atproto: await (await this.#repo.signer()).exportPublicKey("did"),
+          atproto_kem: (await P256Keypair.import(this.#repo.kemKey())).did()
+        },
+        services: {
+          atproto_pds: {
+            type: "AtprotoPersonalDataServer",
+            endpoint: asked.publicUrl
+          }
+        }
+      };
+    });
+  }
+
+  /**
+   * Sends the arriving group's PLC operation, which its old host signed, to the directory, as `com.atproto.identity.submitPlcOperation` does: refused unless it is a valid operation and names what `recommendedCredentials` says (this host's rotation key among its rotation keys, this host as its PDS, the group's keys here, its handle here first in `alsoKnownAs`) and the group is one this host takes in (`#mayTakeIn`), so the group is never pointed somewhere it cannot be held. Once the directory takes it the group is this host's: its arrival no longer lapses, and the network is told its identity changed (`#identity`), as a PDS tells it.
+   */
+  async submitPlcOperation(
+    operation: unknown,
+    asked: {
+      readonly rotationKey: string;
+      readonly publicUrl: string;
+      readonly founders: readonly string[];
+    }
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      this.#arriving();
+
+      const account = this.#repo.account();
+
+      if (account === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      const recommended = await answered(this.recommendedCredentials(asked));
+      const op = v.safeParse(defs.operation, operation);
+
+      if (!op.success) {
+        throw invalid("Invalid operation");
+      }
+
+      const { rotationKeys, services, verificationMethods, alsoKnownAs } =
+        op.output;
+      const pds = services["atproto_pds"];
+
+      if (!rotationKeys.some((key) => key === asked.rotationKey)) {
+        throw invalid("Rotation keys do not include server's rotation key");
+      }
+
+      if (pds?.type !== "AtprotoPersonalDataServer") {
+        throw invalid("Incorrect type on atproto_pds service");
+      }
+
+      if (pds.endpoint !== asked.publicUrl) {
+        throw invalid("Incorrect endpoint on atproto_pds service");
+      }
+
+      if (
+        verificationMethods["atproto"] !==
+        recommended.verificationMethods.atproto
+      ) {
+        throw invalid("Incorrect signing key");
+      }
+
+      if (
+        verificationMethods["atproto_kem"] !==
+        recommended.verificationMethods.atproto_kem
+      ) {
+        throw invalid("Incorrect KEM key");
+      }
+
+      if (alsoKnownAs[0] !== recommended.alsoKnownAs[0]) {
+        throw invalid("Incorrect handle in alsoKnownAs");
+      }
+
+      // Asked here, before the directory names this host, as after that the old host cannot take the group back.
+      this.#mayTakeIn(asked.founders);
+
+      await submit(configFrom(this.env).plcUrl, account.did, op.output);
+
+      this.ctx.storage.transactionSync(() => {
+        this.ctx.storage.sql.exec("UPDATE arrival SET submitted = 1");
+        this.#repo.queue([
+          identityEvent(account.did, account.handle, new Date().toISOString())
+        ]);
+      });
+
+      return undefined;
+    });
+  }
+
+  /**
+   * Switches on a group arriving from another host, as `com.atproto.server.activateAccount` switches on an account a PDS took in: only once its repo is here and its DID document names this host as it holds the group, so two hosts never both act for it; never while it is taken down; and, where this host starts groups only for some (`founders`), only if one of them is among those the group's roles let configure it, as a group's founder is its first admin. Then its `#account`, `#identity` and `#sync` events, what it keeps beside its records made again from them (`Group.settleArrival`), and its arrival ended, the session that brought it with it.
+   */
+  async activateArrived(
+    founders: readonly string[]
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      this.#arriving();
+
+      const account = this.#repo.account();
+
+      if (account === undefined) {
+        throw new XrpcError(400, "RepoNotFound", "no such repo here");
+      }
+
+      if (this.#repo.takedownRef() !== undefined) {
+        throw inactive(account.did, "takendown");
+      }
+
+      const blocks = await this.#repo.syncBlocks();
+
+      if (!(await this.#validDid(account.did))) {
+        throw invalid(
+          "the group's DID document does not name this host as it holds the group: submit its PLC operation first"
+        );
+      }
+
+      this.#mayTakeIn(founders);
+
+      this.ctx.storage.transactionSync(() => {
+        this.#repo.activateArrived(blocks);
+        this.#group.settleArrival();
+        this.ctx.storage.sql.exec("DELETE FROM arrival");
+      });
+
+      return undefined;
+    });
   }
 
   /** The group's DID, while it is active: refused as `RepoTakendown` while it is taken down, `RepoDeactivated` while it is switched off. */

@@ -1,7 +1,7 @@
 /**
  * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, the index of who is in which group, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
  *
- * The registry and the indexes follow what each group's object hands over (`ingest`): a `#commit` moves its head, an `#account` its status (a deleted group's handle is free again, and its members and invitees are in it no more), a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out, and an `invite` entry, which goes on none either, does the same in the index of whom it has invited.
+ * The registry and the indexes follow what each group's object hands over (`ingest`): a `#commit` or a `#sync` moves its head, an `#account` its status (a deleted group's handle is free again, and its members and invitees are in it no more), a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out, and an `invite` entry, which goes on none either, does the same in the index of whom it has invited.
  *
  * Its firehose follows Cirrus's `packages/pds/src/repo/firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): a backfill from the socket's cursor, then each event as it is sequenced, to every socket the object holds. Changed here: events arrive from the groups' objects (`ingest`), each held once by its group and its id there; a backfill and a broadcast are each one synchronous run, so no event falls between them or is sent twice; and a cursor past the last event is refused as the reference group host refuses it.
  */
@@ -189,6 +189,55 @@ export class HostDO extends DurableObject<Env> {
     this.#sql.exec("DELETE FROM grp WHERE did = ?", did);
   }
 
+  /**
+   * Registers a group arriving from another host at `did`, under `handle`, switched off and found nowhere until it is switched on here, which its `#sync` says: `HandleTaken` if another group has the handle or is being made with it, `AlreadyExists` if the group is here already. An arrival at `did` never switched on (a move started before and not finished) gives way to this one, its handle free again.
+   */
+  arrive(
+    did: string,
+    handle: string
+  ): "arriving" | "HandleTaken" | "AlreadyExists" {
+    return this.ctx.storage.transactionSync(() => {
+      this.forgetArrival(did);
+
+      if (
+        this.#sql.exec("SELECT 1 FROM grp WHERE did = ?", did).toArray()
+          .length > 0
+      ) {
+        return "AlreadyExists";
+      }
+
+      const [reserved] = this.#sql
+        .exec("SELECT reserved_at FROM reservation WHERE handle = ?", handle)
+        .toArray();
+
+      if (
+        this.#sql.exec("SELECT 1 FROM grp WHERE handle = ?", handle).toArray()
+          .length > 0 ||
+        (reserved !== undefined &&
+          integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS)
+      ) {
+        return "HandleTaken";
+      }
+
+      this.#sql.exec(
+        "INSERT INTO grp (did, handle, status, created_at) VALUES (?, ?, 'deactivated', ?)",
+        did,
+        handle,
+        new Date().toISOString()
+      );
+
+      return "arriving";
+    });
+  }
+
+  /** Forgets the arrival at `did` if it was never switched on here, so its handle is free again: a move abandoned, or started over. A group switched on here is left as it is. */
+  forgetArrival(did: string): void {
+    this.#sql.exec(
+      "DELETE FROM grp WHERE did = ? AND head IS NULL AND status = 'deactivated'",
+      did
+    );
+  }
+
   /** The group `didOrHandle` names, by its DID or its handle in any case, once its first commit is sequenced, and while it isn't deleted. */
   find(didOrHandle: string): Registered | undefined {
     const [row] = this.#sql
@@ -343,7 +392,7 @@ export class HostDO extends DurableObject<Env> {
               .one()["seq"]
           );
 
-          if (event.kind === "#commit") {
+          if (event.kind === "#commit" || event.kind === "#sync") {
             const { cid, rev } = commitHead(event.body);
 
             this.#sql.exec(

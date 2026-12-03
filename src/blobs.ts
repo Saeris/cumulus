@@ -81,16 +81,24 @@ export class Blobs {
     };
   }
 
-  /** The blobs records reference that were never uploaded here, by CID, those after `cursor`: what a group arriving from another host has still to bring. */
-  missing(cursor: string, limit: number): string[] {
+  /** The blobs records reference that were never uploaded here, by CID, those after `cursor`, each with a record referencing it (its space, `''` for the public repo, and path): what a group arriving from another host has still to bring. */
+  missing(
+    cursor: string,
+    limit: number
+  ): Array<{ cid: string; space: string; path: string }> {
     return this.#sql
       .exec(
-        "SELECT DISTINCT r.cid FROM record_blob r WHERE r.cid > ? AND NOT EXISTS (SELECT 1 FROM blob b WHERE b.cid = r.cid) ORDER BY r.cid LIMIT ?",
+        // SQLite takes a bare column from the row MIN() picks: the space and path of one record.
+        "SELECT r.cid, MIN(r.space || ' ' || r.path) AS first, r.space, r.path FROM record_blob r WHERE r.cid > ? AND NOT EXISTS (SELECT 1 FROM blob b WHERE b.cid = r.cid) GROUP BY r.cid ORDER BY r.cid LIMIT ?",
         cursor,
         limit
       )
       .toArray()
-      .map((row) => text(row["cid"]));
+      .map((row) => ({
+        cid: text(row["cid"]),
+        space: text(row["space"]),
+        path: text(row["path"])
+      }));
   }
 
   /** The blob `cid`, uploaded here, whether or not a record references it yet. */
