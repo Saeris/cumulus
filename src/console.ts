@@ -120,8 +120,14 @@ export const clientMetadata = async (
   }
 });
 
-/** A client assertion for the authorization server `issuer`, as the console. */
-const assertion = async (config: Config, issuer: string): Promise<string> => {
+/** How far back a client assertion is dated, in seconds: the reference PDS (`@atproto/oauth-provider`, through jose) refuses one whose `iat` is past its own current second, with no tolerance, so a host whose clock runs even a few milliseconds ahead of a person's PDS would have its sign-in refused whenever the two straddle a second. A second back covers a lead of up to a second, and is well inside the minute such an assertion may be old. */
+export const ASSERTION_BACKDATED = 1;
+
+/** A client assertion for the authorization server `issuer`, as the console: issued a second back (`ASSERTION_BACKDATED`), good for a minute from now. */
+export const assertion = async (
+  config: Config,
+  issuer: string
+): Promise<string> => {
   const now = Math.floor(Date.now() / 1000);
 
   return jws(
@@ -132,7 +138,7 @@ const assertion = async (config: Config, issuer: string): Promise<string> => {
       sub: clientId(config),
       aud: issuer,
       jti: random(16),
-      iat: now,
+      iat: now - ASSERTION_BACKDATED,
       exp: now + 60
     }
   );
