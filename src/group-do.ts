@@ -870,6 +870,13 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** As `Group.appPasswordStanding` has it. */
+  appPasswordStanding(
+    member: string
+  ): Answer<{ configures: boolean; issues: boolean }> {
+    return answerNow(() => this.#group.appPasswordStanding(member));
+  }
+
   /** Keeps an upload, its file already in R2, until a record takes it or a day passes. */
   async keepUpload(cid: string, mimeType: string, size: number): Promise<void> {
     this.#blobs.upload(cid, mimeType, size, Date.now());

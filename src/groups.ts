@@ -1,5 +1,5 @@
 /**
- * Starting a group: `org.atgrp.internal.createGroup`, as the reference group host answers it (`group_api.rs`, `group.rs`, `repo.rs`, `lifecycle.rs`): its account, its spaces and what they hold from its first day, and its declaration; and undoing a group half made.
+ * Starting a group: `org.atgrp.internal.createGroup`, as the reference group host answers it (`group_api.rs`, `group.rs`, `repo.rs`, `lifecycle.rs`): its account, its spaces and what they hold from its first day, and its declaration; undoing a group half made; and whether an address is free for one (`checkAddress`, `api.rs`).
  */
 import {
   P256PrivateKeyExportable,
@@ -9,7 +9,7 @@ import {
 import { fromBase16 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
 import type { GroupDO } from "./group-do";
-import { groupHandle } from "./handles";
+import { groupHandle, isGroupAddress } from "./handles";
 import type { HostDO } from "./host-do";
 import { checkInput } from "./lexicons";
 import { genesis, publish, tombstone } from "./plc";
@@ -121,6 +121,23 @@ export const deleteGroup = async (
     await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
   );
   await groupObject(env, did).forget();
+};
+
+/**
+ * Whether a new group may take `address`, one label under the host's handle domain, as `createGroup` would take it: not while a group has it or another is being made with it. Anyone may ask, as anyone may resolve a handle. An address no group could have is refused, as the reference refuses one that isn't one label under the domain.
+ */
+export const checkAddress = async (
+  env: Env,
+  config: Config,
+  params: Record<string, unknown>
+): Promise<{ address: string; available: boolean }> => {
+  const address = String(params["address"]).toLowerCase();
+
+  if (!isGroupAddress(address, config.handleDomain)) {
+    throw invalid(`an address is one label under ${config.handleDomain}`);
+  }
+
+  return { address, available: !(await hostObject(env).held(address)) };
 };
 
 /**

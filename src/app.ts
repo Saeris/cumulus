@@ -5,12 +5,23 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import { Hono, type Context } from "hono";
 import manifest from "../package.json";
+import {
+  accountMove,
+  createAppPassword,
+  getAccountMove,
+  listAppPasswords,
+  listConnectedApps,
+  revokeAppPassword,
+  revokeConnectedApp,
+  searchActors
+} from "./absent";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
 import { authorize, par, revoke, serverMetadata, token } from "./oauth";
 import {
   approveAuthorization,
   declineAuthorization,
+  getActor,
   getAuthorization,
   getBrand,
   getViewer
@@ -23,7 +34,13 @@ import {
   logout,
   switchTo
 } from "./console";
-import { CREATE_GROUP, createGroup, groupObject, hostObject } from "./groups";
+import {
+  checkAddress,
+  CREATE_GROUP,
+  createGroup,
+  groupObject,
+  hostObject
+} from "./groups";
 import {
   activateAccount,
   activateArriving,
@@ -620,6 +637,49 @@ const queries: Readonly<Record<string, Method>> = {
 
   "org.atgrp.internal.getBrand": (c) => c.json(getBrand()),
 
+  "org.atgrp.internal.getActor": async (c, config) =>
+    c.json(
+      await getActor(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.getActor")
+      )
+    ),
+
+  "org.atgrp.internal.checkAddress": async (c, config) =>
+    c.json(
+      await checkAddress(
+        c.env,
+        config,
+        queryOf(c, "org.atgrp.internal.checkAddress")
+      )
+    ),
+
+  // The reference's own, for what this host doesn't have (`src/absent.ts`): none of each.
+  "org.atgrp.internal.searchActors": (c) => {
+    queryOf(c, "org.atgrp.internal.searchActors");
+
+    return c.json(searchActors());
+  },
+
+  "org.atgrp.internal.listConnectedApps": async (c, config) =>
+    c.json(
+      await listConnectedApps(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listConnectedApps")
+      )
+    ),
+
+  "org.atgrp.internal.listAppPasswords": async (c, config) =>
+    c.json(
+      await listAppPasswords(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listAppPasswords")
+      )
+    ),
+
+  "org.atgrp.internal.getAccountMove": async (c, config) =>
+    c.json(await getAccountMove(asking(c, config))),
+
   "org.atgrp.internal.getAuthorization": async (c, config) =>
     c.json(
       await getAuthorization(
@@ -840,6 +900,44 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
     c.json(await declineInvite(asking(c, config), await input(c))),
+
+  // The reference's own, for what this host doesn't have (`src/absent.ts`): each refused but the first, which disconnects what isn't connected.
+  "org.atgrp.internal.revokeConnectedApp": async (c, config) =>
+    c.json(await revokeConnectedApp(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.createAppPassword": async (c, config) =>
+    c.json(await createAppPassword(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.revokeAppPassword": async (c, config) =>
+    c.json(await revokeAppPassword(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.startAccountMove": async (c, config) =>
+    c.json(
+      await accountMove(
+        asking(c, config),
+        "org.atgrp.internal.startAccountMove",
+        await input(c)
+      )
+    ),
+
+  "org.atgrp.internal.finishAccountMove": async (c, config) =>
+    c.json(
+      await accountMove(
+        asking(c, config),
+        "org.atgrp.internal.finishAccountMove",
+        await input(c)
+      )
+    ),
+
+  // Its lexicon takes no input: any sent is not read.
+  "org.atgrp.internal.cancelAccountMove": async (c, config) =>
+    c.json(
+      await accountMove(
+        asking(c, config),
+        "org.atgrp.internal.cancelAccountMove",
+        undefined
+      )
+    ),
 
   "com.atproto.identity.requestPlcOperationSignature": async (c, config) =>
     c.json(

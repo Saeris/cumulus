@@ -918,6 +918,22 @@ export class Group {
     return dids.some((member) => this.#may(did, member, "group.configure"));
   }
 
+  /** Whether `member`'s roles configure the group, and whether they write every collection of its public repo as it: what the reference asks of one who sees its app passwords (all of them, or their own) or makes one. */
+  appPasswordStanding(member: string): {
+    configures: boolean;
+    issues: boolean;
+  } {
+    const { did } = this.#group();
+
+    return {
+      configures: this.#may(did, member, "group.configure"),
+      issues: repoCollectionsFor(
+        this.grants(did),
+        this.roles(did, member)
+      ).includes("*")
+    };
+  }
+
   /**
    * What a group arriving from another host keeps beside its records, made again from them as it is switched on here, in the transaction that does it: the host's index of its members, from its memberships; and its own list of its invites waiting, with the host's index of them, from its invites in invitees' inboxes, each lapsing when its record says, who sent it unknown here (the old host's to know). Who asked to join, the moderation queue and the sessions acting as it were the old host's, and stay there.
    */

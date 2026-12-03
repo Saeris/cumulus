@@ -288,6 +288,10 @@ export const declineAuthorization = async (
   };
 };
 
+/** Whether this host starts groups for `did`. */
+const mayFound = (config: Config, did: string): boolean =>
+  config.groupFounders.length === 0 || config.groupFounders.includes(did);
+
 /** Who is asking, by their service auth or the console's cookie, and whether this host starts groups for them; and the other accounts this browser is signed in to, the one used last first. Nothing, for no one. No `signUpAt`: this host signs no one up. */
 export const getViewer = async (
   asking: Asking
@@ -304,14 +308,34 @@ export const getViewer = async (
   return {
     actor: {
       ...(await actorView(config.plcUrl, me)),
-      canCreateGroup:
-        config.groupFounders.length === 0 || config.groupFounders.includes(me)
+      canCreateGroup: mayFound(config, me)
     },
     ...(others.length > 0 && {
       accounts: await Promise.all(
         others.map(async ([did]) => actorView(config.plcUrl, did))
       )
     })
+  };
+};
+
+/**
+ * A person as a view names them, to someone signed in: themselves, with whether this host starts groups for them, or a member of a group here, as the reference's `getActor` shows them (`actors.rs`); `ActorNotFound` for anyone else. The reference also shows someone only asking to join a group, whom this host has no index of: they are not found here.
+ */
+export const getActor = async (
+  asking: Asking,
+  params: Record<string, unknown>
+): Promise<Record<string, unknown>> => {
+  const { env, config } = asking;
+  const me = await signedIn(asking, `${INTERNAL}.getActor`);
+  const actor = String(params["actor"]);
+
+  if (actor !== me && (await hostObject(env).groupsOf(actor)).length === 0) {
+    throw new XrpcError(400, "ActorNotFound", `no one here by ${actor}`);
+  }
+
+  return {
+    ...(await actorView(config.plcUrl, actor)),
+    ...(actor === me && { canCreateGroup: mayFound(config, me) })
   };
 };
 

@@ -44,6 +44,18 @@ import declineAuthorization from "../lexicons/org/atgrp/internal/declineAuthoriz
 import getAuthorization from "../lexicons/org/atgrp/internal/getAuthorization.json";
 import getBrand from "../lexicons/org/atgrp/internal/getBrand.json";
 import getViewer from "../lexicons/org/atgrp/internal/getViewer.json";
+import cancelAccountMove from "../lexicons/org/atgrp/internal/cancelAccountMove.json";
+import checkAddress from "../lexicons/org/atgrp/internal/checkAddress.json";
+import createAppPassword from "../lexicons/org/atgrp/internal/createAppPassword.json";
+import finishAccountMove from "../lexicons/org/atgrp/internal/finishAccountMove.json";
+import getAccountMove from "../lexicons/org/atgrp/internal/getAccountMove.json";
+import getActor from "../lexicons/org/atgrp/internal/getActor.json";
+import listAppPasswords from "../lexicons/org/atgrp/internal/listAppPasswords.json";
+import listConnectedApps from "../lexicons/org/atgrp/internal/listConnectedApps.json";
+import revokeAppPassword from "../lexicons/org/atgrp/internal/revokeAppPassword.json";
+import revokeConnectedApp from "../lexicons/org/atgrp/internal/revokeConnectedApp.json";
+import searchActors from "../lexicons/org/atgrp/internal/searchActors.json";
+import startAccountMove from "../lexicons/org/atgrp/internal/startAccountMove.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
 import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
 import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
@@ -113,6 +125,18 @@ const DOCS = [
   getAuthorization,
   getBrand,
   getViewer,
+  cancelAccountMove,
+  checkAddress,
+  createAppPassword,
+  finishAccountMove,
+  getAccountMove,
+  getActor,
+  listAppPasswords,
+  listConnectedApps,
+  revokeAppPassword,
+  revokeConnectedApp,
+  searchActors,
+  startAccountMove,
   adminDefs,
   adminGetSubjectStatus,
   adminUpdateSubjectStatus,

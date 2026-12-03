@@ -1,0 +1,499 @@
+import {
+  createTerrarium,
+  membersSpace,
+  type Account,
+  type Group,
+  type Terrarium
+} from "@saeris/terrarium";
+import { route } from "@saeris/terrarium/playwright";
+import { chromium, type Browser } from "playwright-core";
+import * as v from "valibot";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { lexicons } from "../lexicons";
+import type { Write } from "../repo/records";
+import { signInToConsole } from "./console-sign-in";
+import {
+  createGroup,
+  HANDLE_DOMAIN,
+  serviceAuth,
+  startSandbox,
+  type Sandbox
+} from "./sandbox";
+import { GROUP_CONSOLE_URL, WORKER } from "./worker-host";
+
+/**
+ * The reference's console draws each page from the host's methods, and a page fails whole ("Something went wrong on the host") when any it asks isn't answered: its group page asks `listConnectedApps` of every member, which this host didn't answer, so no member could open their group's page. These are the methods the console asks that are the reference's own and not the spec's, which this host answers with what is true here (`src/absent.ts`, and `checkAddress` and `getActor`, which it has what they are about for), asked as the console asks them, each answer checked against the reference's lexicon for it. Then the console's own group page, drawn by the reference's console against the built bundle, for a plain member.
+ */
+
+/** Each answer, checked against its method's lexicon: where it isn't what the lexicon says, which issues. */
+const issues = (nsid: string, body: unknown): string[] => {
+  const def = lexicons[nsid]?.["main"];
+
+  if (def?.kind !== "definition" || !("output" in def)) {
+    throw new Error(`no method lexicon for ${nsid}`);
+  }
+
+  const schema = def.output?.schema;
+
+  return schema === undefined
+    ? [`no output for ${nsid}`]
+    : (v.safeParse(schema, body).issues ?? []).map(
+        (issue) => `${v.getDotPath(issue) ?? ""}: ${issue.message}`
+      );
+};
+
+const refusal = (
+  error: string,
+  message?: string
+): { status: number; body: Record<string, unknown> } => ({
+  status: error === "Forbidden" ? 403 : error === "AuthMissing" ? 401 : 400,
+  body:
+    message === undefined
+      ? { error, message: expect.any(String) }
+      : { error, message }
+});
+
+describe("the methods the reference's console asks, beyond the spec's", () => {
+  let sandbox: Sandbox;
+  let alice: Account;
+  let bob: Account;
+  let carol: Account;
+  let dave: Account;
+  let club: string;
+
+  /** `lxm` asked as `who` (or no one), by GET with `params` or POST with `body`; its status and body, checked against the lexicon when it answers 200. */
+  const ask = async (
+    who: Account | undefined,
+    lxm: string,
+    { params, body }: { params?: Record<string, string>; body?: unknown } = {}
+  ): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const headers: Record<string, string> =
+      who === undefined
+        ? {}
+        : { authorization: `Bearer ${await serviceAuth(sandbox, who, lxm)}` };
+    const response =
+      body === undefined
+        ? await sandbox.fetch(
+            `/xrpc/${lxm}?${new URLSearchParams(params).toString()}`,
+            { headers }
+          )
+        : await sandbox.fetch(`/xrpc/${lxm}`, {
+            method: "POST",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify(body)
+          });
+    const answer = await response.json<Record<string, unknown>>();
+
+    if (response.status === 200) {
+      expect(issues(lxm, answer)).toEqual([]);
+    }
+
+    return { status: response.status, body: answer };
+  };
+
+  /** Writes as `club` in its members space, as `member` may, or throws. */
+  const writeAs = async (member: Account, writes: Write[]): Promise<void> => {
+    const done = await sandbox.call<{ refused?: unknown }>(
+      "GROUP",
+      club,
+      "writeAs",
+      member.did,
+      membersSpace(club),
+      writes
+    );
+
+    if (done.refused !== undefined) {
+      throw new Error(JSON.stringify(done.refused));
+    }
+  };
+
+  beforeAll(async () => {
+    sandbox = await startSandbox({
+      accounts: ["alice", "bob", "carol", "dave"]
+    });
+    alice = sandbox.accounts["alice"]!;
+    bob = sandbox.accounts["bob"]!;
+    carol = sandbox.accounts["carol"]!;
+    dave = sandbox.accounts["dave"]!;
+
+    const made = await createGroup(sandbox, alice, {
+      handle: `club${HANDLE_DOMAIN}`,
+      displayName: "Club",
+      joinPolicy: "open"
+    });
+
+    if (!made.ok) {
+      throw new Error(await made.text());
+    }
+
+    club = (await made.json<{ did: string }>()).did;
+
+    // Bob, a plain member; Dave, a member whose role writes every collection of the group's public repo, and configures nothing.
+    for (const member of [bob, dave]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+      await ask(member, "org.atgrp.requestJoin", { body: { group: club } });
+    }
+
+    await writeAs(alice, [
+      {
+        action: "create",
+        collection: "org.atgrp.role",
+        rkey: "publisher",
+        value: {
+          $type: "org.atgrp.role",
+          displayName: "Publisher",
+          permissions: ["repo:*"],
+          canAssign: []
+        }
+      },
+      {
+        action: "update",
+        collection: "org.atgrp.membership",
+        rkey: dave.did,
+        value: {
+          $type: "org.atgrp.membership",
+          roles: ["member", "publisher"],
+          createdAt: "2026-12-02T00:00:00.000Z"
+        }
+      }
+    ]);
+  }, 180_000);
+
+  afterAll(async () => {
+    await sandbox?.dispose();
+  });
+
+  it("answers every call the console's group page makes, for a plain member, for someone not in the group and for an admin", async () => {
+    // The page's load, as `web/src/routes/g/[handle]/+page.server.ts` makes it: the group by its handle, then by what `getGroup` says of the viewer.
+    const resolved = await sandbox.fetch(
+      `/xrpc/com.atproto.identity.resolveHandle?handle=club${HANDLE_DOMAIN}`
+    );
+
+    await expect(resolved.json()).resolves.toEqual({ did: club });
+
+    for (const [who, member, invites] of [
+      [bob, true, false],
+      [carol, false, false],
+      [alice, true, true]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each viewer in turn
+      const view = await ask(who, "org.atgrp.internal.getGroup", {
+        params: { group: club }
+      });
+      const { viewer, memberCount } = view.body["group"] as {
+        viewer: { member: boolean; actions: string[] };
+        memberCount?: number;
+      };
+
+      expect(view.status).toBe(200);
+      expect(viewer.member).toBe(member);
+      expect(viewer.actions.includes("invite")).toBe(invites);
+
+      const asked: [string, Record<string, string>][] = [];
+
+      if (memberCount !== undefined) {
+        asked.push([
+          "org.atgrp.internal.listMembers",
+          { group: club, limit: "5" }
+        ]);
+      }
+
+      if (invites) {
+        asked.push(["org.atgrp.internal.listInvites", { group: club }]);
+      }
+
+      asked.push(
+        member
+          ? ["org.atgrp.internal.listConnectedApps", { group: club }]
+          : ["org.atgrp.internal.getActorInvites", { group: club }]
+      );
+
+      for (const [lxm, params] of asked) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as the page asks them, one after another
+        await expect(ask(who, lxm, { params })).resolves.toMatchObject({
+          status: 200
+        });
+      }
+    }
+  });
+
+  it("lists no AI apps a member connected, as this host has nowhere to connect one, and disconnecting one leaves none", async () => {
+    for (const who of [bob, carol]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(
+        ask(who, "org.atgrp.internal.listConnectedApps", {
+          params: { group: club }
+        })
+      ).resolves.toEqual({ status: 200, body: { apps: [] } });
+    }
+
+    await expect(
+      ask(bob, "org.atgrp.internal.revokeConnectedApp", {
+        body: { group: club, clientId: "https://app.example/client.json" }
+      })
+    ).resolves.toEqual({ status: 200, body: {} });
+    await expect(
+      ask(undefined, "org.atgrp.internal.listConnectedApps", {
+        params: { group: club }
+      })
+    ).resolves.toEqual(refusal("AuthMissing", "service auth is required"));
+    await expect(
+      ask(bob, "org.atgrp.internal.listConnectedApps", {
+        params: { group: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa" }
+      })
+    ).resolves.toEqual(refusal("GroupNotFound", "no such group here"));
+    await expect(
+      ask(bob, "org.atgrp.internal.revokeConnectedApp", {
+        body: { group: club }
+      })
+    ).resolves.toMatchObject(refusal("InvalidRequest"));
+  });
+
+  it("lists no app passwords to whoever configures the group or may make one, and makes none, which would be a password nothing here takes", async () => {
+    // Alice configures it; Dave's role writes every collection as it, as making one asks.
+    for (const who of [alice, dave]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(
+        ask(who, "org.atgrp.internal.listAppPasswords", {
+          params: { group: club }
+        })
+      ).resolves.toEqual({ status: 200, body: { passwords: [] } });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(
+        ask(who, "org.atgrp.internal.createAppPassword", {
+          body: { group: club, name: "Phone" }
+        })
+      ).resolves.toEqual(
+        refusal(
+          "TooManyAppPasswords",
+          "a group holds no app passwords here: this host makes none"
+        )
+      );
+    }
+
+    // A plain member may do neither, as the reference has it.
+    await expect(
+      ask(bob, "org.atgrp.internal.listAppPasswords", {
+        params: { group: club }
+      })
+    ).resolves.toEqual(refusal("Forbidden", "missing group.configure"));
+    await expect(
+      ask(bob, "org.atgrp.internal.createAppPassword", {
+        body: { group: club, name: "Phone" }
+      })
+    ).resolves.toEqual(
+      refusal(
+        "Forbidden",
+        "an app password is for whoever may do anything as the group"
+      )
+    );
+    await expect(
+      ask(alice, "org.atgrp.internal.createAppPassword", {
+        body: { group: club, name: "  " }
+      })
+    ).resolves.toEqual(refusal("InvalidName", "a name of 1 to 64 characters"));
+    await expect(
+      ask(alice, "org.atgrp.internal.revokeAppPassword", {
+        body: { group: club, name: "Phone" }
+      })
+    ).resolves.toEqual(refusal("NotFound", "no app password by that name"));
+    // And none was made by asking.
+    await expect(
+      ask(alice, "org.atgrp.internal.listAppPasswords", {
+        params: { group: club }
+      })
+    ).resolves.toEqual({ status: 200, body: { passwords: [] } });
+  });
+
+  it("has no account signed in for anyone to move here from the console, so none moves", async () => {
+    await expect(
+      ask(bob, "org.atgrp.internal.getAccountMove")
+    ).resolves.toEqual({ status: 200, body: {} });
+
+    const none = refusal(
+      "NotFound",
+      "no account is signed in for you to move: this host moves none in from the console"
+    );
+
+    await expect(
+      ask(bob, "org.atgrp.internal.startAccountMove", { body: {} })
+    ).resolves.toEqual(none);
+    await expect(
+      ask(bob, "org.atgrp.internal.finishAccountMove", {
+        body: { code: "ABCDE-12345" }
+      })
+    ).resolves.toEqual(none);
+    await expect(
+      ask(bob, "org.atgrp.internal.cancelAccountMove", { body: {} })
+    ).resolves.toEqual(none);
+    await expect(
+      ask(bob, "org.atgrp.internal.finishAccountMove", { body: {} })
+    ).resolves.toMatchObject(refusal("InvalidRequest"));
+    await expect(
+      ask(undefined, "org.atgrp.internal.getAccountMove")
+    ).resolves.toEqual(refusal("AuthMissing", "service auth is required"));
+  });
+
+  it("finds nobody by what is typed, as its lexicon has a host with nowhere to look answer, to anyone", async () => {
+    for (const who of [bob, undefined]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(
+        ask(who, "org.atgrp.internal.searchActors", {
+          params: { q: bob.handle.slice(0, 3) }
+        })
+      ).resolves.toEqual({ status: 200, body: { actors: [] } });
+    }
+
+    await expect(
+      ask(undefined, "org.atgrp.internal.searchActors", {
+        params: { q: "bo", limit: "26" }
+      })
+    ).resolves.toMatchObject(refusal("InvalidRequest"));
+  });
+
+  it("says whether a new group may take an address as createGroup would take it, to anyone", async () => {
+    // The console offers the next free address from these answers, so they must agree with what making the group does.
+    await expect(
+      ask(undefined, "org.atgrp.internal.checkAddress", {
+        params: { address: `CLUB${HANDLE_DOMAIN}` }
+      })
+    ).resolves.toEqual({
+      status: 200,
+      body: { address: `club${HANDLE_DOMAIN}`, available: false }
+    });
+    await expect(
+      ask(undefined, "org.atgrp.internal.checkAddress", {
+        params: { address: `club-2${HANDLE_DOMAIN}` }
+      })
+    ).resolves.toEqual({
+      status: 200,
+      body: { address: `club-2${HANDLE_DOMAIN}`, available: true }
+    });
+
+    const made = await createGroup(sandbox, carol, {
+      handle: `club-2${HANDLE_DOMAIN}`,
+      displayName: "Club 2"
+    });
+
+    expect(made.status).toBe(200);
+    await expect(
+      ask(bob, "org.atgrp.internal.checkAddress", {
+        params: { address: `club-2${HANDLE_DOMAIN}` }
+      })
+    ).resolves.toMatchObject({ body: { available: false } });
+
+    // Nothing a group here could be named.
+    for (const address of [`a.club${HANDLE_DOMAIN}`, "club.elsewhere.test"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(
+        ask(undefined, "org.atgrp.internal.checkAddress", {
+          params: { address }
+        })
+      ).resolves.toEqual(
+        refusal(
+          "InvalidRequest",
+          `an address is one label under ${HANDLE_DOMAIN}`
+        )
+      );
+    }
+  });
+
+  it("names someone to whoever is signed in: themselves, or a member of a group here, and nobody else", async () => {
+    await expect(
+      ask(alice, "org.atgrp.internal.getActor", {
+        params: { actor: alice.did }
+      })
+    ).resolves.toEqual({
+      status: 200,
+      body: { did: alice.did, handle: alice.handle, canCreateGroup: true }
+    });
+    await expect(
+      ask(alice, "org.atgrp.internal.getActor", { params: { actor: bob.did } })
+    ).resolves.toEqual({
+      status: 200,
+      body: { did: bob.did, handle: bob.handle }
+    });
+
+    const nobody = await sandbox.terrarium.createAccount({ name: "erin" });
+
+    await expect(
+      ask(alice, "org.atgrp.internal.getActor", {
+        params: { actor: nobody.did }
+      })
+    ).resolves.toEqual(
+      refusal("ActorNotFound", `no one here by ${nobody.did}`)
+    );
+    await expect(
+      ask(nobody, "org.atgrp.internal.getActor", {
+        params: { actor: nobody.did }
+      })
+    ).resolves.toEqual({
+      status: 200,
+      body: { did: nobody.did, handle: nobody.handle, canCreateGroup: true }
+    });
+    await expect(
+      ask(undefined, "org.atgrp.internal.getActor", {
+        params: { actor: bob.did }
+      })
+    ).resolves.toEqual(refusal("AuthMissing", "service auth is required"));
+  });
+});
+
+/** A build of the reference's console (its `web/build`), as the examples' end-to-end runs take it (`e2e/harness.ts`): without one, the console's own pages aren't drawn. */
+const CONSOLE_BUILD = process.env["CUMULUS_GROUP_CONSOLE"];
+
+describe.skipIf(CONSOLE_BUILD === undefined)(
+  "the reference's console, drawing a group's page from the built bundle",
+  () => {
+    let terrarium: Terrarium;
+    let browser: Browser;
+    let club: Group;
+    let alice: Account;
+    let bob: Account;
+
+    beforeAll(async () => {
+      terrarium = await createTerrarium({
+        groupHost: { worker: WORKER, console: ["node", CONSOLE_BUILD ?? ""] }
+      });
+      alice = await terrarium.createAccount({ name: "alice" });
+      bob = await terrarium.createAccount({ name: "bob" });
+      club = await terrarium.createGroup({
+        name: "club",
+        founder: "alice",
+        displayName: "Picnic Club",
+        joinPolicy: "approval",
+        members: { bob: [] }
+      });
+      browser = await chromium.launch();
+    }, 240_000);
+
+    afterAll(async () => {
+      await browser?.close();
+      await terrarium?.dispose();
+    });
+
+    it("draws it for a plain member, whom it asks the AI apps they connected", async () => {
+      const context = await browser.newContext();
+
+      await route(context, terrarium, { unowned: "refuse" });
+
+      try {
+        const page = await context.newPage();
+        const at = `/g/${club.handle}`;
+
+        // Signed in at his own PDS through the console, which sends him on to the group's page.
+        await signInToConsole(page, GROUP_CONSOLE_URL, bob, at);
+
+        const shown = await page.locator("body").innerText();
+
+        // The group's page, not the console's "Something went wrong on the host": its name, that he is in it, and who else is.
+        expect(shown).not.toContain("Something went wrong");
+        expect(shown).toContain("Picnic Club");
+        expect(shown).toContain("You're a member.");
+        expect(shown).toContain(alice.handle);
+      } finally {
+        await context.close();
+      }
+    }, 120_000);
+  }
+);

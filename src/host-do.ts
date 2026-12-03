@@ -138,21 +138,24 @@ export class HostDO extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + CRAWL_EVERY_MS);
   }
 
+  /** Whether a new group can't take `handle`: a group has it, or another is being made with it. */
+  held(handle: string): boolean {
+    const [reserved] = this.#sql
+      .exec("SELECT reserved_at FROM reservation WHERE handle = ?", handle)
+      .toArray();
+
+    return (
+      this.#sql.exec("SELECT 1 FROM grp WHERE handle = ?", handle).toArray()
+        .length > 0 ||
+      (reserved !== undefined &&
+        integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS)
+    );
+  }
+
   /** Holds `handle` for a group being made: `false` if a group has it, or another is being made with it. */
   reserve(handle: string): boolean {
     return this.ctx.storage.transactionSync(() => {
-      const held =
-        this.#sql.exec("SELECT 1 FROM grp WHERE handle = ?", handle).toArray()
-          .length > 0;
-      const [reserved] = this.#sql
-        .exec("SELECT reserved_at FROM reservation WHERE handle = ?", handle)
-        .toArray();
-
-      if (
-        held ||
-        (reserved !== undefined &&
-          integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS)
-      ) {
+      if (this.held(handle)) {
         return false;
       }
 
