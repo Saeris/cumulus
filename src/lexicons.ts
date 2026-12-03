@@ -1,7 +1,7 @@
 /**
  * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
  */
-import type { LexiconDoc, XrpcDefinition } from "@saeris/valicon";
+import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
 import * as v from "valibot";
 import about from "../lexicons/org/atgrp/about.json";
@@ -156,8 +156,7 @@ const DOCS = [
   strongRef
 ];
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- JSON imports type their numbers as numbers, not the literal `1` a document's `lexicon` is
-export const lexicons = compileLexicons(DOCS as unknown as LexiconDoc[]);
+export const lexicons = compileLexicons(DOCS);
 
 /** A parameter as a query's lexicon declares it. */
 interface Param {

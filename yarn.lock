@@ -4206,7 +4206,7 @@ __metadata:
     "@getcirrus/spaces": "npm:0.3.0"
     "@saeris/configs": "npm:^1.7.0"
     "@saeris/terrarium": "npm:0.8.1"
-    "@saeris/valicon": "npm:^0.4.0"
+    "@saeris/valicon": "npm:^0.5.0"
     "@types/node": "npm:^26.6.6"
     hono: "npm:^4.13.23"
     miniflare: "npm:5.20261104.0-beta"
@@ -4266,9 +4266,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@saeris/valicon@npm:^0.4.0":
-  version: 0.4.0
-  resolution: "@saeris/valicon@npm:0.4.0"
+"@saeris/valicon@npm:^0.5.0":
+  version: 0.5.0
+  resolution: "@saeris/valicon@npm:0.5.0"
   peerDependencies:
     "@faker-js/faker": ">=9.0.0"
     valibot: ^1.5.0
@@ -4278,7 +4278,7 @@ __metadata:
       optional: true
     valimock:
       optional: true
-  checksum: 10/c5493401f3dcc2483168005ea7117380aaa920b042f1e78c691dbfabac0d6a1a395baf3ac1770aecf0a3302582e175c99049f26eb23d518f56432d789d962319
+  checksum: 10/de9e4c2ec20b766c7365a35b7218763dc85ab2ce1e8b5e54f4f72300842c1b7d75712e2cf755c45c7d21b4db941417e808ff9c48f0e94f954d4facc0ce7cc9d6
   languageName: node
   linkType: hard
 

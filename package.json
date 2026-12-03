@@ -28,7 +28,7 @@
     "@atproto/space": "^0.1.0",
     "@getcirrus/oauth-provider": "0.8.0",
     "@getcirrus/spaces": "0.3.0",
-    "@saeris/valicon": "^0.4.0",
+    "@saeris/valicon": "^0.5.0",
     "hono": "^4.13.23",
     "valibot": "^1.5.0"
   },

@@ -12,7 +12,7 @@ import {
 } from "@atcute/identity";
 import { WellKnownHandleResolver } from "@atcute/identity-resolver";
 import { fromUint8Array, verifyRecord } from "@atcute/repo";
-import { compileLexicons, type LexiconDoc } from "@saeris/valicon";
+import { compileLexicons } from "@saeris/valicon";
 import { mount } from "@saeris/terrarium/miniflare";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -42,7 +42,7 @@ const lexicons = compileLexicons([
   internalDefs,
   describeServerLexicon,
   resolveHandleLexicon
-] as unknown as LexiconDoc[]);
+]);
 
 /** The output schema of the query or procedure `nsid`, as its lexicon describes it. */
 const output = (nsid: string): v.GenericSchema => {
