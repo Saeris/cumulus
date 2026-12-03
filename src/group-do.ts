@@ -56,7 +56,13 @@ import {
   type Offered
 } from "./group";
 import type { Committed, Head, NewAccount } from "./repo/engine";
-import { blobKey, Blobs, TEMPORARY_FOR_MS, type BlobRow } from "./blobs";
+import {
+  blobKey,
+  Blobs,
+  PUBLIC,
+  TEMPORARY_FOR_MS,
+  type BlobRow
+} from "./blobs";
 import { Repo } from "./repo/engine";
 import {
   GROUP_AUTH_CLIENT,
@@ -896,6 +902,25 @@ export class GroupDO extends DurableObject<Env> {
   /** The blobs records in `space` reference, after `cursor`. */
   listBlobs(space: string, cursor: string, limit: number): string[] {
     return this.#blobs.list(space, cursor, limit);
+  }
+
+  /** The blob `cid`, if `viewer` (`undefined` for someone signed in nowhere) may see a record of the group's that references it, as the reference's `/img` asks (`blobs.rs`): while the group is neither taken down nor switched off, one in its public repo, to anyone; one in one of its spaces, to someone signed in whom its policy lets read it, unless a `!takedown` of the group's takes that record out. */
+  seenFile(viewer: string | undefined, cid: string): BlobRow | undefined {
+    if (this.#repo.account()?.status !== "active") {
+      return undefined;
+    }
+
+    const seen = this.#blobs
+      .holders(cid)
+      .some(
+        ({ space, path }) =>
+          space === PUBLIC ||
+          (viewer !== undefined &&
+            this.#group.reads(space, viewer) &&
+            !this.#group.takenDown(space, path))
+      );
+
+    return seen ? this.#blobs.uploaded(cid) : undefined;
   }
 
   // ── Moving to another host ─────────────────────────────────────────

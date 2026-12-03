@@ -218,6 +218,17 @@ export class Blobs {
         };
   }
 
+  /** The records referencing the blob `cid`, uploaded here, each by its space (`''` for the public repo) and path: none for a blob no record has taken yet. */
+  holders(cid: string): Array<{ space: string; path: string }> {
+    return this.#sql
+      .exec(
+        "SELECT r.space, r.path FROM record_blob r JOIN blob b ON b.cid = r.cid WHERE r.cid = ? AND b.temporary = 0",
+        cid
+      )
+      .toArray()
+      .map((row) => ({ space: text(row["space"]), path: text(row["path"]) }));
+  }
+
   /** The blobs records in `space` reference, by CID, those after `cursor`. */
   list(space: string, cursor: string, limit: number): string[] {
     return this.#sql

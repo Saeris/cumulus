@@ -65,6 +65,7 @@ import {
   submitPlcOperation
 } from "./migration";
 import { hostName, isGroupAddress } from "./handles";
+import { image } from "./images";
 import { checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
   cancelJoinRequest,
@@ -1115,6 +1116,17 @@ app.post("/console/switch", async (c) =>
 
 app.post("/console/logout", async (c) =>
   logout(c.env, configFrom(c.env), c.req.raw.headers)
+);
+
+// A group's picture for a page to draw (`src/images.ts`), as the reference's console asks for one through its own address.
+app.get("/img/:did/:cid", async (c) =>
+  image(
+    c.env,
+    configFrom(c.env),
+    c.req.raw.headers,
+    c.req.param("did"),
+    c.req.param("cid")
+  )
 );
 
 app.get("/.well-known/atproto-did", async (c) => {

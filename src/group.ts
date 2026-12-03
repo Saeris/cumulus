@@ -660,6 +660,37 @@ export class Group {
     );
   }
 
+  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes its own record at `path` in `space` out there, as the reference's `takedown.rs` has it: a label beside it on that record (on the version it is now, if the label names one), or one on the group's own account in its members space, which reaches every space. */
+  takenDown(space: string, path: string): boolean {
+    const account = this.#repo.account();
+
+    if (account === undefined) {
+      return false;
+    }
+
+    const group = account.did;
+    const members = membersSpace(group);
+    const uri = `${space}/${group}/${path}`;
+    const [name = "", rkey = ""] = path.split("/");
+    const now = Date.now();
+
+    return [space, ...(space === members ? [] : [members])]
+      .flatMap((at) => this.records(at, LABEL))
+      .some(([, label]) => {
+        const exp = field(label, "exp");
+        const cid = field(label, "cid");
+
+        return (
+          field(label, "val") === "!takedown" &&
+          !(typeof exp === "string" && Date.parse(exp) <= now) &&
+          (field(label, "uri") === group ||
+            (field(label, "uri") === uri &&
+              (cid === undefined ||
+                cid === this.#spaces.record(space, name, rkey)?.cid)))
+        );
+      });
+  }
+
   /** Whether `member` may `op` (`update`, `delete`) the space at `uri`: by their roles across the group, or a grant in its policy. */
   mayManage(uri: string, member: string, op: "update" | "delete"): boolean {
     const account = this.#repo.account();
