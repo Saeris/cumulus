@@ -5,7 +5,7 @@ import { l } from "@atproto/lex-schema";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
-import { asGroup, groupToken } from "./as-group";
+import { asGroup, groupToken, proven } from "./as-group";
 import {
   createGroup,
   serviceAuth,
@@ -306,6 +306,63 @@ describe("reading a group's spaces with a credential", () => {
     });
 
     expect(about.body.value).toMatchObject({ displayName: "Readers" });
+  });
+
+  it("serves a file the group's records in a public meta space reference to a reader signed out, as an app shows a public group's picture to anyone", async () => {
+    const metaSpace = `at:space/${group}/org.atgrp.meta/self`;
+    const steward = await groupToken(sandbox, alice, group, metaSpace);
+    const png = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8
+    ]);
+    const uploaded = await proven(
+      sandbox,
+      steward.key,
+      "/xrpc/com.atproto.repo.uploadBlob",
+      {
+        headers: { "content-type": "image/png" },
+        body: png,
+        token: steward.token
+      }
+    );
+    const { blob } = await uploaded.json<{
+      blob: { ref: { $link: string } };
+    }>();
+    const avatar = await asGroup(
+      sandbox,
+      steward,
+      "com.atproto.space.putRecord",
+      {
+        body: {
+          repo: group,
+          space: metaSpace,
+          collection: "org.atgrp.about",
+          rkey: "self",
+          record: {
+            $type: "org.atgrp.about",
+            displayName: "Readers",
+            avatar: blob
+          }
+        }
+      }
+    );
+
+    expect(avatar.status).toBe(200);
+
+    // The reader checks the bytes against the CID the about record names.
+    const picture = await reader(meta).getBlob({
+      repo: group as `did:plc:${string}`,
+      cid: blob.ref.$link
+    });
+
+    expect(new Uint8Array(picture.body)).toEqual(png);
+
+    // A file no record of the group's in the space references is not the space's to give.
+    await expect(
+      reader(meta).getBlob({
+        repo: group as `did:plc:${string}`,
+        cid: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+      })
+    ).rejects.toMatchObject({ error: "BlobNotFound" });
   });
 
   it("lets an app with a group token read as the group, by a delegation the group signs, as far as its member reads", async () => {

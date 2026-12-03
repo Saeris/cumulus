@@ -460,7 +460,7 @@ const queries: Readonly<Record<string, Method>> = {
       queryOf(c, "com.atproto.space.getRepo")
     ),
 
-  // The group's files in a space, to a session acting as it: a space credential's reads of them are not answered yet.
+  // The group's files in a space, to a session acting as it: a space credential's listing of them is not answered yet.
   "com.atproto.space.listBlobs": async (c, config) =>
     ownSpaceRead(
       c.env,
@@ -470,8 +470,9 @@ const queries: Readonly<Record<string, Method>> = {
       queryOf(c, "com.atproto.space.listBlobs")
     ),
 
+  // A file the group's records in a space reference, to a space credential, or to a session acting as it.
   "com.atproto.space.getBlob": async (c, config) =>
-    ownSpaceRead(
+    (bySession(c.req.raw.headers) ? ownSpaceRead : spaceRead)(
       c.env,
       config,
       c.req.raw.headers,

@@ -1475,6 +1475,33 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** The blob `cid`, which the group's records in `space` reference, for a credential (`jti`) the group issued for that space: refused if the credential was revoked since, `BlobNotFound` if no record there references it. */
+  spaceBlob(asked: {
+    readonly space: string;
+    readonly jti: string;
+    readonly cid: string;
+  }): Answer<BlobRow> {
+    return answerNow(() => {
+      this.#active();
+
+      if (this.#credentials.revoked(asked.space, asked.jti, Date.now())) {
+        throw new XrpcError(
+          401,
+          "CredentialRevoked",
+          "space credential has been revoked"
+        );
+      }
+
+      const held = this.#blobs.held(asked.space, asked.cid);
+
+      if (held === undefined) {
+        throw new XrpcError(400, "BlobNotFound", `no blob ${asked.cid} here`);
+      }
+
+      return held;
+    });
+  }
+
   /** What the group keeps of its space `space` as its authority, as a STAR archive (`atproto-space-meta`), to a session `member` signed in, its scope `scope`, that reads it: what `com.atproto.space.exportSpaceMeta` carries to another host, as `Group.spaceMeta` has it. */
   async exportSpaceMeta(
     member: string,

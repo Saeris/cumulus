@@ -1,7 +1,7 @@
 /**
  * The group as its spaces' authority and as the repo host of its own repo in each, as the reference group host answers it (`space_api.rs`, `authority_api.rs`, `group_spaces.rs`):
  *
- * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request.
+ * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `getBlob`, a file the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request.
  * - `authorizeSpaceSync`, which gives such a credential; `listWriters`, the writer set, to a credential for the authority; and, to a session as the group, `getDelegationToken` (a delegation the group signs, to buy a credential as any reader does) and `getSpace`.
  *
  * The credential is checked here, in the Worker; whether it has been revoked since is the group's object's to say, as it answers.
@@ -25,6 +25,7 @@ import {
   verifySpaceToken,
   type MacProfile
 } from "@atproto/space";
+import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
 import { groupObject, hostObject } from "./groups";
@@ -376,6 +377,29 @@ export const spaceRead = async (
           mac
         },
         COMMIT_MAC_PROFILE
+      );
+    }
+    case "com.atproto.space.getBlob": {
+      const held = await answered<BlobRow>(
+        object.spaceBlob({ space, jti, cid: String(params["cid"]) })
+      );
+      const file = await env.BLOBS.get(blobKey(group, held.cid));
+
+      if (file === null) {
+        throw new XrpcError(400, "BlobNotFound", `no blob ${held.cid} here`);
+      }
+
+      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them.
+      return privately(
+        new Response(file.body, {
+          headers: {
+            "content-type": held.mimeType,
+            "content-length": String(held.size),
+            "x-content-type-options": "nosniff",
+            "content-security-policy": "default-src 'none'; sandbox"
+          }
+        }),
+        {}
       );
     }
     default: {
