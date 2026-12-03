@@ -82,6 +82,12 @@ export interface Grant {
 /** A grant as it is kept: until when it may be refreshed, or used at all if it can't be. */
 export type Kept = Grant & { readonly expiresAt: number };
 
+/** A grant as `org.atgrp.internal.listGroupTokens` shows it: when it was given, last used (at most a minute out) and lapses unrefreshed, each in milliseconds since the epoch. */
+export type Listed = Kept & {
+  readonly createdAt: number;
+  readonly usedAt?: number;
+};
+
 /** What a member's approval left for an app: the request it answered, the member, and what the app may do. A code is good once. */
 export interface Code {
   readonly clientId: string;
@@ -300,6 +306,30 @@ export class Grants {
       .toArray();
 
     return row === undefined ? undefined : grantOf(row);
+  }
+
+  /** Every grant lasting past `now`, the newest first, as the reference lists a group's. */
+  lasting(now: number): Listed[] {
+    return this.#sql
+      .exec(
+        "SELECT * FROM grant_token WHERE expires_at > ? ORDER BY created_at DESC, id",
+        now
+      )
+      .toArray()
+      .map((row) => {
+        const usedAt = row["used_at"];
+
+        return {
+          ...grantOf(row),
+          createdAt: integer(row["created_at"]),
+          ...(typeof usedAt === "number" && { usedAt })
+        };
+      });
+  }
+
+  /** Ends the grant `id`. */
+  revoke(id: string): void {
+    this.#sql.exec("DELETE FROM grant_token WHERE id = ?", id);
   }
 
   /** Keeps when the grant was last used, at most once a minute. */

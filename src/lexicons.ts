@@ -52,8 +52,10 @@ import getAccountMove from "../lexicons/org/atgrp/internal/getAccountMove.json";
 import getActor from "../lexicons/org/atgrp/internal/getActor.json";
 import listAppPasswords from "../lexicons/org/atgrp/internal/listAppPasswords.json";
 import listConnectedApps from "../lexicons/org/atgrp/internal/listConnectedApps.json";
+import listGroupTokens from "../lexicons/org/atgrp/internal/listGroupTokens.json";
 import revokeAppPassword from "../lexicons/org/atgrp/internal/revokeAppPassword.json";
 import revokeConnectedApp from "../lexicons/org/atgrp/internal/revokeConnectedApp.json";
+import revokeGroupToken from "../lexicons/org/atgrp/internal/revokeGroupToken.json";
 import searchActors from "../lexicons/org/atgrp/internal/searchActors.json";
 import startAccountMove from "../lexicons/org/atgrp/internal/startAccountMove.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
@@ -133,8 +135,10 @@ const DOCS = [
   getActor,
   listAppPasswords,
   listConnectedApps,
+  listGroupTokens,
   revokeAppPassword,
   revokeConnectedApp,
+  revokeGroupToken,
   searchActors,
   startAccountMove,
   adminDefs,

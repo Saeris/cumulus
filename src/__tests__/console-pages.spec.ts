@@ -11,7 +11,9 @@ import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
 import type { Write } from "../repo/records";
+import { asGroup } from "./as-group";
 import { signInToConsole } from "./console-sign-in";
+import { loopbackClient, groupSession } from "./oauth-app";
 import {
   createGroup,
   HANDLE_DOMAIN,
@@ -582,6 +584,102 @@ describe.skipIf(CONSOLE_BUILD === undefined)(
       } finally {
         await context.close();
       }
+    }, 120_000);
+
+    it("draws a group's apps for an admin, with what they did as it, and revokes one there", async () => {
+      const host = terrariumHost(terrarium, { alice }, "groups");
+      const scope = "atproto repo:com.example.post";
+      const clientId = loopbackClient(scope, "http://127.0.0.1/callback");
+      const tokens = async (): Promise<{
+        sessions: Record<string, unknown>[];
+        activity: Record<string, unknown>[];
+      }> =>
+        (
+          await host.fetch(
+            `/xrpc/org.atgrp.internal.listGroupTokens?group=${club.did}`,
+            {
+              headers: {
+                authorization: `Bearer ${await serviceAuth(host, alice, "org.atgrp.internal.listGroupTokens")}`
+              }
+            }
+          )
+        ).json();
+      // An app alice signed in as the group, which posts as it.
+      const app = await groupSession(host, alice, club.did, scope);
+      const posted = await asGroup(host, app, "com.atproto.repo.createRecord", {
+        body: {
+          repo: club.did,
+          collection: "com.example.post",
+          record: { $type: "com.example.post", text: "Picnic on Sunday" }
+        }
+      });
+
+      expect(posted.status).toBe(200);
+
+      const context = await browser.newContext();
+
+      await route(context, terrarium, { unowned: "refuse" });
+
+      try {
+        const page = await context.newPage();
+
+        await signInToConsole(
+          page,
+          GROUP_CONSOLE_URL,
+          alice,
+          `/g/${club.handle}/settings/apps`
+        );
+
+        const shown = await page.locator("body").innerText();
+
+        // The page, not "Something went wrong on the host": the apps acting as the group, the app among them, and what was done as it.
+        expect(shown).not.toContain("Something went wrong");
+        expect(shown).toContain("Apps acting as the group");
+        expect(shown).not.toContain("No apps are signed in as this group");
+        expect(shown).toContain("Changes made as the group");
+        expect(shown).not.toContain("No changes made as the group yet");
+
+        const revoke = page.getByRole("button", {
+          name: `Revoke ${clientId}'s access`
+        });
+
+        await revoke.click();
+
+        // Asked to be sure, then revoked: the console's form action, which asks the host.
+        const [done] = await Promise.all([
+          page.waitForResponse((response) =>
+            response.url().includes("?/revoke")
+          ),
+          page.getByRole("button", { name: "Revoke", exact: true }).click()
+        ]);
+
+        expect(done.ok()).toBe(true);
+        await revoke.waitFor({ state: "detached" });
+      } finally {
+        await context.close();
+      }
+
+      // The app's grant is ended, its token refused, and the log says alice ended it.
+      const after = await tokens();
+
+      expect(
+        after.sessions.map((session) => session["clientId"])
+      ).not.toContain(clientId);
+      expect(after.activity[0]).toMatchObject({
+        member: alice.did,
+        action: `revoked ${alice.did}'s grant to ${clientId}`
+      });
+      expect(
+        (
+          await asGroup(host, app, "com.atproto.repo.createRecord", {
+            body: {
+              repo: club.did,
+              collection: "com.example.post",
+              record: { $type: "com.example.post", text: "again" }
+            }
+          })
+        ).status
+      ).toBe(401);
     }, 120_000);
   }
 );

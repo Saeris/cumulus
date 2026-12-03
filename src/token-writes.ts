@@ -155,7 +155,7 @@ const spaceWrites = async (
       token.grant.member,
       space,
       writes(token.group),
-      { scope: token.grant.scope, ensure }
+      { scope: token.grant.scope, clientId: token.grant.clientId, ensure }
     )
   );
 
@@ -335,7 +335,7 @@ const repoWrites = async (
     groupObject(env, token.group).writePublic(
       token.grant.member,
       writes,
-      { scope: token.grant.scope, ensure },
+      { scope: token.grant.scope, clientId: token.grant.clientId, ensure },
       swaps(body)
     )
   );

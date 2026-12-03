@@ -131,6 +131,8 @@ export interface WriteOptions {
   readonly ensure?: boolean | undefined;
   /** Asked of the writes as they will be made, `put`s resolved, before anything is kept: refuses by throwing. */
   readonly allow?: ((made: readonly Made[]) => void) | undefined;
+  /** Done with the writes that change the repo, in the transaction that keeps the commit. */
+  readonly meaning?: ((made: readonly Made[]) => void) | undefined;
 }
 
 /** Where a repo's records' blobs are checked and kept track of. */
@@ -594,7 +596,13 @@ export class Repo {
    */
   async write(
     writes: readonly Write[],
-    { swapCommit, swapRecord, ensure = false, allow }: WriteOptions = {}
+    {
+      swapCommit,
+      swapRecord,
+      ensure = false,
+      allow,
+      meaning
+    }: WriteOptions = {}
   ): Promise<Committed> {
     const account = this.account();
     const head = this.head();
@@ -814,6 +822,9 @@ export class Repo {
         commit.block
       );
       this.queue([event]);
+      meaning?.(
+        made.filter((write) => changed.has(`${write.collection}/${write.rkey}`))
+      );
 
       this.#blobs.referenced(
         "",

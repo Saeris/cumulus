@@ -127,7 +127,8 @@ export const manageSpace = async (
 
   const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
   const group = groupObject(env, token.group);
-  const { member, scope } = token.grant;
+  const { member, scope, clientId } = token.grant;
+  const as = { scope, clientId };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const asked = body as {
     space: string;
@@ -139,7 +140,7 @@ export const manageSpace = async (
   if (nsid === "com.atproto.space.createSpace") {
     return {
       space: await answered(
-        group.createSpace(member, scope, {
+        group.createSpace(member, as, {
           spaceType: asked.spaceType,
           skey: asked.skey,
           policy: asked.policy
@@ -150,8 +151,8 @@ export const manageSpace = async (
 
   await answered(
     nsid === "com.atproto.space.updateSpace"
-      ? group.updateSpace(member, scope, asked.space, asked.policy)
-      : group.deleteSpace(member, scope, asked.space)
+      ? group.updateSpace(member, as, asked.space, asked.policy)
+      : group.deleteSpace(member, as, asked.space)
   );
 
   // No output is declared: an empty object, as the reference answers.

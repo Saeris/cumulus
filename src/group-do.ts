@@ -30,6 +30,7 @@ import {
 } from "@atproto/space";
 import { commitToJson } from "@getcirrus/spaces";
 import * as v from "valibot";
+import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import { integer, text } from "./sql";
@@ -78,7 +79,8 @@ import {
   sameAuth,
   type ClientAuth,
   type Code,
-  type Grant
+  type Grant,
+  type Listed
 } from "./grants";
 import { narrow } from "./narrow";
 import { concrete, type OtherSet } from "./scopes";
@@ -180,6 +182,7 @@ export class GroupDO extends DurableObject<Env> {
   readonly #grants: Grants;
   readonly #blobs: Blobs;
   readonly #credentials: Credentials;
+  readonly #activity: Activity;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -193,6 +196,7 @@ export class GroupDO extends DurableObject<Env> {
     );
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
+    this.#activity = new Activity(ctx.storage.sql);
     this.#group = new Group(
       this.#repo,
       new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
@@ -206,7 +210,8 @@ export class GroupDO extends DurableObject<Env> {
       (commit) => {
         this.#oweAuthority(commit);
       },
-      new Moderation(ctx.storage.sql)
+      new Moderation(ctx.storage.sql),
+      this.#activity
     );
     ctx.storage.sql.exec(ARRIVAL_SCHEMA);
     ctx.storage.sql.exec(SIGNED_SCHEMA);
@@ -515,6 +520,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#grants.forget();
       this.#blobs.forget();
       this.#credentials.forget();
+      this.#activity.forget();
     });
   }
 
@@ -597,20 +603,28 @@ export class GroupDO extends DurableObject<Env> {
       const scoped = this.#group.groupScope(asked.member, asked.space);
       const expiresAt = asked.now + GROUP_TOKEN_MS;
 
-      this.#grants.issue(
-        {
-          id: asked.id,
-          member: asked.member,
-          clientId: GROUP_AUTH_CLIENT,
-          source: GROUP_AUTH_CLIENT,
-          scope: scoped.scope,
-          dpopJkt: asked.jkt,
-          accessExpires: expiresAt,
-          expiresAt
-        },
-        { access: asked.accessHash },
-        asked.now
-      );
+      this.ctx.storage.transactionSync(() => {
+        this.#grants.issue(
+          {
+            id: asked.id,
+            member: asked.member,
+            clientId: GROUP_AUTH_CLIENT,
+            source: GROUP_AUTH_CLIENT,
+            scope: scoped.scope,
+            dpopJkt: asked.jkt,
+            accessExpires: expiresAt,
+            expiresAt
+          },
+          { access: asked.accessHash },
+          asked.now
+        );
+        this.#activity.log(
+          asked.member,
+          GROUP_AUTH_CLIENT,
+          `took a token for ${asked.space}`,
+          asked.now
+        );
+      });
 
       return { ...scoped, expiresAt };
     });
@@ -757,21 +771,32 @@ export class GroupDO extends DurableObject<Env> {
         throw invalidGrant("the client authenticates otherwise than it did");
       }
 
-      this.#grants.issue(
-        {
-          id: asked.tokens.id,
-          member: code.member,
-          clientId: code.clientId,
-          clientAuth: asked.clientAuth,
-          source: "oauth",
-          scope: code.scope,
-          dpopJkt: asked.jkt,
-          accessExpires: asked.tokens.accessExpires,
-          expiresAt: asked.tokens.expiresAt
-        },
-        { access: asked.tokens.accessHash, refresh: asked.tokens.refreshHash },
-        asked.now
-      );
+      this.ctx.storage.transactionSync(() => {
+        this.#grants.issue(
+          {
+            id: asked.tokens.id,
+            member: code.member,
+            clientId: code.clientId,
+            clientAuth: asked.clientAuth,
+            source: "oauth",
+            scope: code.scope,
+            dpopJkt: asked.jkt,
+            accessExpires: asked.tokens.accessExpires,
+            expiresAt: asked.tokens.expiresAt
+          },
+          {
+            access: asked.tokens.accessHash,
+            refresh: asked.tokens.refreshHash
+          },
+          asked.now
+        );
+        this.#activity.log(
+          code.member,
+          code.clientId,
+          `signed in ${code.clientId}`,
+          asked.now
+        );
+      });
 
       return { scope: code.scope, member: code.member };
     });
@@ -870,6 +895,59 @@ export class GroupDO extends DurableObject<Env> {
         this.#endGrantReads();
       });
     }
+  }
+
+  /** Refuses `member` unless their roles hold `group.configure`, as the reference asks of one who sees or ends the grants that act as the group. */
+  #configures(member: string): void {
+    if (!this.#group.appPasswordStanding(member).configures) {
+      throw new XrpcError(403, "Forbidden", "missing group.configure");
+    }
+  }
+
+  /** Every grant that acts as the group and lasts past `now`, the newest first, and the latest `shown` rows of its activity log, to `member`, who configures it: what `org.atgrp.internal.listGroupTokens` shows. */
+  groupTokens(
+    member: string,
+    shown: number,
+    now: number
+  ): Answer<{ sessions: Listed[]; activity: Act[] }> {
+    return answerNow(() => {
+      this.#configures(member);
+
+      return {
+        sessions: this.#grants.lasting(now),
+        activity: this.#activity.latest(shown)
+      };
+    });
+  }
+
+  /** Ends the grant `id`, for `member`, who configures the group, as `org.atgrp.internal.revokeGroupToken` asks: what it bought of the group's spaces with it, and the revocation logged, in one transaction. `NotFound` for a grant the group has not. */
+  async revokeGroupToken(
+    member: string,
+    id: string
+  ): Promise<Answer<undefined>> {
+    return this.#changing(() => {
+      this.#configures(member);
+
+      const now = Date.now();
+      const grant = this.#grants.byId(id, now);
+
+      if (grant === undefined) {
+        throw new XrpcError(400, "NotFound", "no such grant of this group");
+      }
+
+      this.ctx.storage.transactionSync(() => {
+        this.#grants.revoke(id);
+        this.#endGrantReads();
+        this.#activity.log(
+          member,
+          grant.clientId,
+          `revoked ${grant.member}'s grant to ${grant.clientId}`,
+          now
+        );
+      });
+
+      return undefined;
+    });
   }
 
   /** Writes `writes` in the group's `space` as the group with a token `member` approved: as far as its scope reaches, and their roles now let them. The writes as made. */
@@ -1029,7 +1107,7 @@ export class GroupDO extends DurableObject<Env> {
         repoRev: head.rev,
         repoBlocks: blocks,
         indexedRecords: records,
-        // What a PDS counts here it answers 0 for; what the group keeps privately (its requests, its moderation queue) does not move.
+        // What a PDS counts here it answers 0 for; what the group keeps privately (its requests, its moderation queue, its activity log) does not move.
         privateStateValues: 0,
         expectedBlobs: expected,
         importedBlobs: imported
@@ -1541,6 +1619,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs.forget();
       this.#credentials.forget();
       this.#grants.forget();
+      this.#activity.forget();
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
     await this.#dropFiles(did);
@@ -2235,11 +2314,11 @@ export class GroupDO extends DurableObject<Env> {
   /** Makes a space, as `Group.createSpace` has it: a space made again after it was deleted is no deleted space. Its URI. */
   async createSpace(
     member: string,
-    scope: string,
+    token: TokenWrite,
     asked: { spaceType: string; skey?: string | undefined; policy: unknown }
   ): Promise<Answer<string>> {
     return this.#changing(async () => {
-      const uri = await this.#group.createSpace(member, scope, asked);
+      const uri = await this.#group.createSpace(member, token, asked);
 
       this.#credentials.made(uri);
 
@@ -2250,12 +2329,12 @@ export class GroupDO extends DurableObject<Env> {
   /** Changes a space's policy, as `Group.updateSpace` has it; a grant whose member reads it no more ends what it bought. */
   async updateSpace(
     member: string,
-    scope: string,
+    token: TokenWrite,
     space: string,
     policy: unknown
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
-      await this.#group.updateSpace(member, scope, space, policy);
+      await this.#group.updateSpace(member, token, space, policy);
       this.#endGrantReads();
 
       return undefined;
@@ -2265,11 +2344,11 @@ export class GroupDO extends DurableObject<Env> {
   /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone. */
   async deleteSpace(
     member: string,
-    scope: string,
+    token: TokenWrite,
     space: string
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
-      await this.#group.deleteSpace(member, scope, space);
+      await this.#group.deleteSpace(member, token, space);
       this.#credentials.deleted(space, Date.now());
 
       return undefined;

@@ -15,6 +15,7 @@ import {
   revokeConnectedApp,
   searchActors
 } from "./absent";
+import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
 import { authorize, par, revoke, serverMetadata, token } from "./oauth";
@@ -681,6 +682,15 @@ const queries: Readonly<Record<string, Method>> = {
   "org.atgrp.internal.getAccountMove": async (c, config) =>
     c.json(await getAccountMove(asking(c, config))),
 
+  // The grants that act as a group, and what they did as it (`src/group-apps.ts`).
+  "org.atgrp.internal.listGroupTokens": async (c, config) =>
+    c.json(
+      await listGroupTokens(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listGroupTokens")
+      )
+    ),
+
   "org.atgrp.internal.getAuthorization": async (c, config) =>
     c.json(
       await getAuthorization(
@@ -898,6 +908,9 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
     c.json(await notifyRepoUpdate(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.revokeGroupToken": async (c, config) =>
+    c.json(await revokeGroupToken(asking(c, config), await input(c))),
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
     c.json(await declineInvite(asking(c, config), await input(c))),

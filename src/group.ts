@@ -6,6 +6,7 @@
 import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
 import { SpacePermission } from "@atproto/oauth-scopes";
+import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
 import { checkRecord } from "./lexicons";
@@ -188,6 +189,8 @@ const noLonger = (name: string): XrpcError =>
 export interface TokenWrite {
   /** The token's scope, as granted. */
   readonly scope: string;
+  /** The client the grant was given to, which the group's activity log names. */
+  readonly clientId: string;
   /** Deletes of what isn't there change nothing, as `deleteRecord` and `putRecord` make them. */
   readonly ensure?: boolean | undefined;
 }
@@ -562,8 +565,9 @@ export class Group {
   readonly #invites: Invites;
   readonly #owe: (commit: SpaceCommit) => void;
   readonly #moderation: Moderation;
+  readonly #activity: Activity;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. */
   constructor(
     repo: Repo,
     spaces: Spaces,
@@ -571,7 +575,8 @@ export class Group {
     putOut: (member: string) => void,
     invites: Invites,
     owe: (commit: SpaceCommit) => void,
-    moderation: Moderation
+    moderation: Moderation,
+    activity: Activity
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -580,6 +585,38 @@ export class Group {
     this.#invites = invites;
     this.#owe = owe;
     this.#moderation = moderation;
+    this.#activity = activity;
+  }
+
+  /** Logs each of `made`, written with a grant `member` let in (`token`; nothing without one), in `space` (none for the public repo), in the reference's words. */
+  #wrote(
+    member: string,
+    token: TokenWrite | undefined,
+    space: string | undefined,
+    made: ReadonlyArray<{ action: string; collection: string; rkey: string }>
+  ): void {
+    if (token === undefined) {
+      return;
+    }
+
+    const now = Date.now();
+    const at = space === undefined ? "" : ` in ${space}`;
+
+    for (const write of made) {
+      const done =
+        write.action === "create"
+          ? "created"
+          : write.action === "delete"
+            ? "deleted"
+            : "updated";
+
+      this.#activity.log(
+        member,
+        token.clientId,
+        `${done} ${write.collection}/${write.rkey}${at}`,
+        now
+      );
+    }
   }
 
   /** The group's DID and handle: a group here, made whole, or `GroupNotFound`. */
@@ -1015,7 +1052,7 @@ export class Group {
   /**
    * Makes `writes` in the group's `space` as the group, as `member` may: each as far as their roles reach, as the reference's token writes are asked once the token's own scope allows them (that part is the next slice's); then the host's rules for what it keeps. In the members space, what a write means is done too: a membership made or changed decides the member's request and prunes the writer set to their roles; one deleted puts them out of every space's writer set and out of the index of members. Each label written or deleted, and each member put out by someone else, goes in the moderation history as the member's act.
    *
-   * Not yet: the group's activity log, and ending a member's credentials, app passwords and apps when they are put out, each of which comes with what it belongs to.
+   * With a token, each write is kept in the group's activity log, in the transaction that makes it. Not yet: ending a member's credentials, app passwords and apps when they are put out, each of which comes with what it belongs to.
    */
   async writeAs(
     member: string,
@@ -1138,6 +1175,8 @@ export class Group {
       },
       meaning: (made) => {
         const now = Date.now();
+
+        this.#wrote(member, token, space, made);
 
         // Each label written or taken back, and each ejection, kept in the moderation history as the member's act.
         for (const write of made.filter((one) => one.collection === LABEL)) {
@@ -1451,6 +1490,9 @@ export class Group {
     return this.#repo.write(writes, {
       ...swaps,
       ensure: token.ensure,
+      meaning: (made) => {
+        this.#wrote(member, token, undefined, made);
+      },
       allow: (made) => {
         const roles = this.roles(group, member);
         const granted = this.grants(group);
@@ -1597,10 +1639,11 @@ export class Group {
    */
   async createSpace(
     member: string,
-    scope: string,
+    token: TokenWrite,
     asked: { spaceType: string; skey?: string | undefined; policy: unknown }
   ): Promise<string> {
     const group = this.#active();
+    const { scope } = token;
 
     if (
       asked.spaceType === `${NS}.meta` ||
@@ -1634,14 +1677,23 @@ export class Group {
 
     const policy = this.#checkedPolicy(group, asked.policy);
 
-    this.#transaction(() => {
+    const logged = this.#transaction(() => {
       this.#spaces.create(uri, policy);
+
+      return this.#activity.log(
+        member,
+        token.clientId,
+        `created space ${uri}`,
+        Date.now()
+      );
     });
 
     try {
       await this.#publish(group, uri, policy);
     } catch (cause) {
-      this.#end(uri);
+      this.#end(uri, () => {
+        this.#activity.unlog(logged);
+      });
       throw cause;
     }
 
@@ -1665,11 +1717,12 @@ export class Group {
    */
   async updateSpace(
     member: string,
-    scope: string,
+    token: TokenWrite,
     uri: string,
     asked: unknown
   ): Promise<void> {
     const group = this.#active();
+    const { scope } = token;
     const { at, policy: now } = this.#own(group, uri);
 
     if (!new Permissions(scope.split(" "), group).manages(at, "update")) {
@@ -1702,6 +1755,13 @@ export class Group {
     escalates(group, this.roles(group, member), this.grants(group), now, next);
     this.#transaction(() => {
       this.#spaces.setPolicy(uri, policy);
+      // Opened to anyone, closed to those its policy names, or changed otherwise, as the reference says it.
+      this.#activity.log(
+        member,
+        token.clientId,
+        `${!now.publicRead && next.publicRead ? "opened" : now.publicRead && !next.publicRead ? "closed" : "updated"} space ${uri}`,
+        Date.now()
+      );
     });
     await this.#publish(group, uri, policy);
 
@@ -1741,18 +1801,24 @@ export class Group {
     });
   }
 
-  /** Ends the group's space at `uri`: its state and the group's repo in it. */
-  #end(uri: string): void {
+  /** Ends the group's space at `uri`: its state and the group's repo in it, and `also` in the same transaction. */
+  #end(uri: string, also?: () => void): void {
     this.#transaction(() => {
       this.#spaces.delete(uri);
+      also?.();
     });
   }
 
   /**
    * Ends the group's space at `uri`, as `member` with a token whose `scope` holds `manage=delete` there and roles that may: out of the index, and its state and the group's repo in it gone. The meta and members spaces are never ended. What members wrote there is theirs, at their own PDSes.
    */
-  async deleteSpace(member: string, scope: string, uri: string): Promise<void> {
+  async deleteSpace(
+    member: string,
+    token: TokenWrite,
+    uri: string
+  ): Promise<void> {
     const group = this.#active();
+    const { scope } = token;
     const { at } = this.#own(group, uri);
 
     if (uri === metaSpace(group) || uri === membersSpace(group)) {
@@ -1783,7 +1849,14 @@ export class Group {
       ]);
     }
 
-    this.#end(uri);
+    this.#end(uri, () => {
+      this.#activity.log(
+        member,
+        token.clientId,
+        `deleted space ${uri}`,
+        Date.now()
+      );
+    });
   }
 
   // ── Moving to another host ─────────────────────────────────────────
@@ -2276,12 +2349,17 @@ export class Group {
 
   // ── Invites ────────────────────────────────────────────────────────
 
-  /** Takes `invite` back: its record out of the group's repo in the invitee's inbox (their PDS owed word of it), and out of the host's list and its index of invites. */
-  async #takeBack(group: string, invite: Invite): Promise<void> {
+  /** Takes `invite` back: its record out of the group's repo in the invitee's inbox (their PDS owed word of it), and out of the host's list and its index of invites; `also` in the same transaction. */
+  async #takeBack(
+    group: string,
+    invite: Invite,
+    also?: () => void
+  ): Promise<void> {
     const inbox = inboxOf(invite.invitee);
     const forget = (): void => {
       this.#invites.forget(invite.invitee);
       this.#repo.queue([inviteEntry(invite.invitee, false)]);
+      also?.();
     };
 
     if (this.#spaces.record(inbox, INVITE, invite.rkey) === undefined) {
@@ -2367,7 +2445,9 @@ export class Group {
         throw bad("InviteNotFound", "no invite to them waits");
       }
 
-      await this.#takeBack(group, waiting);
+      await this.#takeBack(group, waiting, () => {
+        this.#wrote(member, token, inbox, [write]);
+      });
 
       return [write];
     }
@@ -2415,6 +2495,7 @@ export class Group {
     await this.#write(group, inbox, [made], {
       elsewhere: true,
       meaning: () => {
+        this.#wrote(member, token, inbox, [made]);
         this.#invites.keep({
           invitee,
           rkey: write.rkey,
