@@ -1,0 +1,996 @@
+// oxlint-disable vitest/valid-title -- each test is titled by the claim it shows, from spec/experimental.ts
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { P256PrivateKeyExportable } from "@atcute/crypto";
+import * as TID from "@atcute/tid";
+import type { Account } from "@saeris/terrarium";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { claims as specClaims } from "../../spec/claims";
+import { claims, departs, FLAG, TEST } from "../../spec/experimental";
+import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../experimental/inboxes";
+import { asGroup, groupToken, proven } from "./as-group";
+import {
+  serviceAuth,
+  startSandbox,
+  terrariumHost,
+  type HostReach,
+  type Sandbox
+} from "./sandbox";
+import {
+  admit,
+  create,
+  eventually,
+  fromPds,
+  inboxOf,
+  makeGroup,
+  makeInbox,
+  manage,
+  mayRead,
+  membersOf,
+  membership,
+  metaOf,
+  readRepo,
+  spaceOf,
+  update,
+  writeAs,
+  writeOwn,
+  writers,
+  type Answer,
+  type Group,
+  type Token
+} from "./spec/groups";
+import { WORKER } from "./worker-host";
+
+/**
+ * An experiment, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true` and no part of the spec (`spec/experimental.ts`, `src/experimental/inboxes.ts`): a group keeps typed inboxes that accounts outside it write in, as a person keeps an inbox for groups' invites, so that two organisations, each with its staff, may ask things of each other privately without either joining the other. Each inbox has a narrow purpose of its own (scheduling on a calendar, applying to join), so abuse of one reaches no further. Shown end to end, in a sandbox: this suite's own host with the experiment on, and two hosts of Terrarium's own, the same bundle, one with it on (another organisation's host) and one with it off.
+ */
+
+const ROOT = join(import.meta.dirname, "../..");
+
+/** A test's title: the experiment's claim it shows, by its id, then its words. */
+const claim = (id: string): string => {
+  const found = claims.find((each) => each.id === id);
+
+  if (found === undefined) {
+    throw new Error(`${id} is no claim of spec/experimental.ts`);
+  }
+
+  return `${id}: ${found.says}`;
+};
+
+describe("the experiment's register", () => {
+  const source = readFileSync(join(ROOT, TEST), "utf8");
+  const shown = [...source.matchAll(/\bit\(\s*claim\(\s*"(?<id>[^"]+)"/gu)].map(
+    (match) => match.groups?.["id"] ?? ""
+  );
+
+  it.each(claims)(
+    "$id is shown by one test, in the file it names",
+    ({ id }) => {
+      expect(shown.filter((each) => each === id)).toEqual([id]);
+    }
+  );
+
+  it("departs only from claims the spec's register has, and says how", () => {
+    expect(
+      departs.filter(
+        ({ claim: id, how }) =>
+          !specClaims.some((each) => each.id === id) || how.trim() === ""
+      )
+    ).toEqual([]);
+  });
+});
+
+const POLICY = "org.atgrp.policy";
+/** A venue's inbox for scheduling on its calendar, and what it takes. */
+const CALENDAR = "com.example.calendar.inbox";
+const REQUEST = "com.example.calendar.request";
+/** What a calendar inbox of someone else's takes from the venue, its answer. */
+const ANSWER = "com.example.calendar.answer";
+/** What the venue's staff write in it as the venue. */
+const NOTE = "com.example.calendar.note";
+/** A venue's inbox for applying to join its community, and what it takes. */
+const APPLICATIONS = "com.example.community.applications";
+const APPLICATION = "com.example.community.application";
+
+const SET = "/experimental/inboxes/set";
+const CLOSE = "/experimental/inboxes/close";
+const LIST = "/experimental/inboxes";
+
+/** Fails the setting up of the file unless `answer` is a success. */
+const ok = (what: string, { status, body }: Answer): void => {
+  if (status !== 200) {
+    throw new Error(`${what} refused: ${JSON.stringify(body)}`);
+  }
+};
+
+/** One of the experiment's routes at `host`, asked with `body` as the group with `token`: its answer. */
+const route = async (
+  host: HostReach,
+  token: Token,
+  path: string,
+  body: unknown
+): Promise<Answer> => {
+  const response = await proven(host, token.key, path, {
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    token: token.token
+  });
+
+  return {
+    status: response.status,
+    body: await response.json<Record<string, unknown>>()
+  };
+};
+
+/** The digest of a repo that holds something, as a repo host tells it. */
+const HOLDING_BYTES = Buffer.alloc(32, 7);
+const HOLDING = {
+  $bytes: HOLDING_BYTES.toString("base64").replace(/[=]+$/u, "")
+};
+/** The digest of an empty repo: one whose records are all deleted. */
+const EMPTY_BYTES = Buffer.from(
+  "5aAKqZkayKXuMQmETYSlVYO9IFcq0//NQnkvPDaxg60",
+  "base64"
+);
+
+/** `notifyRepoUpdate` of a write of `who`'s in `space`, as their own PDS sends it to the space's authority at `host`: the answer. */
+const notify = async (
+  host: HostReach,
+  who: Account,
+  space: string
+): Promise<Answer> => {
+  const authority = space.split("/")[1] ?? "";
+  const response = await host.fetch(
+    "/xrpc/com.atproto.space.notifyRepoUpdate",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${await serviceAuth(host, who, "com.atproto.space.notifyRepoUpdate", authority)}`
+      },
+      body: JSON.stringify({
+        space,
+        repo: who.did,
+        repoRev: TID.now(),
+        data: HOLDING
+      })
+    }
+  );
+
+  return {
+    status: response.status,
+    body: await response.json<Record<string, unknown>>()
+  };
+};
+
+describe("a group's inboxes, an experiment", () => {
+  let sandbox: Sandbox;
+  let other: HostReach;
+  let plain: HostReach;
+  let alice: Account;
+  let bob: Account;
+  let carol: Account;
+  let dave: Account;
+  let pat: Account;
+  let rita: Account;
+  let venue: Group;
+  let calendar: string;
+  let applications: string;
+
+  /** The inboxes the group `did` advertises, as anyone lists them at `host`. */
+  const listed = async (did: string, host: HostReach = sandbox) =>
+    (await host.fetch(`${LIST}?group=${did}`)).json();
+
+  /** `path` asked with `body` as the venue, with a token Alice, its founder, buys for `space`. */
+  const asAlice = async (
+    space: string,
+    path: string,
+    body: unknown
+  ): Promise<Answer> =>
+    route(
+      sandbox,
+      await groupToken(sandbox, alice, venue.did, space),
+      path,
+      body
+    );
+
+  /** A space of the calendar inbox's type at `skey`, which only the venue's admins read, made an inbox that takes anyone by Alice. */
+  const openInbox = async (skey: string): Promise<string> => {
+    const space = spaceOf(venue.did, CALENDAR, skey);
+
+    ok(
+      `the ${skey} space`,
+      await manage(
+        sandbox,
+        alice,
+        venue.did,
+        space,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey,
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+    ok(
+      `opening the ${skey} inbox`,
+      await asAlice(space, SET, { space, collections: [REQUEST] })
+    );
+
+    return space;
+  };
+
+  /** Word of a write of `repo`'s in `space`, its digest `data`, given the venue's object as the host gives it once the repo's own PDS has proved who it is: its answer. */
+  const told = async (
+    space: string,
+    repo: string,
+    data: Buffer = HOLDING_BYTES
+  ): Promise<unknown> =>
+    sandbox.call(
+      "GROUP",
+      venue.did,
+      "notifyRepoUpdate",
+      space,
+      repo,
+      TID.now(),
+      new Uint8Array(data)
+    );
+
+  beforeAll(async () => {
+    sandbox = await startSandbox({
+      accounts: ["alice", "bob", "carol", "dave", "pat", "vic"],
+      reference: ["rita"],
+      vars: { [FLAG]: "true" },
+      // The same host twice more, as Terrarium runs a Worker: with the experiment on, for a second organisation, and off.
+      groupHost: [
+        { name: "groups", worker: { ...WORKER, vars: { [FLAG]: "true" } } },
+        { name: "plain", worker: WORKER }
+      ]
+    });
+    other = terrariumHost(sandbox.terrarium, sandbox.accounts, "groups");
+    plain = terrariumHost(sandbox.terrarium, sandbox.accounts, "plain");
+    alice = sandbox.accounts["alice"]!;
+    bob = sandbox.accounts["bob"]!;
+    carol = sandbox.accounts["carol"]!;
+    dave = sandbox.accounts["dave"]!;
+    pat = sandbox.accounts["pat"]!;
+    rita = sandbox.accounts["rita"]!;
+    venue = await makeGroup(sandbox, "alice", "venue");
+    calendar = spaceOf(venue.did, CALENDAR);
+    applications = spaceOf(venue.did, APPLICATIONS);
+
+    // The venue's bookers, Bob among them; Carol is a member and no more.
+    ok(
+      "the booker role",
+      await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        create("org.atgrp.role", "booker", { displayName: "Booker" })
+      ])
+    );
+    await admit(sandbox, alice, venue.did, [bob], ["member", "booker"]);
+    await admit(sandbox, alice, venue.did, [carol]);
+
+    // Its calendar inbox, which its admins and bookers read, its bookers writing notes there as the venue; its applications inbox, which its admins alone read. Each is an ordinary space under an org.atgrp.policy.
+    ok(
+      "the calendar inbox",
+      await manage(
+        sandbox,
+        alice,
+        venue.did,
+        calendar,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey: "self",
+          policy: {
+            $type: POLICY,
+            grants: [
+              { role: "admin", read: true },
+              {
+                role: "booker",
+                read: true,
+                permissions: [`space:${CALENDAR}?collection=${NOTE}`]
+              }
+            ]
+          }
+        }
+      )
+    );
+    ok(
+      "the applications inbox",
+      await manage(
+        sandbox,
+        alice,
+        venue.did,
+        applications,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: APPLICATIONS,
+          skey: "self",
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+
+    // Alice makes each an inbox: the calendar's advertised, the applications' not.
+    ok(
+      "opening the calendar inbox",
+      await asAlice(calendar, SET, {
+        space: calendar,
+        collections: [REQUEST],
+        advertised: true
+      })
+    );
+    ok(
+      "opening the applications inbox",
+      await asAlice(applications, SET, {
+        space: applications,
+        collections: [APPLICATION]
+      })
+    );
+  }, 180_000);
+
+  afterAll(async () => {
+    await sandbox.dispose();
+  });
+
+  it(claim("inboxes.admin-level"), async () => {
+    const settings = { space: calendar, collections: [REQUEST] };
+
+    // Bob's session writes notes as the venue in its calendar inbox, but may not change the space: it changes no inbox, nor ends one.
+    const bobs = await groupToken(sandbox, bob, venue.did, calendar);
+
+    for (const [path, body] of [
+      [SET, settings],
+      [CLOSE, { space: calendar }]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each route in turn
+      await expect(route(sandbox, bobs, path, body)).resolves.toMatchObject({
+        status: 403,
+        body: { error: "ScopeMissing" }
+      });
+    }
+
+    // Nor does Alice's session for another space reach this one.
+    await expect(
+      route(
+        sandbox,
+        await groupToken(sandbox, alice, venue.did, membersOf(venue.did)),
+        SET,
+        settings
+      )
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+
+    // Carol is given a session that may change it while her roles may; once they may not, it changes nothing, as her roles are asked again at each change.
+    const keeper = `space:${CALENDAR}?manage=update`;
+
+    ok(
+      "the keeper role",
+      await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        create("org.atgrp.role", "keeper", { permissions: [keeper] }),
+        update(
+          "org.atgrp.membership",
+          carol.did,
+          membership(["member", "keeper"])
+        )
+      ])
+    );
+
+    const carols = await groupToken(sandbox, carol, venue.did, calendar);
+
+    expect(carols.scope).toContain("manage=update");
+    ok(
+      "Carol's keeper role taken away",
+      await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        update("org.atgrp.membership", carol.did, membership(["member"]))
+      ])
+    );
+    await expect(route(sandbox, carols, SET, settings)).resolves.toEqual({
+      status: 403,
+      body: {
+        error: "NotAuthorized",
+        message: "no role of yours may change this space"
+      }
+    });
+
+    // Through all of it, the inbox is as Alice opened it.
+    await expect(listed(venue.did)).resolves.toEqual({
+      inboxes: [
+        { space: calendar, spaceType: CALENDAR, collections: [REQUEST] }
+      ]
+    });
+
+    // The meta and members spaces are never inboxes, even to an admin.
+    await expect(
+      asAlice(membersOf(venue.did), SET, {
+        space: membersOf(venue.did),
+        collections: [REQUEST]
+      })
+    ).resolves.toMatchObject({ status: 400 });
+  });
+
+  it(claim("inboxes.advertised-only"), async () => {
+    // Anyone, signed out, finds the calendar inbox the venue advertises and what it takes; of its applications inbox, which it does not, nothing.
+    const advertised = {
+      space: calendar,
+      spaceType: CALENDAR,
+      collections: [REQUEST]
+    };
+
+    await expect(listed(venue.did)).resolves.toEqual({
+      inboxes: [advertised]
+    });
+    await expect(listed(venue.handle)).resolves.toEqual({
+      inboxes: [advertised]
+    });
+
+    // Advertised, it is listed; no longer advertised, it is not.
+    const opened = { space: applications, collections: [APPLICATION] };
+
+    ok(
+      "advertising applications",
+      await asAlice(applications, SET, { ...opened, advertised: true })
+    );
+    await expect(listed(venue.did)).resolves.toEqual({
+      inboxes: [
+        advertised,
+        {
+          space: applications,
+          spaceType: APPLICATIONS,
+          collections: [APPLICATION]
+        }
+      ].toSorted((a, b) => (a.space < b.space ? -1 : 1))
+    });
+    ok(
+      "no longer advertising applications",
+      await asAlice(applications, SET, opened)
+    );
+    await expect(listed(venue.did)).resolves.toEqual({
+      inboxes: [advertised]
+    });
+
+    // Closed, an advertised inbox is listed no more.
+    ok(
+      "closing the calendar inbox",
+      await asAlice(calendar, CLOSE, { space: calendar })
+    );
+    await expect(listed(venue.did)).resolves.toEqual({ inboxes: [] });
+    ok(
+      "opening the calendar inbox again",
+      await asAlice(calendar, SET, {
+        space: calendar,
+        collections: [REQUEST],
+        advertised: true
+      })
+    );
+  });
+
+  it(claim("inboxes.off-by-default"), async () => {
+    // A group on the host with the experiment off, and a space of the calendar inbox's type.
+    const quiet = await makeGroup(plain, "alice", "quiet");
+    const space = spaceOf(quiet.did, CALENDAR);
+
+    ok(
+      "the quiet group's calendar space",
+      await manage(
+        plain,
+        alice,
+        quiet.did,
+        space,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey: "self",
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+
+    // Each of the experiment's routes answers as a path the host never had, signed out or as the group, its admin's session in hand.
+    const never = await plain.fetch("/never");
+    const absent = { status: 404, text: await never.text() };
+    const alices = await groupToken(plain, alice, quiet.did, space);
+    const asked = [
+      await plain.fetch(`${LIST}?group=${quiet.did}`),
+      ...(await Promise.all(
+        [SET, CLOSE].map(async (path) =>
+          proven(plain, alices.key, path, {
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ space, collections: [REQUEST] }),
+            token: alices.token
+          })
+        )
+      ))
+    ];
+
+    expect(never.status).toBe(404);
+
+    for (const response of asked) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each answer's body in turn
+      expect({ status: response.status, text: await response.text() }).toEqual(
+        absent
+      );
+    }
+
+    // And the space takes no word of a write of Dave's, who is no member, as before.
+    await expect(notify(plain, dave, space)).resolves.toEqual({
+      status: 403,
+      body: {
+        error: "Forbidden",
+        message: "the repo may not write in this space"
+      }
+    });
+  });
+
+  it(claim("inboxes.outsiders-write"), async () => {
+    // Bob's syncer, registered for the calendar inbox with a credential his roles buy, is told of each change to who writes there.
+    const heard: unknown[] = [];
+    const unmount = sandbox.terrarium.mount("syncer.test", async (request) => {
+      const body = await request.json<Record<string, unknown>>();
+
+      if (request.url.endsWith("com.atproto.space.confirmRegistration")) {
+        return Response.json({ challenge: body["challenge"] });
+      }
+
+      heard.push(body);
+
+      return Response.json({});
+    });
+    const requests = new Map([
+      [pat, "2027-03-14"],
+      [rita, "2027-04-01"]
+    ]);
+
+    try {
+      const key = await P256PrivateKeyExportable.createKeypair();
+      const authorized = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space: calendar,
+            credentialKey: await key.exportPublicKey("did"),
+            delegationToken: await fromPds(sandbox, bob)(calendar),
+            notify: { endpoint: "https://syncer.test", token: "bobs-syncer" }
+          })
+        }
+      );
+
+      expect(authorized.status).toBe(200);
+
+      // Pat, on Cirrus, and Rita, on the reference PDS, neither of them a member, each write a request in it from their own PDS, which tells the venue.
+      for (const [person, date] of requests) {
+        ok(
+          `${person.handle}'s request`,
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each person in turn
+          await writeOwn(sandbox, person, calendar, REQUEST, TID.now(), {
+            date,
+            message: `May we have the hall on ${date}?`
+          })
+        );
+      }
+
+      await expect
+        .poll(() => heard, { timeout: 10_000 })
+        .toEqual(
+          expect.arrayContaining(
+            [pat, rita].map((person) => ({
+              space: calendar,
+              token: "bobs-syncer",
+              update: expect.objectContaining({
+                $type: "com.atproto.space.defs#repoWrite",
+                repo: person.did
+              }) as unknown
+            }))
+          )
+        );
+    } finally {
+      unmount();
+    }
+
+    // Bob, whose roles read the inbox, finds both among its writers, and reads each request at its writer's own PDS with the credential the venue gives him.
+    await expect(writers(sandbox, calendar, bob)).resolves.toEqual(
+      expect.arrayContaining([pat.did, rita.did])
+    );
+
+    for (const [person, date] of requests) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each writer in turn
+      const read = await readRepo(sandbox, calendar, person.did, bob);
+
+      expect([...read.values()]).toMatchObject([{ $type: REQUEST, date }]);
+    }
+
+    // Carol, a member whose roles don't read it, Dave, who is no member, and Pat and Rita themselves are given no credential for it: a writer reads nobody's request but their own, at their own PDS.
+    for (const person of [carol, dave, pat, rita]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each person in turn
+      await expect(mayRead(sandbox, calendar, person)).resolves.toBe(
+        "SpaceNotFound"
+      );
+    }
+  });
+
+  it(claim("inboxes.group-writes-elsewhere"), async () => {
+    // Pat's own calendar inbox, at his PDS, made as a person makes their inbox for invites: under the baseline memberspace policy, with publicWrite and no members.
+    const patsInbox = spaceOf(pat.did, CALENDAR);
+
+    ok("Pat's calendar inbox", await makeInbox(sandbox, pat, CALENDAR));
+
+    // Alice, whose admin role writes as the venue in anyone's spaces, lets its bookers answer in others' calendar inboxes, and nothing more.
+    const bookers = async (roles: string[]) =>
+      writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        update("org.atgrp.membership", bob.did, membership(roles))
+      ]);
+
+    ok(
+      "letting bookers answer",
+      await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        update("org.atgrp.role", "booker", {
+          displayName: "Booker",
+          permissions: [
+            `space:${CALENDAR}?authority=*&collection=${ANSWER}&action=create`
+          ]
+        })
+      ])
+    );
+
+    // Bob's session for Pat's inbox writes answers there, and nothing else.
+    const bobs = await groupToken(sandbox, bob, venue.did, patsInbox);
+    const answer = async (collection: string) =>
+      asGroup(sandbox, bobs, "com.atproto.space.createRecord", {
+        body: {
+          repo: venue.did,
+          space: patsInbox,
+          collection,
+          record: { $type: collection, date: "2027-03-14", answer: "yes" }
+        }
+      });
+
+    expect(bobs.scope).toBe(
+      `atproto space:${CALENDAR}?authority=${pat.did}&skey=self&collection=${ANSWER}&action=create`
+    );
+    await expect(answer(ANSWER)).resolves.toMatchObject({ status: 200 });
+    await expect(answer(REQUEST)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "ScopeMissing" }
+    });
+
+    // Pat's PDS was told, and lists the venue among his inbox's writers; Pat reads its answer there, in the venue's repo at its host, with a credential from his own PDS.
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, patsInbox, pat)).includes(venue.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(sandbox, patsInbox, venue.did, pat).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: ANSWER, answer: "yes" }]);
+
+    // Carol, whose roles grant no such write, is given no session there; Bob's writes no more once his booker role is taken away, as his roles are asked again at each write.
+    await expect(
+      groupToken(sandbox, carol, venue.did, patsInbox)
+    ).rejects.toThrow("no role of yours may write as the group in this space");
+    ok("Bob no longer a booker", await bookers(["member"]));
+    await expect(answer(ANSWER)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "Forbidden" }
+    });
+    ok("Bob a booker again", await bookers(["member", "booker"]));
+
+    // Invites are as they were: Bob, who may not invite, is given no session for Pat's inbox for invites, and it takes nothing of Alice's but an invite.
+    await expect(
+      groupToken(sandbox, bob, venue.did, inboxOf(pat.did))
+    ).rejects.toThrow("no role of yours may invite");
+    await expect(
+      asGroup(
+        sandbox,
+        await groupToken(sandbox, alice, venue.did, inboxOf(pat.did)),
+        "com.atproto.space.createRecord",
+        {
+          body: {
+            repo: venue.did,
+            space: inboxOf(pat.did),
+            collection: ANSWER,
+            record: { $type: ANSWER, answer: "yes" }
+          }
+        }
+      )
+    ).resolves.toEqual({
+      status: 400,
+      body: {
+        error: "InvalidRequest",
+        message:
+          "an inbox, at self, holds org.atgrp.invite records, and no other"
+      }
+    });
+  });
+
+  it(claim("inboxes.group-to-group"), async () => {
+    const vic = sandbox.accounts["vic"]!;
+    // A promoter, on another host with the experiment on, run by Vic: its calendar inbox, which its admins read, takes answers from the venue alone.
+    const promoter = await makeGroup(other, "vic", "promoter");
+    const promoters = spaceOf(promoter.did, CALENDAR);
+
+    ok(
+      "the promoter's calendar inbox",
+      await manage(
+        other,
+        vic,
+        promoter.did,
+        promoters,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey: "self",
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+    ok(
+      "opening the promoter's calendar inbox",
+      await route(
+        other,
+        await groupToken(other, vic, promoter.did, promoters),
+        SET,
+        { space: promoters, collections: [ANSWER], writers: [venue.did] }
+      )
+    );
+
+    // Vic asks for a date as the promoter, in the venue's calendar inbox, from his host to the venue's.
+    const asked = await asGroup(
+      other,
+      await groupToken(other, vic, promoter.did, calendar),
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: promoter.did,
+          space: calendar,
+          collection: REQUEST,
+          record: { $type: REQUEST, date: "2027-06-21", message: "Midsummer?" }
+        }
+      }
+    );
+
+    expect(asked.status).toBe(200);
+
+    // Bob, a booker at the venue, finds the promoter among its writers and reads the request at the promoter's host.
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, calendar, bob)).includes(promoter.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(sandbox, calendar, promoter.did, bob).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: REQUEST, date: "2027-06-21" }]);
+
+    // He answers as the venue, in the promoter's calendar inbox, from the venue's host to the promoter's; Vic reads the answer at the venue's host. Neither group joined the other.
+    const answered = await asGroup(
+      sandbox,
+      await groupToken(sandbox, bob, venue.did, promoters),
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: venue.did,
+          space: promoters,
+          collection: ANSWER,
+          record: { $type: ANSWER, date: "2027-06-21", answer: "yes" }
+        }
+      }
+    );
+
+    expect(answered.status).toBe(200);
+    await expect(
+      eventually(async () =>
+        (await writers(other, promoters, vic)).includes(venue.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(other, promoters, venue.did, vic).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: ANSWER, answer: "yes" }]);
+
+    // Its inbox names the venue alone: Pat, whose answer would be anyone's, is refused there.
+    await expect(notify(other, pat, promoters)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "Forbidden" }
+    });
+  });
+
+  it(claim("inboxes.blocked-stays-out"), async () => {
+    const pitch = { date: "2027-05-05", message: "Buy my mixtape" };
+
+    // Dave writes in the calendar inbox, and is among its writers.
+    ok(
+      "Dave's first pitch",
+      await writeOwn(sandbox, dave, calendar, REQUEST, TID.now(), pitch)
+    );
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, calendar, bob)).includes(dave.did)
+      )
+    ).resolves.toBe(true);
+
+    // Alice blocks him: he is taken out of its writer set at once, and nobody else is.
+    ok(
+      "blocking Dave",
+      await asAlice(calendar, SET, {
+        space: calendar,
+        collections: [REQUEST],
+        advertised: true,
+        blocked: [dave.did]
+      })
+    );
+
+    const after = await writers(sandbox, calendar, bob);
+
+    expect(after).not.toContain(dave.did);
+    expect(after).toEqual(expect.arrayContaining([pat.did, rita.did]));
+
+    // However often he writes after, from his PDS or asking himself, the venue takes no word of it, and he stays out.
+    await writeOwn(sandbox, dave, calendar, REQUEST, TID.now(), pitch);
+
+    for (let tries = 0; tries < 3; tries++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each try in turn
+      await expect(notify(sandbox, dave, calendar)).resolves.toEqual({
+        status: 403,
+        body: { error: "Forbidden", message: "the inbox has blocked this repo" }
+      });
+    }
+
+    await expect(writers(sandbox, calendar, bob)).resolves.not.toContain(
+      dave.did
+    );
+  });
+
+  it(claim("inboxes.allow-list"), async () => {
+    const opened = { space: applications, collections: [APPLICATION] };
+
+    // The applications inbox, naming Pat alone, takes his writes and not Dave's.
+    ok(
+      "naming Pat",
+      await asAlice(applications, SET, { ...opened, writers: [pat.did] })
+    );
+    await expect(notify(sandbox, pat, applications)).resolves.toEqual({
+      status: 200,
+      body: {}
+    });
+    await expect(notify(sandbox, dave, applications)).resolves.toEqual({
+      status: 403,
+      body: {
+        error: "Forbidden",
+        message: "the inbox takes writes only from the repos it names"
+      }
+    });
+    await expect(writers(sandbox, applications, alice)).resolves.toContain(
+      pat.did
+    );
+
+    // Naming Rita in his place takes Pat out, and keeps him out.
+    ok(
+      "naming Rita",
+      await asAlice(applications, SET, { ...opened, writers: [rita.did] })
+    );
+    await expect(writers(sandbox, applications, alice)).resolves.not.toContain(
+      pat.did
+    );
+    await expect(notify(sandbox, pat, applications)).resolves.toMatchObject({
+      status: 403
+    });
+  });
+
+  it(claim("inboxes.writer-cap"), async () => {
+    const busy = await openInbox("busy");
+
+    // As many writers as an inbox keeps are let in, each as its own PDS would tell of it.
+    for (let writer = 0; writer < WRITERS_AT_MOST; writer++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each writer in turn
+      await expect(
+        told(busy, `did:web:writer-${String(writer)}.test`)
+      ).resolves.toEqual({});
+    }
+
+    // One more is refused, while those it holds write on.
+    const refused = {
+      refused: {
+        status: 403,
+        error: "Forbidden",
+        message: `the inbox holds as many writers as it keeps: ${String(WRITERS_AT_MOST)}`
+      }
+    };
+
+    await expect(told(busy, "did:web:one-more.test")).resolves.toEqual(refused);
+    await expect(told(busy, "did:web:writer-0.test")).resolves.toEqual({});
+
+    // A writer whose repo there is empty again holds no place, and the next is let in.
+    await expect(
+      told(busy, "did:web:writer-1.test", EMPTY_BYTES)
+    ).resolves.toEqual({});
+    await expect(told(busy, "did:web:one-more.test")).resolves.toEqual({});
+    await expect(told(busy, "did:web:and-another.test")).resolves.toEqual(
+      refused
+    );
+  });
+
+  it(claim("inboxes.rate"), async () => {
+    const eager = await openInbox("eager");
+    const [, most, per] = WRITES_AT_MOST[0]!;
+
+    // As many writes of one account in an hour as the venue's inboxes take are let in; the next is refused, saying when to write again.
+    for (let write = 0; write < most; write++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each write in turn
+      await expect(told(eager, "did:web:eager.test")).resolves.toEqual({});
+    }
+
+    await expect(told(eager, "did:web:eager.test")).resolves.toMatchObject({
+      refused: {
+        status: 429,
+        error: "RateLimitExceeded",
+        message: expect.stringContaining(
+          `took ${String(most)} writes of this repo in the last ${per}: write again after `
+        ) as unknown
+      }
+    });
+
+    // The venue's inboxes count them together: the calendar inbox, which takes anyone, refuses the next too. Anyone else writes on.
+    await expect(told(calendar, "did:web:eager.test")).resolves.toMatchObject({
+      refused: { status: 429 }
+    });
+    await expect(told(eager, "did:web:patient.test")).resolves.toEqual({});
+  });
+
+  it(claim("inboxes.other-spaces-closed"), async () => {
+    // A space of the venue's that is no inbox, which its members read and write in.
+    const forum = spaceOf(venue.did, "com.example.forum", "main");
+
+    ok(
+      "the forum",
+      await manage(
+        sandbox,
+        alice,
+        venue.did,
+        forum,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: "com.example.forum",
+          skey: "main",
+          policy: {
+            $type: POLICY,
+            grants: [{ role: "member", read: true, write: true }]
+          }
+        }
+      )
+    );
+
+    // Neither Dave nor Pat, who writes in the calendar inbox, is let write in it, nor in the venue's meta or members space, with the experiment on.
+    for (const person of [dave, pat]) {
+      for (const space of [forum, metaOf(venue.did), membersOf(venue.did)]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        await expect(notify(sandbox, person, space)).resolves.toEqual({
+          status: 403,
+          body: {
+            error: "Forbidden",
+            message: "the repo may not write in this space"
+          }
+        });
+      }
+    }
+
+    // Nor in an inbox once it is closed: the space takes only those its policy lets write, as before, Rita, whom it named, among those it refuses.
+    ok(
+      "closing the applications inbox",
+      await asAlice(applications, CLOSE, { space: applications })
+    );
+    await expect(notify(sandbox, rita, applications)).resolves.toEqual({
+      status: 403,
+      body: {
+        error: "Forbidden",
+        message: "the repo may not write in this space"
+      }
+    });
+  });
+});

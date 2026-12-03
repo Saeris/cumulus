@@ -340,10 +340,11 @@ export const recordIn = (
 /** `person`'s inbox, where groups write their invites to them. */
 export const inboxOf = (did: string): string => spaceOf(did, "org.atgrp.inbox");
 
-/** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. The PDS's answer. */
+/** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. Of `spaceType`, for an inbox of another kind than for invites. The PDS's answer. */
 export const makeInbox = async (
   sandbox: HostReach,
-  person: Account
+  person: Account,
+  spaceType = "org.atgrp.inbox"
 ): Promise<Answer> =>
   answerOf(
     await sandbox.terrarium.fetch(
@@ -354,7 +355,7 @@ export const makeInbox = async (
           authorization: `Bearer ${await session(sandbox, person)}`
         },
         body: JSON.stringify({
-          spaceType: "org.atgrp.inbox",
+          spaceType,
           skey: "self",
           policy: {
             $type: "com.atproto.memberspace.policy",
@@ -432,7 +433,7 @@ export const redeem = async (
 
 // â”€â”€ Reading a group's spaces as any reader does â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/** Every collection the conformance tests read in a group's spaces, of any shape: the host's records are checked against the spec's lexicons, not here. */
+/** Every collection the conformance tests read in a group's spaces, and the experiment's tests in inboxes (`../group-inboxes.spec.ts`), of any shape: the host's records are checked against the spec's lexicons, not here. */
 const COLLECTIONS = [
   "org.atgrp.about",
   "org.atgrp.config",
@@ -447,7 +448,9 @@ const COLLECTIONS = [
   "org.atgrp.invite",
   "com.example.forum.post",
   "com.example.forum.settings",
-  "com.example.forum.pin"
+  "com.example.forum.pin",
+  "com.example.calendar.request",
+  "com.example.calendar.answer"
 ] as const;
 
 const records = COLLECTIONS.map((collection) =>
