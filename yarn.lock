@@ -3476,7 +3476,7 @@ __metadata:
     "@getcirrus/oauth-provider": "npm:0.8.0"
     "@getcirrus/spaces": "npm:0.3.0"
     "@saeris/configs": "npm:^1.7.0"
-    "@saeris/terrarium": "npm:^0.11.0"
+    "@saeris/terrarium": "npm:^0.12.0"
     "@saeris/valicon": "npm:^0.5.0"
     "@types/node": "npm:^26.6.6"
     hono: "npm:^4.13.23"
@@ -3495,9 +3495,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@saeris/terrarium@npm:^0.11.0":
-  version: 0.11.0
-  resolution: "@saeris/terrarium@npm:0.11.0"
+"@saeris/terrarium@npm:^0.12.0":
+  version: 0.12.0
+  resolution: "@saeris/terrarium@npm:0.12.0"
   dependencies:
     "@atcute/car": "npm:6.1.1"
     "@atcute/cbor": "npm:^2.3.8"
@@ -3512,10 +3512,12 @@ __metadata:
     valibot: "npm:^1.5.0"
     ws: "npm:^8.23.0"
   peerDependencies:
-    "@atproto/pds": 0.0.0-spaces-alpha-20261124235736
+    "@atproto/pds": ^0.6.1
+    "@modelcontextprotocol/server": ^2.4.0
     msw: ^3.0.0
     playwright-core: ^1.48.0
     vite: "*"
+    vitest: ^5.0.0
     wrangler: ^4.130.0
   dependenciesMeta:
     better-sqlite3:
@@ -3523,17 +3525,21 @@ __metadata:
   peerDependenciesMeta:
     "@atproto/pds":
       optional: true
+    "@modelcontextprotocol/server":
+      optional: true
     msw:
       optional: true
     playwright-core:
       optional: true
     vite:
       optional: true
+    vitest:
+      optional: true
     wrangler:
       optional: true
   bin:
     terrarium: dist/cli.mjs
-  checksum: 10/68866c4b0f6441569fb2d69a9098167f1d2a6e8b17b33cde50a41460122b632d34b7a377d80ac3bc0fd1852e985a074a2f35a5337ac8df39ca977e0a1dd79e89
+  checksum: 10/09ec70fda5ac6543899a6135f1d12c1de50800d4be1d1cea377b9068db31cd47d478a836e56de17c1c3d4f79f73a24c15a1bcb3961fd8215f9955138d99e9590
   languageName: node
   linkType: hard
 
