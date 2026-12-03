@@ -28,13 +28,9 @@ export type Coverage =
       readonly needs: string;
     };
 
-const OAUTH =
-  "OAuth: the host as the group's authorization server, and its per-write checks";
-const MODERATION =
-  "moderation: labels, the labeler record, the queue and org.atgrp.mod.*";
-/** Labels are a space type's collection the host refuses for now. */
-const NO_LABELS =
-  "com.atproto.label.record, which the space type lists, is refused there until moderation (src/group.ts guard)";
+/** Labels, a collection each space type lists, as the group writes them there. */
+const LABELS =
+  "com.atproto.label.record, which the space type lists, written there as the group by whoever's roles grant it, at a TID, beside its subject (src/group.ts beside) and checked against atproto's lexicon";
 /** How the host reads one of the standard's permission sets for a group's session. */
 const STANDARD_SET =
   "expanded by src/scopes.ts from the spec's own lexicon (spec/upstream), exactly as it lists it: when a role's permissions include it, its holders may write and do what it lists; and as an upper bound when an app signing in as the group asks for it, the app given the parts the approving member's roles grant (src/narrow.ts), under the set's name when they grant all of it";
@@ -43,24 +39,26 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   // Space types
   "org.atgrp.meta": {
     kind: "space type",
-    status: "partial",
-    how: `made at org.atgrp.meta/self with every group by org.atgrp.internal.createGroup (src/group.ts Group.setUp), under an org.atgrp.policy its members read (and anyone, unless the founder asks otherwise), its policy published in it; holds the group's about and config, and whatever other apps' collections its policy grants a role (src/group.ts guard); never made again, nor ended; read with a credential from the group as its authority (src/space-reads.ts). ${NO_LABELS}`,
+    status: "implemented",
+    how: `made at org.atgrp.meta/self with every group by org.atgrp.internal.createGroup (src/group.ts Group.setUp), under an org.atgrp.policy its members read (and anyone, unless the founder asks otherwise), its policy published in it; holds the group's about and config, and whatever other apps' collections its policy grants a role (src/group.ts guard); never made again, nor ended; read with a credential from the group as its authority (src/space-reads.ts). Its labels: ${LABELS}, on its records`,
     evidence: [
       "spaces.meta",
       "spaces.at-least-two",
       "spaces.meta-members-undeletable",
-      "glance.space-meta"
+      "glance.space-meta",
+      "glance.record-label"
     ]
   },
   "org.atgrp.members": {
     kind: "space type",
-    status: "partial",
-    how: `made at org.atgrp.members/self with every group by org.atgrp.internal.createGroup (src/group.ts Group.setUp), under an org.atgrp.policy that lets the member role read it and write their confirmations in it, and nobody else read it (MembersSpaceFixed); holds the group's roles, memberships, rules, labeler and space index, and members' confirmations sync through its writer set; never ended. ${NO_LABELS}`,
+    status: "implemented",
+    how: `made at org.atgrp.members/self with every group by org.atgrp.internal.createGroup (src/group.ts Group.setUp), under an org.atgrp.policy that lets the member role read it and write their confirmations in it, and nobody else read it (MembersSpaceFixed); holds the group's roles, memberships, rules, labeler and space index, and members' confirmations sync through its writer set; never ended. Its labels: ${LABELS}, on its records and on accounts, whose labels it alone holds`,
     evidence: [
       "spaces.members",
       "spaces.at-least-two",
       "spaces.index",
-      "glance.space-members"
+      "glance.space-members",
+      "moderation.account-labels-in-members"
     ]
   },
   "org.atgrp.inbox": {
@@ -113,9 +111,9 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   },
   "org.atgrp.labeler": {
     kind: "record",
-    status: "partial",
-    how: `written in the members space at self by createGroup (the labels the host acts on, every reason, accounts and records), and as the group by whoever's roles grant it, checked against its lexicon; nothing reads what it accepts until there are reports. Needs ${MODERATION}`,
-    evidence: ["spaces.members"]
+    status: "implemented",
+    how: "written in the members space at self by createGroup (the labels the host acts on, every reason, accounts and records), and as the group by whoever's roles grant it, kept at self, never deleted, and checked against its lexicon (src/group.ts face); what it accepts (reasons, kinds of subject, collections) is what org.atgrp.mod.submitReport takes (src/group.ts report), and its definitions are what getGroup answers as `labels`",
+    evidence: ["spaces.members", "moderation.labeler", "glance.record-labeler"]
   },
   "org.atgrp.space": {
     kind: "record",
@@ -245,33 +243,33 @@ export const coverage: Readonly<Record<string, Coverage>> = {
 
   "org.atgrp.mod.submitReport": {
     kind: "method",
-    status: "not yet",
-    needs: MODERATION
+    status: "implemented",
+    how: "POST /xrpc/org.atgrp.mod.submitReport (src/moderating.ts), by the caller's own service auth; its input checked against lexicons/ by Valicon. Of an account in the group (InvalidSubject for one who holds no role) or a record in one of its spaces (InvalidSubject for anything else, a public record among them), by someone who reads the space it is in (a record's own, an account's the members space, where its labels go), for a reason, of a kind and a collection the group's labeler takes, citing a rule only of the group's own: it opens the subject in the group's queue, or reopens it (src/group.ts report, src/moderation.ts)"
   },
   "org.atgrp.mod.submitAppeal": {
     kind: "method",
-    status: "not yet",
-    needs: MODERATION
+    status: "implemented",
+    how: "POST /xrpc/org.atgrp.mod.submitAppeal (src/moderating.ts), by the caller's own service auth, member or not: of their own account or a record of theirs in one of the group's spaces (InvalidSubject otherwise) that bears a label not deleted since, or an ejection (NotAppealable otherwise); it reopens the subject (src/group.ts appeal)"
   },
   "org.atgrp.mod.querySelfHistory": {
     kind: "method",
-    status: "not yet",
-    needs: MODERATION
+    status: "implemented",
+    how: "GET /xrpc/org.atgrp.mod.querySelfHistory (src/moderating.ts), by the caller's own service auth, member or not: what the group did to their account and records in its spaces, or to the one of them named, without reports, tags, notes or who acted (src/group.ts selfHistory, src/moderation.ts eventView)"
   },
   "org.atgrp.mod.querySubjects": {
     kind: "method",
-    status: "not yet",
-    needs: `${MODERATION}; ${OAUTH}`
+    status: "implemented",
+    how: "GET /xrpc/org.atgrp.mod.querySubjects (src/moderating.ts), by a group account session (an app's DPoP token) whose scope holds its rpc: permission and whose approving member holds `mod.read` (or their roles its rpc: permission) at the call, as the spec has it; and, as the reference adds, by a member's own service auth or the console's cookie naming the group. The queue as the group's object keeps it in its SQLite (src/moderation.ts), by status and any of the tags asked, in the order asked"
   },
   "org.atgrp.mod.querySubjectHistory": {
     kind: "method",
-    status: "not yet",
-    needs: `${MODERATION}; ${OAUTH}`
+    status: "implemented",
+    how: "GET /xrpc/org.atgrp.mod.querySubjectHistory (src/moderating.ts), as querySubjects is asked: a subject's history, each event with who did it and any note, a page at a time. Not the reference's `record`, the subject as its index holds it, which cumulus has no index of members' records to answer"
   },
   "org.atgrp.mod.updateSubject": {
     kind: "method",
-    status: "not yet",
-    needs: `${MODERATION}; ${OAUTH}`
+    status: "implemented",
+    how: "POST /xrpc/org.atgrp.mod.updateSubject (src/moderating.ts), as querySubjects is asked but of a member holding `mod.resolve` (or their roles its rpc: permission): a subject's status, a note, and its tags in label value syntax, each kept as an event of the subject's history (SubjectNotFound for a subject never in the queue)"
   },
 
   // Shared definitions
@@ -282,7 +280,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   },
   "org.atgrp.mod.defs": {
     kind: "shared definitions",
-    status: "not yet",
-    needs: MODERATION
+    status: "implemented",
+    how: "its reasonType is what a report and the labeler name; its subjectView and eventView, with each kind of event, are what the moderation methods answer (src/moderation.ts subjectView, eventView), each answer checked against its method's lexicon"
   }
 };

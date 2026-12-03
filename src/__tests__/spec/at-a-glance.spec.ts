@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Account } from "@saeris/terrarium";
 import { isTid } from "@atcute/lexicons/syntax";
+import * as TID from "@atcute/tid";
 import { concrete } from "../../scopes";
 import { asGroup, groupToken } from "../as-group";
 import { groupSession } from "../oauth-app";
@@ -20,6 +21,8 @@ import {
   inboxOf,
   invite,
   inviteRecord,
+  LABEL,
+  labelOn,
   makeGroup,
   makeInbox,
   manage,
@@ -30,6 +33,7 @@ import {
   query,
   readRecord,
   readRepo,
+  recordIn,
   remove,
   requestJoin,
   spaceOf,
@@ -42,7 +46,7 @@ import {
 import { claim } from "./claim";
 
 /**
- * "Spaces, records, and methods: at a glance": the spec's tables of where each record lives, who writes it and at what key, which permissions do what, and what each method needs and does. An app reads a record where the table says it is, so the host must put it there and keep it there; and an app calls a method as the table says, so the host must answer it so. The rows about OAuth sessions, invites, labels and moderation wait in the register.
+ * "Spaces, records, and methods: at a glance": the spec's tables of where each record lives, who writes it and at what key, which permissions do what, and what each method needs and does. An app reads a record where the table says it is, so the host must put it there and keep it there; and an app calls a method as the table says, so the host must answer it so. A row the host fails waits in the register.
  */
 
 const POLICY = "org.atgrp.policy";
@@ -145,7 +149,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     ).resolves.toMatchObject({ collections: ["org.atgrp.declaration"] });
   });
 
-  // ── Space types ────────────────────────────────────────────────────
+  // â”€â”€ Space types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it(claim("glance.space-meta"), async () => {
     // At self, and only there: no second meta space is made, nor found.
@@ -222,7 +226,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     await expect(mayRead(sandbox, members)).resolves.toBe("SpaceNotFound");
   });
 
-  // ── Record types ───────────────────────────────────────────────────
+  // â”€â”€ Record types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it(claim("glance.record-about"), async () => {
     // In meta, by the group, at self alone.
@@ -412,7 +416,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     ).toBeGreaterThanOrEqual(400);
   });
 
-  // ── Permission sets ────────────────────────────────────────────────
+  // â”€â”€ Permission sets â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it(claim("glance.set-manage-basic"), async () => {
     await daveHolds("profiler", ["include:org.atgrp.authManageBasic"]);
@@ -521,7 +525,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     await expect(mayRead(sandbox, space, alice)).resolves.toBe("SpaceDeleted");
   });
 
-  // ── Methods ────────────────────────────────────────────────────────
+  // â”€â”€ Methods â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it(claim("glance.method-request-join"), async () => {
     // Carol, not a member, asks with her own service auth; the request is the host's, kept privately: in none of the group's spaces or its public repo, and listed only to whom may admit.
@@ -611,7 +615,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     ).resolves.toMatchObject({ status: 400 });
   });
 
-  // ── Group account sessions ─────────────────────────────────────────
+  // â”€â”€ Group account sessions â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   const asSet = (...sets: string[]): string[] =>
     ["atproto", ...concrete(sets, group.did)].toSorted();
@@ -719,7 +723,7 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
     );
   });
 
-  // ── Invites ────────────────────────────────────────────────────────
+  // â”€â”€ Invites â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   it(claim("glance.record-invite"), async () => {
     ok("erin's inbox", await makeInbox(sandbox, erin));
@@ -850,5 +854,427 @@ describe('the section "Spaces, records, and methods: at a glance"', () => {
 
       expect(refused.status).toBe(403);
     }
+  });
+
+  // â”€â”€ Moderation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+
+  const MOD = "org.atgrp.mod";
+  const forum = (): string => spaceOf(group.did, "com.example.forum", "main");
+  /** A label on `uri`, written in `space` as the group by `who`'s app: the answer. */
+  const labelAs = async (
+    who: Account,
+    space: string,
+    uri: string,
+    rkey = TID.now()
+  ): Promise<Answer> =>
+    writeAs(sandbox, who, group.did, space, [
+      create(LABEL, rkey, labelOn(uri, "!hide"))
+    ]);
+  /** A post of dave's in the forum, by its URI. */
+  const postKey = TID.now();
+  const daves = (): string =>
+    recordIn(forum(), dave.did, "com.example.forum.post", postKey);
+  /** A session for an app alice signs in as the group, holding the queue's three methods. */
+  const QUEUE = [
+    "atproto",
+    ...["querySubjects", "querySubjectHistory", "updateSubject"].map(
+      (method) => `rpc:${MOD}.${method}?aud=*`
+    )
+  ].join(" ");
+
+  it(claim("glance.record-labeler"), async () => {
+    // In members, by the group, at self alone: its label values and the reports it takes, as alice, a member, reads them.
+    const found = [...(await readRepo(sandbox, members, group.did, alice))]
+      .filter(([path]) => path.startsWith("org.atgrp.labeler/"))
+      .map(([path, value]) => [path.split("/")[1], value] as const);
+
+    expect(found.map(([rkey]) => rkey)).toEqual(["self"]);
+    expectSpecRecord("org.atgrp.labeler", found[0]?.[1]);
+    expect(found[0]?.[1]).toMatchObject({
+      policies: { labelValues: expect.any(Array) },
+      reasonTypes: expect.any(Array)
+    });
+    for (const [space, rkey] of [
+      [members, "second"],
+      [meta, "self"]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each write in turn
+      const refused = await writeAs(sandbox, alice, group.did, space, [
+        create("org.atgrp.labeler", rkey, { policies: { labelValues: [] } })
+      ]);
+
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+    }
+  });
+
+  it(claim("glance.record-label"), async () => {
+    // In any space, by the authority, at a TID, beside its subject: a post in the forum, the group's about in meta, an account in members.
+    for (const [space, uri] of [
+      [forum(), daves()],
+      [meta, recordIn(meta, group.did, "org.atgrp.about", "self")],
+      [members, dave.did]
+    ] as const) {
+      const rkey = TID.now();
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each space in turn
+      await expect(labelAs(alice, space, uri, rkey)).resolves.toMatchObject({
+        status: 200
+      });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(
+        readRecord(sandbox, space, group.did, LABEL, rkey, alice)
+      ).resolves.toMatchObject({ uri });
+    }
+
+    // Not at another key, nor anywhere but its subject's space.
+    await expect(
+      labelAs(alice, forum(), daves(), "first")
+    ).resolves.toMatchObject({ status: 400 });
+    await expect(labelAs(alice, meta, daves())).resolves.toMatchObject({
+      status: 400
+    });
+  });
+
+  it(claim("glance.method-submit-report"), async () => {
+    // Carol, a member reading the forum, reports dave's post there by her own service auth: it opens.
+    const reported = await call(sandbox, carol, `${MOD}.submitReport`, {
+      body: {
+        group: group.did,
+        subject: daves(),
+        reasonType: `${MOD}.defs#reasonSpam`
+      }
+    });
+
+    expectSpecOutput(`${MOD}.submitReport`, reported.body);
+    expect(reported.status).toBe(200);
+
+    const listed = await call(sandbox, alice, `${MOD}.querySubjects`, {
+      params: { group: group.did }
+    });
+
+    expect(listed.body["subjects"]).toContainEqual(
+      expect.objectContaining({ subject: daves(), status: "open" })
+    );
+
+    // Frank, who can't read the forum, may not.
+    await expect(
+      call(sandbox, frank, `${MOD}.submitReport`, {
+        body: {
+          group: group.did,
+          subject: daves(),
+          reasonType: `${MOD}.defs#reasonSpam`
+        }
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidSubject" }
+    });
+  });
+
+  it(claim("glance.method-query-subjects"), async () => {
+    const app = await groupSession(sandbox, alice, group.did, QUEUE);
+    const listed = await asGroup(sandbox, app, `${MOD}.querySubjects`, {});
+
+    expectSpecOutput(`${MOD}.querySubjects`, listed.body);
+    expect(listed.body["subjects"]).toContainEqual(
+      expect.objectContaining({ subject: daves(), reportCount: 1 })
+    );
+
+    // A session without the rpc: permission, which a member who may not read the queue can't give, is refused.
+    await daveHolds("bystander", []);
+
+    const other = await groupSession(sandbox, dave, group.did, QUEUE);
+
+    expect(other.body["scope"]).toBe("atproto");
+    await expect(
+      asGroup(sandbox, other, `${MOD}.querySubjects`, {})
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+  });
+
+  it(claim("glance.method-query-subject-history"), async () => {
+    const app = await groupSession(sandbox, alice, group.did, QUEUE);
+    const history = await asGroup(sandbox, app, `${MOD}.querySubjectHistory`, {
+      params: { subject: daves(), sort: "oldest" }
+    });
+
+    expectSpecOutput(`${MOD}.querySubjectHistory`, history.body);
+    expect(history.body["events"]).toMatchObject([
+      { createdBy: alice.did, event: { $type: `${MOD}.defs#labelEvent` } },
+      { createdBy: carol.did, event: { $type: `${MOD}.defs#reportEvent` } }
+    ]);
+    await expect(
+      asGroup(sandbox, app, `${MOD}.querySubjectHistory`, {
+        params: { subject: `at://${dave.did}/app.bsky.feed.post/${TID.now()}` }
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidSubject" }
+    });
+  });
+
+  it(claim("glance.method-update-subject"), async () => {
+    const app = await groupSession(sandbox, alice, group.did, QUEUE);
+    const updated = await asGroup(sandbox, app, `${MOD}.updateSubject`, {
+      body: {
+        subject: daves(),
+        status: "resolved",
+        note: "Not spam.",
+        addTags: ["reviewed"]
+      }
+    });
+
+    expectSpecOutput(`${MOD}.updateSubject`, updated.body);
+    expect(updated.body).toMatchObject({
+      subject: daves(),
+      status: "resolved",
+      tags: ["reviewed"]
+    });
+
+    // Reopened, and the note kept in the history beside who wrote it.
+    await expect(
+      asGroup(sandbox, app, `${MOD}.updateSubject`, {
+        body: { subject: daves(), status: "open" }
+      })
+    ).resolves.toMatchObject({ body: { status: "open" } });
+    await expect(
+      asGroup(sandbox, app, `${MOD}.querySubjectHistory`, {
+        params: { subject: daves() }
+      })
+    ).resolves.toSatisfy(({ body }: Answer) =>
+      JSON.stringify(body).includes("Not spam.")
+    );
+    // Only what is in the queue.
+    await expect(
+      asGroup(sandbox, app, `${MOD}.updateSubject`, {
+        body: {
+          subject: `${forum()}/${dave.did}/com.example.forum.post/${TID.now()}`
+        }
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "SubjectNotFound" }
+    });
+  });
+
+  it(claim("glance.method-submit-appeal"), async () => {
+    // Dave appeals the label on his own post, by his own service auth: it is resolved, and reopens.
+    await call(sandbox, alice, `${MOD}.updateSubject`, {
+      body: { group: group.did, subject: daves(), status: "resolved" }
+    });
+
+    const appealed = await call(sandbox, dave, `${MOD}.submitAppeal`, {
+      body: { group: group.did, subject: daves(), note: "Mine, and fine." }
+    });
+
+    expectSpecOutput(`${MOD}.submitAppeal`, appealed.body);
+    expect(appealed.status).toBe(200);
+    await expect(
+      call(sandbox, alice, `${MOD}.querySubjects`, {
+        params: { group: group.did, status: "open" }
+      })
+    ).resolves.toSatisfy(({ body }: Answer) =>
+      JSON.stringify(body).includes(daves())
+    );
+
+    // Not one of someone else's; not what was never labelled.
+    await expect(
+      call(sandbox, carol, `${MOD}.submitAppeal`, {
+        body: { group: group.did, subject: daves() }
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidSubject" }
+    });
+    await expect(
+      call(sandbox, carol, `${MOD}.submitAppeal`, {
+        body: { group: group.did, subject: carol.did }
+      })
+    ).resolves.toMatchObject({ status: 400, body: { error: "NotAppealable" } });
+  });
+
+  it(claim("glance.method-query-self-history"), async () => {
+    const own = await call(sandbox, dave, `${MOD}.querySelfHistory`, {
+      params: { group: group.did, sort: "oldest" }
+    });
+
+    expectSpecOutput(`${MOD}.querySelfHistory`, own.body);
+    // The labels on his post and his account, the statuses and his appeal: no report, note, tag, or who acted.
+    expect(
+      (own.body["events"] as { event: { $type: string } }[]).map(
+        ({ event }) => event.$type
+      )
+    ).not.toContain(`${MOD}.defs#reportEvent`);
+    expect(JSON.stringify(own.body)).not.toMatch(
+      /createdBy|Not spam|reviewed|Mine, and fine|tagEvent/u
+    );
+    expect(JSON.stringify(own.body)).toContain(`${MOD}.defs#appealEvent`);
+  });
+
+  it(claim("glance.grant-labels-anywhere"), async () => {
+    // Without it, no label in the forum; with it, in any of the group's spaces.
+    expect((await labelAs(dave, forum(), daves())).status).toBe(403);
+    await daveHolds("labeller", [`space:*?collection=${LABEL}`]);
+
+    for (const [space, uri] of [
+      [forum(), daves()],
+      [meta, recordIn(meta, group.did, "org.atgrp.about", "self")],
+      [members, carol.did]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each space in turn
+      const written = await labelAs(dave, space, uri);
+
+      expect(written.status).toBe(200);
+    }
+  });
+
+  it(claim("glance.set-moderate"), async () => {
+    await daveHolds("warden", ["include:org.atgrp.authModerate"], ["member"]);
+
+    // Labels in meta and members, not in the forum.
+    expect(
+      (
+        await labelAs(
+          dave,
+          meta,
+          recordIn(meta, group.did, "org.atgrp.about", "self")
+        )
+      ).status
+    ).toBe(200);
+    expect((await labelAs(dave, members, carol.did)).status).toBe(200);
+    expect((await labelAs(dave, forum(), daves())).status).toBe(403);
+
+    // Deleting a membership, which ejects: erin, who holds only member. Neither making one nor changing one.
+    await expect(
+      writeAs(sandbox, dave, group.did, members, [
+        remove("org.atgrp.membership", erin.did)
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      writeAs(sandbox, dave, group.did, members, [
+        update(
+          "org.atgrp.membership",
+          carol.did,
+          membership(["member", "warden"])
+        )
+      ])
+    ).resolves.toMatchObject({ status: 403 });
+
+    // The queue's three methods, given to his app by the set's name; not the join requests.
+    const app = await groupSession(
+      sandbox,
+      dave,
+      group.did,
+      "atproto include:org.atgrp.authModerate"
+    );
+
+    expect(scopesIn(app.body)).toEqual(asSet("include:org.atgrp.authModerate"));
+    await expect(
+      asGroup(sandbox, app, `${MOD}.querySubjects`, {})
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      asGroup(sandbox, app, `${MOD}.querySubjectHistory`, {
+        params: { subject: erin.did }
+      })
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { events: [{ event: { $type: `${MOD}.defs#ejectEvent` } }] }
+    });
+    await expect(
+      asGroup(sandbox, app, `${MOD}.updateSubject`, {
+        body: { subject: erin.did, status: "resolved" }
+      })
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      asGroup(sandbox, app, "org.atgrp.listJoinRequests", {})
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+  });
+
+  it(claim("glance.set-manage-admin"), async () => {
+    await daveHolds("chief", ["include:org.atgrp.authManageAdmin"], ["*"]);
+
+    // Everything above: labels in meta and members, ejection, the queue.
+    expect((await labelAs(dave, members, carol.did)).status).toBe(200);
+    expect(
+      (
+        await labelAs(
+          dave,
+          meta,
+          recordIn(meta, group.did, "org.atgrp.about", "self")
+        )
+      ).status
+    ).toBe(200);
+    await expect(
+      call(sandbox, dave, `${MOD}.querySubjects`, {
+        params: { group: group.did }
+      })
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      call(sandbox, dave, "org.atgrp.listJoinRequests", {
+        params: { group: group.did }
+      })
+    ).resolves.toMatchObject({ status: 200 });
+
+    // Plus config in meta; the labeler and roles in members; the meta and members policies.
+    for (const [space, write] of [
+      [meta, update("org.atgrp.config", "self", { joinPolicy: "approval" })],
+      [
+        members,
+        update("org.atgrp.labeler", "self", {
+          policies: { labelValues: ["!hide", "!takedown"] }
+        })
+      ],
+      [members, create("org.atgrp.role", "aide", {})]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each write in turn
+      const written = await writeAs(sandbox, dave, group.did, space, [write]);
+
+      expect(written.status).toBe(200);
+    }
+
+    for (const space of [meta, members]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each space in turn
+      const kept = await readRecord(
+        sandbox,
+        space,
+        group.did,
+        "com.atproto.space.policy",
+        "self",
+        alice
+      );
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      const changed = await manage(
+        sandbox,
+        dave,
+        group.did,
+        space,
+        "com.atproto.space.updateSpace",
+        { space, policy: kept?.["policy"] }
+      );
+
+      expect(changed).toMatchObject({ status: 200 });
+    }
+
+    // And ejecting by deleting a membership: carol.
+    await expect(
+      writeAs(sandbox, dave, group.did, members, [
+        remove("org.atgrp.membership", carol.did)
+      ])
+    ).resolves.toMatchObject({ status: 200 });
+
+    // Not labels or the policy of the group's other spaces.
+    expect((await labelAs(dave, forum(), daves())).status).toBe(403);
+    await expect(
+      manage(
+        sandbox,
+        dave,
+        group.did,
+        forum(),
+        "com.atproto.space.updateSpace",
+        {
+          space: forum(),
+          policy: { $type: POLICY, grants: [] }
+        }
+      )
+    ).resolves.toMatchObject({ status: 403 });
   });
 });

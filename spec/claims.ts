@@ -36,8 +36,6 @@ export type Claim =
   | (Said & { readonly binds: "app" | "pds" });
 
 // What has to exist first, named once so each pending claim says it the same way.
-const MODERATION =
-  "moderation: labels, the labeler record, the queue and the org.atgrp.mod.* methods";
 const MIGRATION = "migration of a group to another host";
 const STATUS = "a group account's status: takedown and deactivation";
 
@@ -673,7 +671,7 @@ export const claims: readonly Claim[] = [
       "The group account authors the group's info, rules, roles, memberships, invites, and labels, and sets each space's policy.",
     clause: "and labels",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("writing.spec.ts")
   },
   {
     id: "writing.group-sets-policy",
@@ -854,9 +852,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Methods for personal actions, such as joining, leaving, or reporting, use service auth from the person's own account instead of a group account session.",
     binds: "host",
-    status: pending(
-      `${MODERATION}: reporting (mod.submitReport); joining and leaving already take service auth alone (at-a-glance.spec.ts)`
-    )
+    status: verified("writing.spec.ts")
   },
 
   // ── Creating a group ────────────────────────────────────────────────
@@ -1003,7 +999,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Each group is also a **moderation service** with moderation authority over all content in the group.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.reports-and-labels",
@@ -1011,14 +1007,16 @@ export const claims: readonly Claim[] = [
     quote:
       "Moderation happens in the normal atproto way: reports come in one side, labels come out the other side.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.submit-report",
     section: MOD,
     quote: "Reports are sent through `org.atgrp.mod.submitReport`.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host also takes a report of a member's record in their public repo (an at:// URI), checked against the members space, where its label would go; cumulus refuses it (InvalidSubject), as the spec has a subject in the group. The reference also limits reports and appeals to 10 in five minutes and 100 a day for each person, across its groups; cumulus has no rate limits yet."
   },
   {
     id: "moderation.labels-beside-subject",
@@ -1026,7 +1024,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Labels are `com.atproto.label.record` records that the group account writes in its own repo, in the same space as their subject.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.label-scope",
@@ -1034,21 +1032,25 @@ export const claims: readonly Claim[] = [
     quote:
       "A label may reference an account or any record in that space, by any author, but not content in another space, so exactly those who can read the subject can read its labels.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host also lets a label in the members space name a member's record in their public repo (an at:// URI), so a moderator can label one post rather than its author; cumulus refuses it, as content in no space of the group's."
   },
   {
     id: "moderation.account-labels-in-members",
     section: MOD,
     quote: "Labels on accounts are published in the `members` space.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host puts an account's label in the members space by its own convention, but takes one in any of the group's spaces, where its takedown reaches only that space; cumulus takes an account's label in the members space alone."
   },
   {
     id: "moderation.delete-negates",
     section: MOD,
     quote: "Deleting a label record negates it.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.takedown",
@@ -1056,7 +1058,9 @@ export const claims: readonly Claim[] = [
     quote:
       "Following the spaces convention, a `!takedown` label removes content from the space.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus has no such index and serves no member's record or a space's files, so it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
   },
   {
     id: "moderation.history",
@@ -1064,7 +1068,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The host keeps a moderation history of label writes and member ejections.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.labeler",
@@ -1072,7 +1076,7 @@ export const claims: readonly Claim[] = [
     quote:
       "The group defines its own label values in a `labeler` record in the `members` space.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.open-or-resolved",
@@ -1080,7 +1084,7 @@ export const claims: readonly Claim[] = [
     quote:
       "In this system, a reported subject is either **open** or **resolved**.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.tags",
@@ -1088,7 +1092,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Moderators can also tag subjects and filter the queue by tag, for example `escalated` for subjects that need another moderator.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.limited-moderators",
@@ -1096,7 +1100,7 @@ export const claims: readonly Claim[] = [
     quote:
       "Moderators may see limited information and take limited action on reports.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.appeal-and-self-history",
@@ -1104,14 +1108,14 @@ export const claims: readonly Claim[] = [
     quote:
       "Accounts can appeal an ejection, or a label on themselves or their records, with `mod.submitAppeal`, which reopens the subject, and see their own moderation history with `mod.querySelfHistory`.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.former-members",
     section: MOD,
     quote: "Both work for former members.",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("moderation.spec.ts")
   },
   {
     id: "moderation.group-account-subject-to-network",
@@ -1302,9 +1306,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.labeler` | members | authority | `self` | The group's label value definitions and accepted report reasons. |",
     binds: "host",
-    status: pending(
-      `${MODERATION}: the labeler is written at self in the members space by the group when it is made, but what it accepts means something only once reports exist`
-    )
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-space",
@@ -1376,7 +1378,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `com.atproto.label.record` | any space | authority | tid | A moderation label written into the space its subject lives in. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.record-invite",
@@ -1432,7 +1434,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authModerate` | labels in `meta` and `members`; deleting `membership` (ejection) | `mod.querySubjects`, `mod.querySubjectHistory`, `mod.updateSubject` |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.set-manage-admin",
@@ -1440,7 +1442,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `org.atgrp.authManageAdmin` | everything above, plus `config` in `meta`; `labeler` and `role` in `members`; the `meta` and `members` policies | everything above |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.grant-labels-anywhere",
@@ -1448,7 +1450,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| Write labels in any group space | `space:*?collection=com.atproto.label.record` |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.grant-update-policies",
@@ -1493,7 +1495,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.querySubjects` | group account session | `rpc:` permission | Lists the moderation queue, which the host stores privately. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The reference host also answers it for a member calling with service auth, naming the group in a `group` parameter its lexicon adds; cumulus does too."
   },
   {
     id: "glance.method-query-subject-history",
@@ -1501,7 +1505,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.querySubjectHistory` | group account session | `rpc:` permission | Returns a subject's moderation history, which the host stores privately. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The reference host also answers it for a member calling with service auth, naming the group in a `group` parameter its lexicon adds, as cumulus does; and adds `record`, a record subject as its index holds it, which cumulus, having no index of members' records, doesn't answer."
   },
   {
     id: "glance.method-update-subject",
@@ -1509,7 +1515,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.updateSubject` | group account session | `rpc:` permission | Reopens or resolves a subject, or changes its tags, in the host's private moderation records, optionally with a note. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The reference host also answers it for a member calling with service auth, naming the group in a `group` input its lexicon adds; cumulus does too."
   },
   {
     id: "glance.method-request-join",
@@ -1552,7 +1560,7 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.submitReport` | member service auth | access to the subject's space | Opens or reopens a subject in the host's private moderation records. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   },
   {
     id: "glance.method-submit-appeal",
@@ -1560,7 +1568,9 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.submitAppeal` | service auth | subject is the caller or their record | Appeals a label or ejection, reopening the subject. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The reference host also takes an appeal of a label on a record in the caller's public repo; cumulus labels nothing outside the group's spaces, so has none to appeal."
   },
   {
     id: "glance.method-query-self-history",
@@ -1568,6 +1578,6 @@ export const claims: readonly Claim[] = [
     quote:
       "| `mod.querySelfHistory` | service auth | — | Returns the caller's own moderation history, without reports, notes, tags, or who acted. |",
     binds: "host",
-    status: pending(MODERATION)
+    status: verified("at-a-glance.spec.ts")
   }
 ];

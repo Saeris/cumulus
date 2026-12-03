@@ -69,7 +69,7 @@ describe("cumulus's working copy of each spec lexicon", () => {
         .filter(([, found]) => found!.length > 0)
     );
 
-    // The reference host's own, copied with its lexicons: its org.atgrp.internal.* methods in the permission sets, a group named by a member's service auth, the `actor` views its console shows, a bot flag on a role, and the errors it names.
+    // The reference host's own, copied with its lexicons: its org.atgrp.internal.* methods in the permission sets, a group named by a member's service auth, the `actor` views its console shows, the record a moderator reviews beside a subject's history (which cumulus doesn't answer, having no index of members' records), a bot flag on a role, and the errors it names.
     expect(additions).toEqual({
       "org.atgrp.authManageAdmin": [
         "org.atgrp.authManageAdmin#main.permissions: adds the lxm org.atgrp.internal.listInvites",
@@ -97,6 +97,16 @@ describe("cumulus's working copy of each spec lexicon", () => {
       "org.atgrp.mod.defs": [
         "org.atgrp.mod.defs#subjectView.actor: adds an optional property",
         "org.atgrp.mod.defs#eventView.creator: adds an optional property"
+      ],
+      "org.atgrp.mod.querySubjectHistory": [
+        "org.atgrp.mod.querySubjectHistory#main.parameters.group: adds an optional property",
+        "org.atgrp.mod.querySubjectHistory#main.output.schema.record: adds an optional property"
+      ],
+      "org.atgrp.mod.querySubjects": [
+        "org.atgrp.mod.querySubjects#main.parameters.group: adds an optional property"
+      ],
+      "org.atgrp.mod.updateSubject": [
+        "org.atgrp.mod.updateSubject#main.input.schema.group: adds an optional property"
       ],
       "org.atgrp.role": [
         "org.atgrp.role#main.record.bot: adds an optional property"

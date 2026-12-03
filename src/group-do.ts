@@ -59,6 +59,7 @@ import { concrete, type OtherSet } from "./scopes";
 import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
+import { Moderation } from "./moderation";
 import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
 import { answer, answerNow, XrpcError, type Answer } from "./xrpc";
 
@@ -128,7 +129,8 @@ export class GroupDO extends DurableObject<Env> {
       new Invites(ctx.storage.sql),
       (commit) => {
         this.#oweAuthority(commit);
-      }
+      },
+      new Moderation(ctx.storage.sql)
     );
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
@@ -1327,6 +1329,66 @@ export class GroupDO extends DurableObject<Env> {
 
       return undefined;
     });
+  }
+
+  /** `me`'s report, into the queue, as `Group.report` has it. */
+  report(
+    me: string,
+    asked: Parameters<Group["report"]>[1]
+  ): Answer<ReturnType<Group["report"]>> {
+    return answerNow(() => this.#group.report(me, asked));
+  }
+
+  /** `me`'s appeal, into the queue, as `Group.appeal` has it. */
+  appeal(
+    me: string,
+    asked: Parameters<Group["appeal"]>[1]
+  ): Answer<ReturnType<Group["appeal"]>> {
+    return answerNow(() => this.#group.appeal(me, asked));
+  }
+
+  /** What the group did to `me` and their records, as `Group.selfHistory` has it. */
+  selfHistory(
+    me: string,
+    asked: Parameters<Group["selfHistory"]>[1]
+  ): Answer<ReturnType<Group["selfHistory"]>> {
+    return answerNow(() => this.#group.selfHistory(me, asked));
+  }
+
+  /** The queue, for `by`, as `Group.querySubjects` has it. */
+  querySubjects(
+    by: string,
+    asked: Parameters<Group["querySubjects"]>[1],
+    serviceDid: string
+  ): Answer<ReturnType<Group["querySubjects"]>> {
+    return answerNow(() =>
+      this.#group.querySubjects(by, asked, (aud) => forHost(serviceDid, aud))
+    );
+  }
+
+  /** A subject's history, for `by`, as `Group.subjectHistory` has it. */
+  subjectHistory(
+    by: string,
+    subject: string,
+    asked: Parameters<Group["subjectHistory"]>[2],
+    serviceDid: string
+  ): Answer<ReturnType<Group["subjectHistory"]>> {
+    return answerNow(() =>
+      this.#group.subjectHistory(by, subject, asked, (aud) =>
+        forHost(serviceDid, aud)
+      )
+    );
+  }
+
+  /** A subject changed by `by`, as `Group.updateSubject` has it. */
+  updateSubject(
+    by: string,
+    asked: Parameters<Group["updateSubject"]>[1],
+    serviceDid: string
+  ): Answer<ReturnType<Group["updateSubject"]>> {
+    return answerNow(() =>
+      this.#group.updateSubject(by, asked, (aud) => forHost(serviceDid, aud))
+    );
   }
 
   async ensure(): Promise<Answer<undefined>> {

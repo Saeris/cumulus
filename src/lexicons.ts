@@ -27,6 +27,12 @@ import leaveGroup from "../lexicons/org/atgrp/leaveGroup.json";
 import listJoinRequests from "../lexicons/org/atgrp/listJoinRequests.json";
 import membership from "../lexicons/org/atgrp/membership.json";
 import modDefs from "../lexicons/org/atgrp/mod/defs.json";
+import querySelfHistory from "../lexicons/org/atgrp/mod/querySelfHistory.json";
+import querySubjectHistory from "../lexicons/org/atgrp/mod/querySubjectHistory.json";
+import querySubjects from "../lexicons/org/atgrp/mod/querySubjects.json";
+import submitAppeal from "../lexicons/org/atgrp/mod/submitAppeal.json";
+import submitReport from "../lexicons/org/atgrp/mod/submitReport.json";
+import updateSubject from "../lexicons/org/atgrp/mod/updateSubject.json";
 import policy from "../lexicons/org/atgrp/policy.json";
 import requestJoin from "../lexicons/org/atgrp/requestJoin.json";
 import role from "../lexicons/org/atgrp/role.json";
@@ -149,11 +155,17 @@ const DOCS = [
   membership,
   modDefs,
   policy,
+  querySelfHistory,
+  querySubjectHistory,
+  querySubjects,
   requestJoin,
   role,
   rule,
   space,
-  strongRef
+  strongRef,
+  submitAppeal,
+  submitReport,
+  updateSubject
 ];
 
 export const lexicons = compileLexicons(DOCS);
@@ -297,10 +309,13 @@ export const checkParams = (
 };
 
 /**
- * Refuses a record of one of the group's own collections (`org.atgrp.*`) that is not what its lexicon describes; a record of any other collection, or of one of ours with no lexicon here, passes unread, as the reference has it.
+ * Refuses a record of one of the group's own collections (`org.atgrp.*`), or a label the group writes (`com.atproto.label.record`), that is not what its lexicon describes; a record of any other collection, or of one of ours with no lexicon here, passes unread, as the reference has it.
  */
 export const checkRecord = (collection: string, record: unknown): void => {
-  if (!collection.startsWith("org.atgrp.")) {
+  if (
+    !collection.startsWith("org.atgrp.") &&
+    collection !== "com.atproto.label.record"
+  ) {
     return;
   }
 

@@ -1,4 +1,5 @@
 // oxlint-disable vitest/valid-title -- each test is titled by the claim it verifies, from spec/claims.ts
+import * as TID from "@atcute/tid";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { chromium } from "playwright-core";
@@ -12,6 +13,8 @@ import {
   create,
   inboxOf,
   inviteRecord,
+  LABEL,
+  labelOn,
   makeGroup,
   makeInbox,
   manage,
@@ -20,6 +23,7 @@ import {
   metaOf,
   readRecord,
   readRepo,
+  recordIn,
   requestJoin,
   spaceOf,
   update,
@@ -36,6 +40,7 @@ import { claim } from "./claim";
 const POLICY = "org.atgrp.policy";
 const ROLE = "org.atgrp.role";
 const RULE = "org.atgrp.rule";
+const POST = "com.example.forum.post";
 
 /** Fails the setting up of a file's group unless `answer` is a success. */
 const ok = ({ status, body }: { status: number; body: unknown }): void => {
@@ -239,6 +244,82 @@ describe('the section "Writing as the Group Account"', () => {
     );
     expectSpecRecord("org.atgrp.invite", record);
     expect(record).toMatchObject({ message: "Join the council." });
+  });
+
+  it(claim("writing.group-authors-labels"), async () => {
+    // An app signed in as the group, approved by alice, labelling a post of dave's in the forum.
+    const session = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      `atproto space:com.example.forum?collection=${LABEL}&action=create`
+    );
+    const subject = recordIn(forum(), dave.did, POST, TID.now());
+    const written = await asGroup(
+      sandbox,
+      session,
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: group.did,
+          space: forum(),
+          collection: LABEL,
+          record: { $type: LABEL, ...labelOn(subject, "!hide") }
+        }
+      }
+    );
+    const uri = String(written.body["uri"]);
+
+    expect(written.status).toBe(200);
+    // The label is the group's own record, in the group's repo in the forum, which dave reads there.
+    expect(uri.startsWith(`${forum()}/${group.did}/${LABEL}/`)).toBe(true);
+    await expect(
+      readRecord(
+        sandbox,
+        forum(),
+        group.did,
+        LABEL,
+        uri.split("/").pop() ?? "",
+        dave
+      )
+    ).resolves.toMatchObject({ $type: LABEL, uri: subject, val: "!hide" });
+  });
+
+  it(claim("writing.personal-actions-service-auth"), async () => {
+    const subject = recordIn(forum(), dave.did, POST, TID.now());
+    const asked = [
+      ["org.atgrp.requestJoin", { group: group.did }],
+      [
+        "org.atgrp.mod.submitReport",
+        {
+          group: group.did,
+          subject,
+          reasonType: "org.atgrp.mod.defs#reasonSpam"
+        }
+      ],
+      ["org.atgrp.leaveGroup", { group: group.did }]
+    ] as const;
+
+    // Gwen, invited, joins, reports dave's post and leaves, each by service auth from her own PDS.
+    for (const [lxm, body] of asked) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      const done = await asMember(sandbox, gwen, lxm, { body });
+
+      expect(done.status).toBe(200);
+    }
+
+    // A group account session does none of them: they are a person's own.
+    const session = await groupSession(sandbox, alice, group.did, "atproto");
+
+    for (const [lxm, body] of asked) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      const refused = await asGroup(sandbox, session, lxm, { body });
+
+      expect(refused).toMatchObject({
+        status: 401,
+        body: { error: "AuthMissing" }
+      });
+    }
   });
 
   it(claim("writing.group-sets-policy"), async () => {

@@ -42,6 +42,14 @@ import {
   signedIn,
   type Asking
 } from "./membership";
+import {
+  querySelfHistory,
+  querySubjectHistory,
+  querySubjects,
+  submitAppeal,
+  submitReport,
+  updateSubject
+} from "./moderating";
 import { recordJson } from "./repo/records";
 import {
   repoApplyWrites,
@@ -514,6 +522,30 @@ const queries: Readonly<Record<string, Method>> = {
         asking(c, config),
         queryOf(c, "org.atgrp.listJoinRequests")
       )
+    ),
+
+  "org.atgrp.mod.querySubjects": async (c, config) =>
+    c.json(
+      await querySubjects(
+        asking(c, config),
+        queryOf(c, "org.atgrp.mod.querySubjects")
+      )
+    ),
+
+  "org.atgrp.mod.querySubjectHistory": async (c, config) =>
+    c.json(
+      await querySubjectHistory(
+        asking(c, config),
+        queryOf(c, "org.atgrp.mod.querySubjectHistory")
+      )
+    ),
+
+  "org.atgrp.mod.querySelfHistory": async (c, config) =>
+    c.json(
+      await querySelfHistory(
+        asking(c, config),
+        queryOf(c, "org.atgrp.mod.querySelfHistory")
+      )
     )
 };
 
@@ -573,6 +605,15 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.denyJoinRequest": async (c, config) =>
     c.json(await denyJoinRequest(asking(c, config), await input(c))),
+
+  "org.atgrp.mod.submitReport": async (c, config) =>
+    c.json(await submitReport(asking(c, config), await input(c))),
+
+  "org.atgrp.mod.submitAppeal": async (c, config) =>
+    c.json(await submitAppeal(asking(c, config), await input(c))),
+
+  "org.atgrp.mod.updateSubject": async (c, config) =>
+    c.json(await updateSubject(asking(c, config), await input(c))),
 
   "com.atproto.space.createRecord": async (c, config) =>
     c.json(

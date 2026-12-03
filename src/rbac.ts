@@ -447,6 +447,19 @@ export const writesIn = (
   );
 };
 
+/** Whether a holder of `roles` may `op` (`update`, `delete`) `space` itself by their roles' permissions across the group, each of the group's permission sets as the permissions it lists: `authManageAdmin` updates the meta and members spaces. A space's policy may grant more there. */
+export const managesIn = (
+  granted: readonly Grant[],
+  roles: readonly string[],
+  group: string,
+  space: SpaceAt,
+  op: string
+): boolean =>
+  new Permissions(concrete(theirs(granted, roles), group), group).manages(
+    space,
+    op
+  );
+
 /** The writes of labels a holder of `roles` may make as `group` in `space` by their roles' permissions across the group. */
 export const labelWrites = (
   granted: readonly Grant[],

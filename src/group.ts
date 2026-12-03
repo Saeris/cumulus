@@ -33,6 +33,7 @@ import {
   grants,
   labelWrites,
   labelWritesIn,
+  managesIn,
   mayWrite,
   membersSpace,
   metaSpace,
@@ -73,6 +74,16 @@ import {
   type Invite,
   type Invites
 } from "./invites";
+import {
+  accountOf,
+  eventView,
+  isTag,
+  subjectOf,
+  subjectView,
+  type Moderation,
+  type ModEvent,
+  type Subject
+} from "./moderation";
 import { invalid, XrpcError } from "./xrpc";
 
 /** The kinds of image a group's avatar may be, and the most it may be, as its about record's lexicon has it. */
@@ -365,7 +376,37 @@ const base = (group: string, handle: string): Record<string, unknown> => ({
 });
 
 /**
- * Refuses a write the host would not keep, of the group's own meta or members space: in the meta space, of the group's own collections, its about record and config (and whatever the space's policy lets a role write of other apps' collections); in the members space, its rules, labeler, roles and memberships; never a space's published policy, nor the group's index of its spaces, which change only through the host's own methods. Labels come with moderation, which this host doesn't have yet.
+ * Refuses a label the group would write in `space` other than beside its subject, as the spec has it: at a TID, about a record in that same space (by any author), or about an account, whose labels are published in the members space alone. So exactly those who read what it labels read the label, and nothing in another space, or outside the group's spaces, is labelled from here.
+ */
+const beside = (group: string, space: string, write: Made): void => {
+  if (!isTid(write.rkey)) {
+    throw invalid("a label is kept at a TID");
+  }
+
+  if (write.action === "delete") {
+    return;
+  }
+
+  const uri = field(write.value, "uri");
+  const subject = typeof uri === "string" ? subjectOf(group, uri) : undefined;
+
+  if (subject?.kind === "account" && space !== membersSpace(group)) {
+    throw invalid("a label on an account is written in the members space");
+  }
+
+  if (subject?.kind === "record" && subject.space !== space) {
+    throw invalid("a label on a record is written in the record's own space");
+  }
+
+  if (subject === undefined) {
+    throw invalid(
+      "a label's uri is an account's DID, or a record's in the space it is written in"
+    );
+  }
+};
+
+/**
+ * Refuses a write the host would not keep, of the group's own meta or members space: in the meta space, of the group's own collections, its about record and config (and whatever the space's policy lets a role write of other apps' collections); in the members space, its rules, labeler, roles and memberships; never a space's published policy, nor the group's index of its spaces, which change only through the host's own methods. A label, in any of its spaces, only beside what it labels.
  */
 const guard = (
   group: string,
@@ -392,9 +433,8 @@ const guard = (
     }
 
     if (write.collection === LABEL) {
-      throw invalid(
-        "labels are not written here yet: they come with the host's moderation"
-      );
+      beside(group, space, write);
+      continue;
     }
 
     if (
@@ -481,6 +521,27 @@ const escalates = (
   }
 };
 
+/** `uri` as a subject of `group`'s, or `InvalidSubject`. */
+const subjectIn = (group: string, uri: string): Subject => {
+  const found = subjectOf(group, uri);
+
+  if (found === undefined) {
+    throw bad(
+      "InvalidSubject",
+      "not an account, nor a record in one of this group's spaces"
+    );
+  }
+
+  return found;
+};
+
+/** Whether `subject`, of `group`'s, is `me`'s: my account, or a record I wrote in one of its spaces. */
+const owns = (group: string, me: string, subject: string): boolean => {
+  const found = subjectOf(group, subject);
+
+  return found !== undefined && accountOf(found) === me;
+};
+
 /** A group as the approval page shows it: `getAuthorization`'s `group`. */
 export interface Offered {
   readonly did: string;
@@ -498,15 +559,17 @@ export class Group {
   readonly #putOut: (member: string) => void;
   readonly #invites: Invites;
   readonly #owe: (commit: SpaceCommit) => void;
+  readonly #moderation: Moderation;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue. */
   constructor(
     repo: Repo,
     spaces: Spaces,
     transaction: <T>(run: () => T) => T,
     putOut: (member: string) => void,
     invites: Invites,
-    owe: (commit: SpaceCommit) => void
+    owe: (commit: SpaceCommit) => void,
+    moderation: Moderation
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -514,6 +577,7 @@ export class Group {
     this.#putOut = putOut;
     this.#invites = invites;
     this.#owe = owe;
+    this.#moderation = moderation;
   }
 
   /** The group's DID and handle: a group here, made whole, or `GroupNotFound`. */
@@ -604,11 +668,13 @@ export class Group {
     }
 
     const roles = this.roles(account.did, member);
+    const granted = this.grants(account.did);
     const action = op === "update" ? "space.configure" : "space.delete";
 
     return (
-      actionsFor(this.grants(account.did), roles).includes(action) ||
-      policy.manages(roles, op)
+      actionsFor(granted, roles).includes(action) ||
+      policy.manages(roles, op) ||
+      managesIn(granted, roles, account.did, policy.space, op)
     );
   }
 
@@ -827,6 +893,7 @@ export class Group {
   forget(): void {
     this.#transaction(() => {
       this.#invites.forgetAll();
+      this.#moderation.forget();
       this.#spaces.forget();
       this.#repo.forget();
     });
@@ -846,9 +913,9 @@ export class Group {
   }
 
   /**
-   * Makes `writes` in the group's `space` as the group, as `member` may: each as far as their roles reach, as the reference's token writes are asked once the token's own scope allows them (that part is the next slice's); then the host's rules for what it keeps. In the members space, what a write means is done too: a membership made or changed decides the member's request and prunes the writer set to their roles; one deleted puts them out of every space's writer set and out of the index of members.
+   * Makes `writes` in the group's `space` as the group, as `member` may: each as far as their roles reach, as the reference's token writes are asked once the token's own scope allows them (that part is the next slice's); then the host's rules for what it keeps. In the members space, what a write means is done too: a membership made or changed decides the member's request and prunes the writer set to their roles; one deleted puts them out of every space's writer set and out of the index of members. Each label written or deleted, and each member put out by someone else, goes in the moderation history as the member's act.
    *
-   * Not yet: the group's activity log, labels and the moderation queue, and ending a member's credentials, app passwords and apps when they are put out, each of which comes with what it belongs to.
+   * Not yet: the group's activity log, and ending a member's credentials, app passwords and apps when they are put out, each of which comes with what it belongs to.
    */
   async writeAs(
     member: string,
@@ -889,8 +956,22 @@ export class Group {
       return [];
     }
 
+    // The labels a write deletes, as they were: what the history says was taken back.
+    const going = new Map<string, JsonValue>();
+
     return this.#write(group, space, asked, {
       allow: (made) => {
+        for (const write of made) {
+          const label =
+            write.collection === LABEL && write.action === "delete"
+              ? this.record(space, LABEL, write.rkey)
+              : undefined;
+
+          if (label !== undefined) {
+            going.set(write.rkey, label);
+          }
+        }
+
         // What the token's scope holds first, as the reference asks it; then what the member's roles hold now.
         for (const write of permissions === undefined ? [] : made) {
           if (!permissions?.space(at, write.collection, write.action)) {
@@ -956,6 +1037,30 @@ export class Group {
         }
       },
       meaning: (made) => {
+        const now = Date.now();
+
+        // Each label written or taken back, and each ejection, kept in the moderation history as the member's act.
+        for (const write of made.filter((one) => one.collection === LABEL)) {
+          const label =
+            write.action === "delete" ? going.get(write.rkey) : write.value;
+          const text = (key: string): string | undefined => {
+            const value = field(label, key);
+
+            return typeof value === "string" ? value : undefined;
+          };
+
+          if (label !== undefined) {
+            this.#moderation.moderate(text("uri") ?? "", {
+              kind: write.action === "delete" ? "negate" : "label",
+              actor: member,
+              cid: text("cid"),
+              val: text("val"),
+              uri: `${space}/${group}/${LABEL}/${write.rkey}`,
+              createdAt: now
+            });
+          }
+        }
+
         if (!members) {
           return;
         }
@@ -966,6 +1071,15 @@ export class Group {
           const did = rkeyDid(write.rkey);
 
           if (write.action === "delete") {
+            // Put out by someone else: one leaving of their own accord is no ejection.
+            if (did !== member) {
+              this.#moderation.moderate(did, {
+                kind: "eject",
+                actor: member,
+                createdAt: now
+              });
+            }
+
             this.#putOut(did);
             this.#pruneWriter(group, did, true);
           } else {
@@ -999,7 +1113,10 @@ export class Group {
       ] as const
     )
       .filter(
-        ([op, action]) => actions.includes(action) || policy.manages(roles, op)
+        ([op, action]) =>
+          actions.includes(action) ||
+          policy.manages(roles, op) ||
+          managesIn(this.grants(group), roles, group, policy.space, op)
       )
       .map(([op]) => op);
   }
@@ -1125,7 +1242,10 @@ export class Group {
       const manages = managing(actions);
 
       for (const op of ["update", "delete"]) {
-        if (policy.manages(roles, op)) {
+        if (
+          policy.manages(roles, op) ||
+          managesIn(granted, roles, group, policy.space, op)
+        ) {
           manages.add(op);
         }
       }
@@ -2058,6 +2178,275 @@ export class Group {
     this.#transaction(() => {
       this.#spaces.recordWriter(space, repo, rev, data);
     });
+  }
+
+  // ── Moderation ─────────────────────────────────────────────────────
+
+  /** Keeps `event` on `subject` in the queue, in one transaction. */
+  #moderate(subject: string, event: ModEvent): number {
+    return this.#transaction(() => this.#moderation.moderate(subject, event));
+  }
+
+  /** Refuses `by` unless they may call `lxm`, one of the queue's methods: by the action it asks (`mod.read`, `mod.resolve`) or their roles' `rpc:` permission for it. */
+  #moderator(
+    group: string,
+    by: string,
+    lxm: string,
+    ours: (aud: string) => boolean
+  ): void {
+    if (!this.#mayCall(group, by, lxm, ours)) {
+      throw forbidden(`missing ${ASKS.get(lxm) ?? lxm}`);
+    }
+  }
+
+  /**
+   * A report from `me` into the queue, as `org.atgrp.mod.submitReport` has it: of an account in the group or a record in one of its spaces, by someone who may read the space it is in (a record's own; an account's, the members space, where its labels go), for a reason, of a kind and a collection the group's labeler takes. It opens the subject, or reopens it. Its event.
+   */
+  report(
+    me: string,
+    asked: {
+      readonly subject: string;
+      readonly cid?: string | undefined;
+      readonly reasonType: string;
+      readonly reason?: string | undefined;
+      readonly rule?: string | undefined;
+    }
+  ): { eventId: string; createdAt: string } {
+    const { did: group } = this.#group();
+    const members = membersSpace(group);
+    const subject = subjectIn(group, asked.subject);
+
+    // A rule is cited by its URI: one of the group's, in its members space.
+    if (
+      asked.rule !== undefined &&
+      !asked.rule.startsWith(`${members}/${group}/${collection("rule")}/`)
+    ) {
+      throw invalid("rule is one of the group's rules, in its members space");
+    }
+
+    const accepts = this.record(members, collection("labeler"), "self");
+    const takes = (key: string, value: string): boolean => {
+      const listed = field(accepts, key);
+
+      return !Array.isArray(listed) || listed.includes(value);
+    };
+
+    if (!takes("reasonTypes", asked.reasonType)) {
+      throw invalid(`the group takes no reports of ${asked.reasonType}`);
+    }
+
+    if (
+      !takes("subjectTypes", subject.kind) ||
+      (subject.kind === "record" &&
+        !takes("subjectCollections", subject.collection))
+    ) {
+      throw bad("InvalidSubject", "the group takes no reports of this kind");
+    }
+
+    if (
+      subject.kind === "account" &&
+      this.roles(group, subject.did).length === 0
+    ) {
+      throw bad("InvalidSubject", "not a member of this group");
+    }
+
+    const space = subject.kind === "record" ? subject.space : members;
+
+    if (this.policy(space) === undefined) {
+      throw bad("InvalidSubject", "not in a space of this group's");
+    }
+
+    if (!this.reads(space, me)) {
+      throw bad("InvalidSubject", "not in a space you can read");
+    }
+
+    const now = Date.now();
+    const seq = this.#moderate(asked.subject, {
+      kind: "report",
+      actor: me,
+      cid: subject.kind === "record" ? asked.cid : undefined,
+      reasonType: asked.reasonType,
+      reason: asked.reason,
+      rule: asked.rule,
+      createdAt: now
+    });
+
+    return { eventId: String(seq), createdAt: new Date(now).toISOString() };
+  }
+
+  /**
+   * An appeal from `me`, as `org.atgrp.mod.submitAppeal` has it: of a label on their account or a record of theirs, not deleted since, or of their ejection; whether or not they are still a member, and whatever they may read. It reopens the subject. Its event.
+   */
+  appeal(
+    me: string,
+    asked: { readonly subject: string; readonly note?: string | undefined }
+  ): { eventId: string; createdAt: string } {
+    const { did: group } = this.#group();
+
+    if (!owns(group, me, asked.subject)) {
+      throw bad("InvalidSubject", "not your account, nor a record of yours");
+    }
+
+    if (!this.#moderation.appealable(asked.subject)) {
+      throw bad(
+        "NotAppealable",
+        "the group has neither labelled nor ejected it"
+      );
+    }
+
+    const now = Date.now();
+    const seq = this.#moderate(asked.subject, {
+      kind: "appeal",
+      actor: me,
+      note: asked.note,
+      createdAt: now
+    });
+
+    return { eventId: String(seq), createdAt: new Date(now).toISOString() };
+  }
+
+  /**
+   * What the group did to `me`'s account and records, or to the one of them asked, as `org.atgrp.mod.querySelfHistory` has it: no report, tag or note, nor who did it. Theirs to read though they have left the group.
+   */
+  selfHistory(
+    me: string,
+    asked: {
+      readonly subject: string | undefined;
+      readonly newest: boolean;
+      readonly after: number | undefined;
+      readonly limit: number;
+    }
+  ): { events: unknown[]; cursor?: string } {
+    const { did: group } = this.#group();
+
+    if (asked.subject !== undefined && !owns(group, me, asked.subject)) {
+      throw bad("InvalidSubject", "not your account, nor a record of yours");
+    }
+
+    const events = this.#moderation.ownEvents(
+      asked.subject === undefined
+        ? this.#moderation.subjectsOf(group, me)
+        : [asked.subject],
+      asked
+    );
+    const last = events.at(-1);
+
+    return {
+      events: events.map((event) => eventView(event, false)),
+      ...(last !== undefined &&
+        events.length === asked.limit && { cursor: String(last.seq) })
+    };
+  }
+
+  /** The queue, as `org.atgrp.mod.querySubjects` has it, for `by`, who may read it. */
+  querySubjects(
+    by: string,
+    asked: Parameters<Moderation["subjects"]>[0],
+    ours: (aud: string) => boolean
+  ): { subjects: Array<Record<string, unknown>>; cursor?: string } {
+    const { did: group } = this.#group();
+
+    this.#moderator(group, by, `${NS}.mod.querySubjects`, ours);
+
+    const subjects = this.#moderation.subjects(asked);
+    const last = subjects.at(-1);
+
+    return {
+      subjects: subjects.map(subjectView),
+      ...(last !== undefined &&
+        subjects.length === asked.limit && {
+          cursor: `${String(asked.sort === "updated" ? last.updatedAt : last.createdAt)}:${last.subject}`
+        })
+    };
+  }
+
+  /** What happened to `subject`, as `org.atgrp.mod.querySubjectHistory` has it, for `by`, who may read the queue: with who did each thing, and any note. */
+  subjectHistory(
+    by: string,
+    subject: string,
+    asked: Parameters<Moderation["events"]>[1],
+    ours: (aud: string) => boolean
+  ): { events: Array<Record<string, unknown>>; cursor?: string } {
+    const { did: group } = this.#group();
+
+    this.#moderator(group, by, `${NS}.mod.querySubjectHistory`, ours);
+    subjectIn(group, subject);
+
+    const events = this.#moderation.events(subject, asked);
+    const last = events.at(-1);
+
+    return {
+      events: events.map((event) => eventView(event, true)),
+      ...(last !== undefined &&
+        events.length === asked.limit && { cursor: String(last.seq) })
+    };
+  }
+
+  /**
+   * Changes a subject in the queue, as `org.atgrp.mod.updateSubject` has it, for `by`, who may resolve: its status (reopening or resolving it) or a note beside it, a status event, the status unchanged unless asked; and its tags, in label value syntax, a tag event. The subject as it is then.
+   */
+  updateSubject(
+    by: string,
+    asked: {
+      readonly subject: string;
+      readonly cid?: string | undefined;
+      readonly status?: "open" | "resolved" | undefined;
+      readonly note?: string | undefined;
+      readonly addTags: readonly string[];
+      readonly removeTags: readonly string[];
+    },
+    ours: (aud: string) => boolean
+  ): Record<string, unknown> {
+    const { did: group } = this.#group();
+
+    this.#moderator(group, by, `${NS}.mod.updateSubject`, ours);
+
+    const subject = subjectIn(group, asked.subject);
+
+    for (const [key, tags] of [
+      ["addTags", asked.addTags],
+      ["removeTags", asked.removeTags]
+    ] as const) {
+      const wrong = tags.find((tag) => !isTag(tag));
+
+      if (wrong !== undefined) {
+        throw invalid(`${key}: ${wrong} is not lowercase letters and hyphens`);
+      }
+    }
+
+    const found = this.#moderation.subject(asked.subject);
+
+    if (found === undefined) {
+      throw bad("SubjectNotFound", "the subject has never been reported");
+    }
+
+    const at = {
+      actor: by,
+      cid: subject.kind === "record" ? asked.cid : undefined,
+      createdAt: Date.now()
+    };
+
+    this.#transaction(() => {
+      if (asked.status !== undefined || asked.note !== undefined) {
+        this.#moderation.moderate(asked.subject, {
+          ...at,
+          kind: "status",
+          status: asked.status ?? found.status,
+          note: asked.note
+        });
+      }
+
+      if (asked.addTags.length > 0 || asked.removeTags.length > 0) {
+        this.#moderation.moderate(asked.subject, {
+          ...at,
+          kind: "tag",
+          add: asked.addTags,
+          remove: asked.removeTags
+        });
+      }
+    });
+
+    return subjectView(this.#moderation.subject(asked.subject) ?? found);
   }
 
   // ── Reading the group ──────────────────────────────────────────────

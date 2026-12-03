@@ -312,6 +312,30 @@ export const manage = async (
   return asGroup(sandbox, token, nsid, { body });
 };
 
+// ── Moderation ─────────────────────────────────────────────────────
+
+export const LABEL = "com.atproto.label.record";
+
+/** A label on `uri`, of `val`, as the group writes one now: `create`'s value, `$type` aside. */
+export const labelOn = (
+  uri: string,
+  val: string,
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> => ({
+  uri,
+  val,
+  cts: new Date().toISOString(),
+  ...extra
+});
+
+/** A record of `author`'s in the space at `space`, by its URI. */
+export const recordIn = (
+  space: string,
+  author: string,
+  collection: string,
+  rkey: string
+): string => `${space}/${author}/${collection}/${rkey}`;
+
 // ── Invites ────────────────────────────────────────────────────────
 
 /** `person`'s inbox, where groups write their invites to them. */
@@ -420,6 +444,7 @@ const COLLECTIONS = [
   "org.atgrp.labeler",
   "org.atgrp.space",
   "com.atproto.space.policy",
+  "com.atproto.label.record",
   "org.atgrp.invite",
   "com.example.forum.post",
   "com.example.forum.settings",

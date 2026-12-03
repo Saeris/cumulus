@@ -54,7 +54,7 @@ export const signedIn = async (
 };
 
 /** A group here, by its DID, its handle as the registry has it, or `GroupNotFound`, without waking an object for a DID that is no group's. */
-const groupAt = async (
+export const groupAt = async (
   env: Env,
   did: string
 ): Promise<{ did: string; handle: string }> => {
@@ -68,7 +68,7 @@ const groupAt = async (
 };
 
 /** A body's text field `key`, which its lexicon has checked. */
-const text = (body: unknown, key: string): string | undefined => {
+export const text = (body: unknown, key: string): string | undefined => {
   const value: unknown =
     typeof body === "object" && body !== null
       ? Reflect.get(body, key)
@@ -140,7 +140,7 @@ export const leaveGroup = async (
 /**
  * Who calls `lxm`, one of the spec's methods for running a group, sent with HTTP `verb`, and for which group, as the reference's `doing` has it: an app signed in as the group (a DPoP token), whose scope holds `rpc:lxm` for this host or any, in its session's group, which `group`, if named, must be; or a member, by their own service auth or the console's cookie, naming `group`. The spec's way is the first; the second is the reference host's addition. Whether the member holds the action the method asks is the group's object's to ask, at this call.
  */
-const doing = async (
+export const doing = async (
   asking: Asking,
   verb: string,
   lxm: string,
