@@ -147,7 +147,7 @@ export const claims: readonly Claim[] = [
       "the spec saying how a host vouches for a space repo as the spaces protocol has it, or the spaces protocol signing space commits"
     ),
     fails:
-      "No space repo is signed. As the spaces protocol has it (atproto's com.atproto.space.defs#commit: 'Not signed; authenticated by the repo host with a MAC instead'), the host vouches for the group's repo in each space with a MAC under a secret agreed with the group's #atproto_kem key for each request (src/space-reads.ts, @atproto/space's COMMIT_MAC_PROFILE and RECORD_MAC_PROFILE), and signs only its credentials and delegation tokens. The spec's sentence can't hold of any host on the spaces alpha."
+      "No space repo is signed. As the spaces protocol has it (atproto's com.atproto.space.defs#commit: 'Not signed; authenticated by the repo host with a MAC instead'), the host vouches for the group's repo in each space with a MAC under a secret agreed with the group's #atproto_kem key for each request (src/space-reads.ts, @atproto/space's COMMIT_MAC_PROFILE and RECORD_MAC_PROFILE), and signs only its credentials and delegation tokens. The spec's sentence can't hold of any host on the spaces protocol, alpha or beta."
   },
   {
     id: "hosts.space-host",

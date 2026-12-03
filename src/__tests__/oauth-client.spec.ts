@@ -27,7 +27,7 @@ import {
 import { expectSpecOutput, expectSpecRecord } from "./spec/conforms";
 
 /**
- * An independent client signs in as a group: atproto's own OAuth client (`@atproto/oauth-client-node`, the spaces alpha's, which the reference's `read-a-group` example uses), as that example runs it, against cumulus. Nothing here is cumulus's code but the host: the client finds the host from the group's DID document, pushes its request, takes the browser's way back, exchanges the code, keeps the session's DPoP key and nonces, refreshes and signs out. The member signs in at their own PDS in a real browser, and approves with the console's cookie, as the reference's console page does.
+ * An independent client signs in as a group: atproto's own OAuth client (`@atproto/oauth-client-node`, the spaces beta's; the reference's `read-a-group` example uses it, naming the alpha's), as that example runs it, against cumulus. Nothing here is cumulus's code but the host: the client finds the host from the group's DID document, pushes its request, takes the browser's way back, exchanges the code, keeps the session's DPoP key and nonces, refreshes and signs out. The member signs in at their own PDS in a real browser, and approves with the console's cookie, as the reference's console page does.
  *
  * `read-a-group` keeps the session only if its approver's roles hold what `include:org.atgrp.authManageAdmin` grants, and reads the group's members space as the group, then asks for its join requests; the calls here are its, in its order (`spec/flows.ts`).
  */

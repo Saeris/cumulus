@@ -14,7 +14,7 @@ import {
 } from "./sandbox";
 
 /**
- * Reading a group's spaces as any reader does, with `@atproto/lex-space`'s own `SpaceReader` (the spaces alpha's, which the reference's example apps use), not cumulus's code: a delegation token from the reader's own PDS (on either engine) or from the group, a credential bought with it from the group as the spaces' authority, each read signed with the credential's key, and each record and commit checked against the MAC the group computed with its KEM key. A non-member buys nothing; a public meta space is read signed out; a member put out has their credential revoked.
+ * Reading a group's spaces as any reader does, with `@atproto/lex-space`'s own `SpaceReader` (the spaces beta's; the reference's example apps use it, naming the alpha's), not cumulus's code: a delegation token from the reader's own PDS (on either engine) or from the group, a credential bought with it from the group as the spaces' authority, each read signed with the credential's key, and each record and commit checked against the MAC the group computed with its KEM key. A non-member buys nothing; a public meta space is read signed out; a member put out has their credential revoked.
  */
 
 let sandbox: Sandbox;
