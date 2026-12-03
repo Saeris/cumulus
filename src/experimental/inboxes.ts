@@ -3,8 +3,8 @@
  *
  * An inbox is one of the group's own spaces, under its `org.atgrp.policy` as it is, which still says who reads it. What makes it an inbox is this host's own state, kept in the group's object beside it, never published, and not carried to another host when the group moves, as no private host state is. It takes the writes of accounts that are not members as its settings say: from anyone, or only the accounts it names; never from one it blocks, however often they write; from no more writers than `WRITERS_AT_MOST` at once, and from none faster than `WRITES_AT_MOST`. The collections it takes are said for readers and for advertising alone: nobody holds a writer to them, as nobody holds a writer to a space type's collections. Its settings are changed by plain HTTP routes, not methods of a namespace, by a session as the group that may change the space itself; and the inboxes a group advertises are listed to anyone.
  */
-import { isDid, isNsid } from "@atcute/lexicons/syntax";
 import { SpacePermission } from "@atproto/oauth-scopes";
+import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import type { Config, Env } from "../config";
 import { groupObject } from "../groups";
@@ -40,14 +40,8 @@ export const WRITES_AT_MOST: ReadonlyArray<
   [DAY_MS, 200, "day"]
 ];
 
-const Did = v.pipe(
-  v.string(),
-  v.check((value) => isDid(value), "is not a DID")
-);
-const Nsid = v.pipe(
-  v.string(),
-  v.check((value) => isNsid(value), "is not an NSID")
-);
+const Did = v.pipe(v.string(), valicon.did());
+const Nsid = v.pipe(v.string(), valicon.nsid());
 
 /** What the routes take: the space, and the inbox's settings. */
 const Asked = v.strictObject({
