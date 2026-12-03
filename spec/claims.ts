@@ -1107,7 +1107,9 @@ export const claims: readonly Claim[] = [
     quote:
       "Accounts can appeal an ejection, or a label on themselves or their records, with `mod.submitAppeal`, which reopens the subject, and see their own moderation history with `mod.querySelfHistory`.",
     binds: "host",
-    status: verified("moderation.spec.ts")
+    status: verified("moderation.spec.ts"),
+    differs:
+      "The reference host takes an appeal of a label past its exp, as it reads only whether the label was deleted (moderation.rs appealable), though its takedowns lapse at exp. cumulus refuses it as NotAppealable: atproto's label lexicon says a label no longer applies after its exp, so it is no longer a label on them."
   },
   {
     id: "moderation.former-members",

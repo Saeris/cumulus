@@ -253,7 +253,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.mod.submitAppeal": {
     kind: "method",
     status: "implemented",
-    how: "POST /xrpc/org.atgrp.mod.submitAppeal (src/moderating.ts), by the caller's own service auth, member or not: of their own account or a record of theirs in one of the group's spaces (InvalidSubject otherwise) that bears a label not deleted since, or an ejection (NotAppealable otherwise); it reopens the subject (src/group.ts appeal)"
+    how: "POST /xrpc/org.atgrp.mod.submitAppeal (src/moderating.ts), by the caller's own service auth, member or not: of their own account or a record of theirs in one of the group's spaces (InvalidSubject otherwise) that bears a label still applying (neither deleted since nor past its exp, after which atproto's label lexicon says it no longer applies), or an ejection (NotAppealable otherwise); it reopens the subject (src/group.ts appeal)"
   },
   "org.atgrp.mod.querySelfHistory": {
     kind: "method",

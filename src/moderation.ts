@@ -32,6 +32,7 @@ export const MODERATION_SCHEMA = `
     note TEXT,
     added TEXT,
     removed TEXT,
+    exp INTEGER,
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS mod_event_subject ON mod_event (subject, seq);
@@ -131,6 +132,8 @@ export interface ModEvent {
   readonly val?: string | undefined;
   /** The label record written or deleted. */
   readonly uri?: string | undefined;
+  /** When a label written stops applying (its `exp`), in milliseconds since the epoch. */
+  readonly exp?: number | undefined;
   readonly note?: string | undefined;
   readonly add?: readonly string[] | undefined;
   readonly remove?: readonly string[] | undefined;
@@ -251,8 +254,8 @@ export class Moderation {
 
     const [row] = this.#sql
       .exec(
-        `INSERT INTO mod_event (subject, kind, actor, cid, reason_type, reason, rule, status, val, uri, note, added, removed, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
+        `INSERT INTO mod_event (subject, kind, actor, cid, reason_type, reason, rule, status, val, uri, note, added, removed, exp, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING seq`,
         subject,
         event.kind,
         event.actor ?? null,
@@ -270,6 +273,7 @@ export class Moderation {
         event.remove === undefined || event.remove.length === 0
           ? null
           : JSON.stringify(event.remove),
+        event.exp ?? null,
         event.createdAt
       )
       .toArray();
@@ -397,14 +401,15 @@ export class Moderation {
       .map(eventOf);
   }
 
-  /** Whether `subject` bears what its subject may appeal: a label written and not deleted since, or an ejection. */
-  appealable(subject: string): boolean {
+  /** Whether `subject` bears, at `now`, what its subject may appeal: an ejection, or a label that still applies, as its record was last written (neither deleted nor rewritten since) and its `exp`, if it has one, yet to come. */
+  appealable(subject: string, now: number): boolean {
     const [row] = this.#sql
       .exec(
         `SELECT EXISTS (SELECT 1 FROM mod_event e WHERE e.subject = ?
-           AND (e.kind = 'eject' OR (e.kind = 'label' AND NOT EXISTS (SELECT 1 FROM mod_event n
-             WHERE n.subject = e.subject AND n.kind = 'negate' AND n.uri = e.uri AND n.seq > e.seq)))) AS found`,
-        subject
+           AND (e.kind = 'eject' OR (e.kind = 'label' AND (e.exp IS NULL OR e.exp > ?) AND NOT EXISTS (SELECT 1 FROM mod_event n
+             WHERE n.kind IN ('label', 'negate') AND n.uri = e.uri AND n.seq > e.seq)))) AS found`,
+        subject,
+        now
       )
       .toArray();
 

@@ -827,6 +827,33 @@ describe('the section "Moderation"', () => {
     await expect(
       tell(bob, "submitAppeal", { subject: fresh(bob) })
     ).resolves.toMatchObject({ status: 400, body: { error: "NotAppealable" } });
+
+    // A label applies until its `exp`, as atproto's label lexicon has it: before then it is his to appeal, after it there is nothing on him to appeal, as there is not once it is deleted.
+    const lapsing = fresh(bob);
+    const rkey = TID.now();
+    const until = async (exp: string) =>
+      writeAs(sandbox, alice, group.did, forum, [
+        update(LABEL, rkey, labelOn(lapsing, "!hide", { exp }))
+      ]);
+
+    expect(
+      (
+        await writeAs(sandbox, alice, group.did, forum, [
+          create(
+            LABEL,
+            rkey,
+            labelOn(lapsing, "!hide", { exp: "2999-01-01T00:00:00.000Z" })
+          )
+        ])
+      ).status
+    ).toBe(200);
+    await expect(
+      tell(bob, "submitAppeal", { subject: lapsing })
+    ).resolves.toMatchObject({ status: 200 });
+    expect((await until("2000-01-01T00:00:00.000Z")).status).toBe(200);
+    await expect(
+      tell(bob, "submitAppeal", { subject: lapsing })
+    ).resolves.toMatchObject({ status: 400, body: { error: "NotAppealable" } });
   });
 
   it(claim("moderation.labeler"), async () => {

@@ -1050,12 +1050,18 @@ export class Group {
           };
 
           if (label !== undefined) {
+            const exp = text("exp");
+
             this.#moderation.moderate(text("uri") ?? "", {
               kind: write.action === "delete" ? "negate" : "label",
               actor: member,
               cid: text("cid"),
               val: text("val"),
               uri: `${space}/${group}/${LABEL}/${write.rkey}`,
+              exp:
+                write.action === "delete" || exp === undefined
+                  ? undefined
+                  : Date.parse(exp),
               createdAt: now
             });
           }
@@ -2275,7 +2281,7 @@ export class Group {
   }
 
   /**
-   * An appeal from `me`, as `org.atgrp.mod.submitAppeal` has it: of a label on their account or a record of theirs, not deleted since, or of their ejection; whether or not they are still a member, and whatever they may read. It reopens the subject. Its event.
+   * An appeal from `me`, as `org.atgrp.mod.submitAppeal` has it: of a label on their account or a record of theirs that still applies (neither deleted since nor past its `exp`), or of their ejection; whether or not they are still a member, and whatever they may read. It reopens the subject. Its event.
    */
   appeal(
     me: string,
@@ -2287,14 +2293,16 @@ export class Group {
       throw bad("InvalidSubject", "not your account, nor a record of yours");
     }
 
-    if (!this.#moderation.appealable(asked.subject)) {
+    const now = Date.now();
+
+    // A label past its `exp` no longer applies, as atproto's label lexicon has it: there is nothing left to appeal.
+    if (!this.#moderation.appealable(asked.subject, now)) {
       throw bad(
         "NotAppealable",
-        "the group has neither labelled nor ejected it"
+        "the group has neither ejected it nor labelled it with a label that still applies"
       );
     }
 
-    const now = Date.now();
     const seq = this.#moderate(asked.subject, {
       kind: "appeal",
       actor: me,
