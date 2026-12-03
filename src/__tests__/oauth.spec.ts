@@ -482,6 +482,48 @@ describe("the host as its groups' authorization server", () => {
     ).resolves.toMatchObject({ status: 401, body: { error: "invalid_token" } });
   });
 
+  it("takes the group an app names by its handle in `login_hint`, as atcute's client names an account it signs in as, and approves it for that group alone", async () => {
+    const other = await createGroup(sandbox, alice, {
+      handle: "elsewhere.cumulus.test",
+      displayName: "Elsewhere"
+    });
+
+    if (!other.ok) {
+      throw new Error(await other.text());
+    }
+
+    const elsewhere = (await other.json<{ did: string }>()).did;
+    const started = await push(sandbox, APP, {
+      redirect_uri: CALLBACK,
+      scope: "atproto",
+      login_hint: "signing.cumulus.test"
+    });
+    const shown = await asMember(
+      sandbox,
+      alice,
+      "org.atgrp.internal.getAuthorization",
+      { params: { requestUri: started.requestUri } }
+    );
+
+    // Alice holds a role in both: the hint, by handle, is what leaves one.
+    expect(
+      (shown.body["groups"] as { did: string }[]).map(({ did }) => did)
+    ).toEqual([group]);
+    await expect(
+      asMember(sandbox, alice, "org.atgrp.internal.approveAuthorization", {
+        body: { requestUri: started.requestUri, group: elsewhere }
+      })
+    ).resolves.toMatchObject({ status: 403, body: { error: "Forbidden" } });
+
+    const back = await approve(sandbox, alice, started.requestUri, group);
+    const tokens = await exchange(sandbox, started, back, {
+      client_id: APP,
+      redirect_uri: CALLBACK
+    });
+
+    expect(tokens.body).toMatchObject({ sub: group, member: alice.did });
+  });
+
   describe("for a confidential client", () => {
     const CLIENT_HOST = "app.cumulus.internal";
     const CLIENT_ID = `https://${CLIENT_HOST}/client-metadata.json`;
