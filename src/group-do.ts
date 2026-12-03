@@ -6,9 +6,10 @@
  * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
-import { decode } from "@atcute/cbor";
+import { decode, encode } from "@atcute/cbor";
+import * as CID from "@atcute/cid";
 import { Secp256k1PrivateKey } from "@atcute/crypto";
-import { defs } from "@atcute/did-plc";
+import { defs, type Operation } from "@atcute/did-plc";
 import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
@@ -32,7 +33,13 @@ import * as v from "valibot";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import { integer, text } from "./sql";
-import { submit } from "./plc";
+import {
+  nextOperation,
+  submit,
+  withdraw,
+  type Change,
+  type Outstanding
+} from "./plc";
 import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
 import { Credentials, type Registration } from "./credentials";
 import { spaceAt } from "./rbac";
@@ -113,6 +120,38 @@ const ARRIVAL_SCHEMA = `
   );
 `;
 
+/**
+ * The PLC operation this host signed for the group and handed out that the directory may still take (`signPlcOperation`): its CID and the CID it was built on, the member it was signed for, when, and when it is to be withdrawn (`withdraw`): a day after it was signed, or at once once another is signed, the group is switched on here again, or the member's roles no longer grant `identity:*`. One at a time. And when each operation the directory could take was signed, for a week, to hold signing to a share of what the directory takes of a DID.
+ */
+const SIGNED_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS plc_outstanding (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    cid TEXT NOT NULL,
+    prev TEXT NOT NULL,
+    member TEXT NOT NULL,
+    signed_at INTEGER NOT NULL,
+    due_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS plc_signing (at INTEGER NOT NULL);
+`;
+
+const HOUR_MS = 60 * 60 * 1000;
+
+/** How long an operation the host signed is good for before it withdraws it: a day, as long as an arrival here waits for its operation (`createAccount`'s session, from before the operation is signed), so no move this host could take in is cut short, and no longer, as nothing in the flow waits longer. */
+const SIGNED_FOR_MS = 24 * HOUR_MS;
+
+/** How long after the directory could not be reached a withdrawal is tried again. */
+const WITHDRAW_RETRY_MS = 60_000;
+
+/** How many operations the directory could take the host signs for a group in an hour, a day and a week: a third of what plc.directory takes of a DID in each (10, 30 and 100), as each comes to one operation there (itself, or the one that withdraws it), leaving the rest to the group's other operations. */
+const SIGNINGS: ReadonlyArray<
+  readonly [ms: number, most: number, directory: number, per: string]
+> = [
+  [HOUR_MS, 3, 10, "hour"],
+  [24 * HOUR_MS, 10, 30, "day"],
+  [7 * 24 * HOUR_MS, 30, 100, "week"]
+];
+
 /** A request to the token endpoint, as the Worker has checked it: the client and how it authenticated, the DPoP proof's key and `jti`, the client assertion's `jti` if it sent one, each to be spent until it would lapse anyway. */
 interface TokenRequest {
   readonly clientId: string;
@@ -170,6 +209,7 @@ export class GroupDO extends DurableObject<Env> {
       new Moderation(ctx.storage.sql)
     );
     ctx.storage.sql.exec(ARRIVAL_SCHEMA);
+    ctx.storage.sql.exec(SIGNED_SCHEMA);
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
       if (
@@ -419,12 +459,15 @@ export class GroupDO extends DurableObject<Env> {
       await this.#rearm(lapse);
     }
 
+    await this.#signerHolds();
+
     return done;
   }
 
-  /** Ends an arrival lapsed, takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
+  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
   override async alarm(): Promise<void> {
     await this.#lapseArrival(Date.now());
+    await this.#withdrawDue(Date.now());
     await this.#sweepInvites();
     await this.#deliver();
     await this.#dropFiles();
@@ -1004,6 +1047,209 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** The operation handed out that the directory may still take, if there is one. */
+  #outstanding():
+    | (Outstanding & { member: string; dueAt: number })
+    | undefined {
+    const [row] = this.ctx.storage.sql
+      .exec("SELECT cid, prev, member, due_at FROM plc_outstanding")
+      .toArray();
+
+    return row === undefined
+      ? undefined
+      : {
+          cid: text(row["cid"]),
+          prev: text(row["prev"]),
+          member: text(row["member"]),
+          dueAt: integer(row["due_at"])
+        };
+  }
+
+  /** Refuses another signing, as `RateLimitExceeded`, once as many have been signed for the group in an hour, a day or a week as `SIGNINGS` allows, saying when it may be asked again. */
+  #mayStillSign(now: number): void {
+    for (const [ms, most, directory, per] of SIGNINGS) {
+      const [row] = this.ctx.storage.sql
+        .exec(
+          "SELECT COUNT(*) AS n, MIN(at) AS first FROM plc_signing WHERE at > ?",
+          now - ms
+        )
+        .toArray();
+
+      if (integer(row?.["n"]) >= most) {
+        throw new XrpcError(
+          429,
+          "RateLimitExceeded",
+          `the group's PLC operation has been signed ${String(most)} times in the last ${per}, each an operation the PLC directory counts against the ${String(directory)} it takes of a DID in a ${per}: sign it again after ${new Date(integer(row?.["first"]) + ms).toISOString()}`
+        );
+      }
+    }
+  }
+
+  /** Makes the operation handed out due to be withdrawn now, and sets the alarm to. */
+  async #withdrawNow(): Promise<void> {
+    const now = Date.now();
+
+    this.ctx.storage.sql.exec(
+      "UPDATE plc_outstanding SET due_at = MIN(due_at, ?)",
+      now
+    );
+
+    if (this.#outstanding() !== undefined) {
+      await this.#rearm(now);
+    }
+  }
+
+  /** Withdraws the operation handed out now, once the member it was signed for no longer holds `identity:*` by their roles, which let them ask for it: asked after every change the group makes, so a demotion or a member put out is seen at once. */
+  async #signerHolds(): Promise<void> {
+    const held = this.#outstanding();
+
+    if (held === undefined || held.dueAt <= Date.now()) {
+      return;
+    }
+
+    try {
+      this.#group.mayChangeIdentity(held.member);
+    } catch {
+      await this.#withdrawNow();
+    }
+  }
+
+  /** Withdraws the operation handed out, if it is due (`withdraw`): forgotten once the directory took it or can never take it; due again when `withdraw` says. If the directory could not be reached or refused, it stays due and the alarm tries again in a minute, as nothing else will withdraw it. */
+  async #withdrawDue(now: number): Promise<void> {
+    const next = await this.#serially(async (): Promise<number | undefined> => {
+      const held = this.#outstanding();
+      const did = this.#repo.owner();
+
+      if (held === undefined || held.dueAt > now) {
+        return held?.dueAt;
+      }
+
+      if (did === undefined) {
+        this.ctx.storage.sql.exec("DELETE FROM plc_outstanding");
+
+        return undefined;
+      }
+
+      try {
+        const settled = await withdraw(
+          configFrom(this.env).plcUrl,
+          did,
+          await this.#rotationKey(),
+          held,
+          now
+        );
+
+        if (typeof settled === "number") {
+          this.ctx.storage.sql.exec(
+            "UPDATE plc_outstanding SET due_at = ?",
+            settled
+          );
+
+          return settled;
+        }
+
+        this.ctx.storage.sql.exec("DELETE FROM plc_outstanding");
+
+        return undefined;
+      } catch (cause) {
+        // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
+        console.error("withdrawing a signed PLC operation failed", cause);
+
+        return now + WITHDRAW_RETRY_MS;
+      }
+    });
+
+    if (next !== undefined) {
+      await this.#rearm(next);
+    }
+  }
+
+  async #rotationKey(): Promise<Secp256k1PrivateKey> {
+    return Secp256k1PrivateKey.importRaw(
+      fromBase16(configFrom(this.env).rotationKey)
+    );
+  }
+
+  /**
+   * The group's next PLC operation, as `com.atproto.identity.signPlcOperation` asks it (`nextOperation`), for `member`, whose roles grant `identity:*` now, while the group is switched on, at `now`. One the directory could take is good for a bounded time: kept as handed out, and withdrawn by the alarm a day after (`SIGNED_FOR_MS`), or sooner (`#withdrawNow`); signing another first withdraws it, as only one is handed out at a time. Refused as `RateLimitExceeded` past `SIGNINGS`, so asking again and again cannot spend what the directory takes of the group; as `UpstreamFailure` if the one before could not be withdrawn, which is kept to be withdrawn still.
+   */
+  async signPlcOperation(
+    member: string,
+    change: Change,
+    now: number
+  ): Promise<Answer<Operation>> {
+    return answer(async () =>
+      this.#serially(async () => {
+        const did = this.#active();
+
+        this.#group.mayChangeIdentity(member);
+        this.#mayStillSign(now);
+
+        const { plcUrl } = configFrom(this.env);
+        const key = await this.#rotationKey();
+        const before = this.#outstanding();
+
+        if (before !== undefined) {
+          let settled: Awaited<ReturnType<typeof withdraw>>;
+
+          try {
+            settled = await withdraw(plcUrl, did, key, before, now);
+          } catch (cause) {
+            throw new XrpcError(
+              502,
+              "UpstreamFailure",
+              `the operation signed before for the group, which signing another withdraws, could not be withdrawn: ${cause instanceof Error ? cause.message : String(cause)}`
+            );
+          }
+
+          if (typeof settled === "number") {
+            throw invalid(
+              `the operation signed before for the group may be taken by the PLC directory until ${new Date(settled).toISOString()}, and only one is handed out at a time: sign another after then`
+            );
+          }
+
+          this.ctx.storage.sql.exec("DELETE FROM plc_outstanding");
+        }
+
+        const { operation, applicable } = await nextOperation(
+          plcUrl,
+          did,
+          key,
+          change
+        );
+
+        // One signed by a key the directory no longer lists can never be taken: nothing to withdraw, and nothing spent.
+        if (applicable && operation.prev !== null) {
+          const cid = CID.toString(
+            await CID.create(CID.CODEC_DCBOR, encode(operation))
+          );
+
+          this.ctx.storage.transactionSync(() => {
+            this.ctx.storage.sql.exec(
+              "INSERT INTO plc_outstanding (id, cid, prev, member, signed_at, due_at) VALUES (1, ?, ?, ?, ?, ?)",
+              cid,
+              operation.prev,
+              member,
+              now,
+              now + SIGNED_FOR_MS
+            );
+            this.ctx.storage.sql.exec(
+              "DELETE FROM plc_signing WHERE at <= ?",
+              now - 7 * 24 * HOUR_MS
+            );
+            this.ctx.storage.sql.exec(
+              "INSERT INTO plc_signing (at) VALUES (?)",
+              now
+            );
+          });
+          await this.#rearm(now + SIGNED_FOR_MS);
+        }
+
+        return operation;
+      })
+    );
+  }
+
   /** Service auth signed by the group for `lxm` at `aud`, lapsing at `exp` (in seconds) or in a minute, for `member`, whose roles let an app call it there now: what `com.atproto.server.getServiceAuth` gives a session. */
   async serviceAuth(asked: {
     readonly member: string;
@@ -1065,6 +1311,8 @@ export class GroupDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.#repo.deactivate(undefined);
       });
+      // Switched on here again, the move is over: what was signed for it is withdrawn.
+      await this.#withdrawNow();
 
       return undefined;
     });

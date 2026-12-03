@@ -92,14 +92,18 @@ export const publish = async (
 interface Audited {
   readonly cid: string;
   readonly nullified?: boolean;
+  readonly createdAt: string;
   readonly operation: {
     readonly type: string;
     readonly rotationKeys?: readonly string[];
   };
 }
 
-/** The last operation of `did` the directory holds, nullified ones aside: its operation and that operation's CID. The directory unreachable or refusing is thrown. */
-const lastEntry = async (plcUrl: string, did: string): Promise<Audited> => {
+/** The operations of `did` the directory holds, nullified ones aside, in order. The directory unreachable or refusing is thrown. */
+const auditLog = async (
+  plcUrl: string,
+  did: string
+): Promise<readonly Audited[]> => {
   const response = await fetch(`${plcUrl}/${did}/log/audit`);
 
   if (!response.ok) {
@@ -108,8 +112,14 @@ const lastEntry = async (plcUrl: string, did: string): Promise<Audited> => {
     );
   }
 
-  const log = await response.json<readonly Audited[]>();
-  const last = log.findLast((entry) => entry.nullified !== true);
+  return (await response.json<readonly Audited[]>()).filter(
+    (entry) => entry.nullified !== true
+  );
+};
+
+/** The last operation of `did` the directory holds, nullified ones aside: its operation and that operation's CID. The directory unreachable or refusing is thrown. */
+const lastEntry = async (plcUrl: string, did: string): Promise<Audited> => {
+  const last = (await auditLog(plcUrl, did)).at(-1);
 
   if (last === undefined) {
     throw new Error(`the PLC directory has no operation of ${did}`);
@@ -127,14 +137,14 @@ export interface Change {
 }
 
 /**
- * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with this host's rotation key, which must be one the last operation lists for the directory to take it. Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
+ * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with this host's rotation key, which must be one the last operation lists for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
  */
-export const updateOperation = async (
+export const nextOperation = async (
   plcUrl: string,
   did: string,
   rotationKey: PrivateKey,
   change: Change
-): Promise<Operation> => {
+): Promise<{ operation: Operation; applicable: boolean }> => {
   const last = await lastEntry(plcUrl, did);
 
   if (last.operation.type === "plc_tombstone") {
@@ -166,7 +176,95 @@ export const updateOperation = async (
     );
   }
 
-  return operation;
+  return {
+    operation,
+    applicable: was.rotationKeys.includes(
+      await rotationKey.exportPublicKey("did")
+    )
+  };
+};
+
+/** `nextOperation`'s operation alone. */
+export const updateOperation = async (
+  plcUrl: string,
+  did: string,
+  rotationKey: PrivateKey,
+  change: Change
+): Promise<Operation> =>
+  (await nextOperation(plcUrl, did, rotationKey, change)).operation;
+
+/** How long after an operation one signed by a key of higher priority may still displace it, as plc.directory has it. */
+const RECOVERY_MS = 72 * 60 * 60 * 1000;
+
+/** An operation this host signed for a group and handed out: its CID, and the CID of the operation it was built on. */
+export interface Outstanding {
+  readonly cid: string;
+  readonly prev: string;
+}
+
+/**
+ * Makes `signed`, an operation this host's rotation key signed for `did` and handed out, one the directory can never take, unless it has taken it already. By the directory's own rules an operation is taken only on top of the DID's latest, or in place of an operation after the one it was built on that a key of lower priority than its own signed, within 72 hours of it: so while `signed` is built on the latest, an operation of this host's own on top of it, signed by the same key, ends it. That operation changes nothing: it says again what the latest says.
+ *
+ * `"applied"`: the directory took `signed`, so the group's identity is no longer this host's to change, and nothing is sent. `"withdrawn"`: it can never be taken now, by what was sent or what the directory holds already. A time: it may still displace the operation after the one it was built on, which a key of lower priority than this host's signed (none this host writes), until then, when it is looked at again. The directory unreachable or refusing is thrown, for the caller to try again.
+ */
+export const withdraw = async (
+  plcUrl: string,
+  did: string,
+  rotationKey: PrivateKey,
+  signed: Outstanding,
+  now: number
+): Promise<"applied" | "withdrawn" | number> => {
+  const log = await auditLog(plcUrl, did);
+
+  if (log.some(({ cid }) => cid === signed.cid)) {
+    return "applied";
+  }
+
+  const at = log.findIndex(({ cid }) => cid === signed.prev);
+  const built = log[at];
+  const after = log[at + 1];
+
+  // Built on nothing the directory holds now (it was nullified), or on a tombstone: never takeable.
+  if (built?.operation.type !== "plc_operation") {
+    return "withdrawn";
+  }
+
+  if (after !== undefined) {
+    const ours = await rotationKey.exportPublicKey("did");
+    const closes = Date.parse(after.createdAt) + RECOVERY_MS;
+
+    // No key below this host's to have signed what came after, or too late to displace it.
+    return built.operation.rotationKeys?.at(-1) === ours || closes <= now
+      ? "withdrawn"
+      : closes;
+  }
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an operation the directory holds, not a tombstone
+  const was = normalizeOp(built.operation as unknown as CompatibleOperation);
+  const again = await signOperation(
+    {
+      type: "plc_operation",
+      prev: built.cid,
+      rotationKeys: was.rotationKeys,
+      alsoKnownAs: was.alsoKnownAs,
+      verificationMethods: was.verificationMethods,
+      services: was.services
+    },
+    rotationKey
+  );
+  const response = await fetch(`${plcUrl}/${did}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(again)
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      `the PLC directory refused ${did}'s operation withdrawing ${signed.cid} (${String(response.status)}): ${await response.text().catch(() => "")}`
+    );
+  }
+
+  return "withdrawn";
 };
 
 /**

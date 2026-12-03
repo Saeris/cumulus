@@ -30,7 +30,7 @@ import type { GroupDO } from "./group-do";
 import { CREATE_GROUP, groupObject, hostObject } from "./groups";
 import { groupHandle } from "./handles";
 import { checkInput } from "./lexicons";
-import { updateOperation, type Change } from "./plc";
+import type { Change } from "./plc";
 import { spaceAt } from "./rbac";
 import { acting, type Acting } from "./resource";
 import { serviceCaller } from "./service-auth";
@@ -180,7 +180,7 @@ export const requestPlcOperationSignature = async (
 };
 
 /**
- * The group's next PLC operation, signed by this host's rotation key, as a PDS's `signPlcOperation` makes its account's: what the input names (the rotation keys, handles, verification methods and services the new host recommends) in place of what the last operation has, the rest kept. Not sent to the directory: the new host submits it. A `token` is taken and not read, as no code was sent.
+ * The group's next PLC operation, signed by this host's rotation key, as a PDS's `signPlcOperation` makes its account's: what the input names (the rotation keys, handles, verification methods and services the new host recommends) in place of what the last operation has, the rest kept. Not sent to the directory: the new host submits it. A `token` is taken and not read, as no code was sent. Good for a day, unless the group's object withdraws it sooner (`GroupDO.signPlcOperation`).
  */
 export const signPlcOperation = async (
   env: Env,
@@ -195,12 +195,13 @@ export const signPlcOperation = async (
   const token = await changingIdentity(env, config, headers, lxm);
 
   return {
-    operation: await updateOperation(
-      config.plcUrl,
-      token.group,
-      await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey)),
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
-      body as Change
+    operation: await answered(
+      groupObject(env, token.group).signPlcOperation(
+        token.grant.member,
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+        body as Change,
+        Date.now()
+      )
     )
   };
 };
