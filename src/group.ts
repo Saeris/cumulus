@@ -9,6 +9,7 @@ import { SpacePermission } from "@atproto/oauth-scopes";
 import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
+import type { InboxSettings, Inboxes } from "./experimental/inboxes";
 import { checkRecord } from "./lexicons";
 import {
   bookOf,
@@ -566,8 +567,9 @@ export class Group {
   readonly #owe: (commit: SpaceCommit) => void;
   readonly #moderation: Moderation;
   readonly #activity: Activity;
+  readonly #inboxes: Inboxes | undefined;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. `inboxes`, the group's inboxes, is given only while the experiment `EXPERIMENTAL_GROUP_INBOXES` is on (`src/experimental/inboxes.ts`). */
   constructor(
     repo: Repo,
     spaces: Spaces,
@@ -576,7 +578,8 @@ export class Group {
     invites: Invites,
     owe: (commit: SpaceCommit) => void,
     moderation: Moderation,
-    activity: Activity
+    activity: Activity,
+    inboxes?: Inboxes
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -586,6 +589,7 @@ export class Group {
     this.#owe = owe;
     this.#moderation = moderation;
     this.#activity = activity;
+    this.#inboxes = inboxes;
   }
 
   /** Logs each of `made`, written with a grant `member` let in (`token`; nothing without one), in `space` (none for the public repo), in the reference's words. */
@@ -1801,10 +1805,11 @@ export class Group {
     });
   }
 
-  /** Ends the group's space at `uri`: its state and the group's repo in it, and `also` in the same transaction. */
+  /** Ends the group's space at `uri`: its state and the group's repo in it, an inbox no more, and `also` in the same transaction. */
   #end(uri: string, also?: () => void): void {
     this.#transaction(() => {
       this.#spaces.delete(uri);
+      this.#inboxes?.set(uri, undefined);
       also?.();
     });
   }
@@ -1857,6 +1862,59 @@ export class Group {
         Date.now()
       );
     });
+  }
+
+  // ── Inboxes, an experiment (`src/experimental/inboxes.ts`) ─────────
+
+  /**
+   * Makes the group's space at `uri` an inbox on `settings`, or no inbox with none, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, as `updateSpace` asks: an admin's act, as changing who may write anywhere is. Never the meta or members space. No space is an inbox while the experiment is off.
+   */
+  setInbox(
+    member: string,
+    token: TokenWrite,
+    uri: string,
+    settings: InboxSettings | undefined
+  ): void {
+    const group = this.#active();
+    const { at } = this.#own(group, uri);
+    const inboxes = this.#inboxes;
+
+    if (inboxes === undefined) {
+      throw bad("SpaceNotFound", "no space here is an inbox");
+    }
+
+    if (uri === metaSpace(group) || uri === membersSpace(group)) {
+      throw invalid("the meta and members spaces are no inboxes");
+    }
+
+    if (!new Permissions(token.scope.split(" "), group).manages(at, "update")) {
+      throw scopeMissing(`space:${at.spaceType}?manage=update`);
+    }
+
+    if (!this.mayManage(uri, member, "update")) {
+      throw notAuthorized("no role of yours may change this space");
+    }
+
+    this.#transaction(() => {
+      inboxes.set(uri, settings);
+    });
+  }
+
+  /** The group's inboxes it advertises, each with its type and the collections it takes: none while the experiment is off. */
+  advertisedInboxes(): Array<{
+    space: string;
+    spaceType: string;
+    collections: string[];
+  }> {
+    this.#active();
+
+    return (this.#inboxes?.advertised() ?? []).map(
+      ({ space, collections }) => ({
+        space,
+        spaceType: spaceAt(space)?.spaceType ?? "",
+        collections
+      })
+    );
   }
 
   // ── Moving to another host ─────────────────────────────────────────

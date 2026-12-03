@@ -131,6 +131,8 @@ export interface SandboxOptions {
   readonly entry?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
+  /** Variables of this host's beside those set here, such as `EXPERIMENTAL_GROUP_INBOXES`: none when left out. */
+  readonly vars?: Readonly<Record<string, string>>;
 }
 
 /** The Worker bundled as it deploys, from `main` if given, into a directory of its own. */
@@ -169,7 +171,8 @@ export const startSandbox = async ({
   founders,
   admins,
   entry: main,
-  groupHost
+  groupHost,
+  vars
 }: SandboxOptions): Promise<Sandbox> => {
   const terrarium = await createTerrarium({ groupHost });
   const accounts: Record<string, Account> = {};
@@ -221,6 +224,7 @@ export const startSandbox = async ({
                 .map((name) => accounts[name]?.did ?? name)
                 .join(",")
             }),
+            ...vars,
             PLC_ROTATION_KEY: await rotation.exportPrivateKey("rawHex"),
             SIGNING_KEY: await signing.exportPrivateKey("rawHex")
           },
