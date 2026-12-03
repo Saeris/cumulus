@@ -87,7 +87,7 @@ import {
 /**
  * "Migration": a group moving between two cumulus hosts in one sandbox, each with keys and storage of its own, by the standard account migration flow alone, driven as a migration tool drives it over the sandbox's network: the group's service auth from its old host for `createAccount` at the new one; its repos, spaces and files carried across; the PLC operation the old host signs submitted by the new one to the sandbox's directory, under the directory's own rules; the group switched on there and off here. Then each party that knew the group is asked what it does now.
  *
- * Terrarium still lists a moved group on the host it was made on, so its own `joinGroup` and `admit` would go to the old host after a move: everything here calls the hosts by their addresses instead.
+ * Everything here calls a host by its address, the old or the new, as which of them answers is what each test shows.
  */
 
 /** The old host, Terrarium's unnamed one, and the new one. */
@@ -1095,7 +1095,7 @@ describe('the section "Migration"', () => {
           handle: group.handle
         }).then(async (answer) => answer.json())
       ).resolves.toMatchObject({ error: "HandleNotFound" });
-      // ...nor does DNS (this group was made by the host's own createGroup, not Terrarium's, so the sandbox's DNS never named it)...
+      // ...nor does DNS, which the sandbox answers for a handle under a host's domain as that host answers its address...
       await expect(
         terrarium
           .fetch(
@@ -1303,13 +1303,34 @@ describe('the section "Migration"', () => {
       ).toBe(true);
     });
 
-    it("is shown by the sandbox's Jetstream as switched off after it was switched on at the new host: the old host's last word, which a relay would drop", async () => {
+    it("is shown by Jetstream as switched on at the new host, the old host's switching it off afterwards dropped, as a relay drops an account's events from a host its DID document no longer names", async () => {
       const accountEvents = jetstream.flatMap((event) =>
         event.kind === "account" ? [event.account.active] : []
       );
+      const fromOld = (
+        await terrarium.events.list({
+          kinds: ["firehose"],
+          component: `host:${OLD}`,
+          limit: 10_000
+        })
+      ).flatMap((event) =>
+        event.kind === "firehose" &&
+        event.data.did === group.did &&
+        event.data.type === "#account"
+          ? [event.data]
+          : []
+      );
 
-      // Switched on by the new host, then switched off by the old: Terrarium's Jetstream reads each host's firehose straight, with no relay between to drop an account's events from a host its DID document no longer names, so a reader of it last hears that the group is switched off. A finding about the sandbox.
-      expect(accountEvents).toEqual([true, false]);
+      // A reader of Jetstream last hears that the group is switched on, where it lives now.
+      expect(accountEvents).toEqual([true]);
+      // The old host's word on the group was carried while the group was there, and when the old host said it switched the group off, which is right of it (above), Jetstream dropped that, as a relay would, the group's DID document naming the new host.
+      expect(fromOld).toEqual([
+        expect.objectContaining({ jetstream: "delivered" }),
+        expect.objectContaining({
+          jetstream: "rejected",
+          reason: expect.stringContaining(new URL(fresh.url).host) as unknown
+        })
+      ]);
     });
 
     it("leaves its syncers' registrations at the old host, so a syncer finds the new host by the group's DID and registers again there", async () => {
