@@ -864,7 +864,8 @@ describe('the section "Migration"', () => {
       // The old host's rotation key signs on as it did, and the directory refuses what it signed: the group's identity is no longer the old host's to change, there being no recovery key the old host holds.
       expect(before.signedAgain.status).toBe(200);
       expect(before.directoryRefused).toMatchObject({ status: 400 });
-      expect(before.directoryRefused.text).toContain("invalid signature");
+      // In plc.directory's own words, which the sandbox's directory gives since Terrarium 0.10.0.
+      expect(before.directoryRefused.text).toContain("Invalid signature on op");
     });
 
     it(claim("migration.repos-move"), async () => {
