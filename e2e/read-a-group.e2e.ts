@@ -11,10 +11,11 @@ import {
   type Group,
   type Terrarium
 } from "@saeris/terrarium";
-import { signIn, signInAsGroup } from "@saeris/terrarium/playwright";
+import { signInAsGroup } from "@saeris/terrarium/playwright";
 import { chromium, type Browser } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { flows } from "../spec/flows";
+import { signInToConsole } from "../src/__tests__/console-sign-in";
 import {
   GROUP_CONSOLE_URL,
   GROUP_HOST_URL,
@@ -159,11 +160,7 @@ describe.each([
         await signInAsGroup(page, alice, group);
       } else {
         // Alice signs in to the host at her own PDS, through the console's address, then opens the link.
-        await page.goto(
-          `${GROUP_CONSOLE_URL}/console/login?${new URLSearchParams({ handle: alice.handle, back: "/" }).toString()}`
-        );
-        await signIn(page, alice);
-        await page.waitForURL((url) => url.origin === GROUP_CONSOLE_URL);
+        await signInToConsole(page, GROUP_CONSOLE_URL, alice);
         await page.goto(link.href);
       }
 

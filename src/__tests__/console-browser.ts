@@ -1,9 +1,10 @@
 /**
- * A person signing in to the console in a browser, as they would: the host's `/console/login` sends the page to their own PDS's sign-in page, Terrarium's `signIn` does what they would there, and the PDS sends the page back to the host's callback, which signs them in with its cookie. The browser is Playwright's Chromium, its requests to the sandbox's addresses answered by the sandbox, everything else refused.
+ * A person signing in to the console in a browser, as they would (`console-sign-in.ts`): the host's `/console/login` sends the page to their own PDS's sign-in page, Terrarium's `signIn` does what they would there, and the PDS sends the page back to the host's callback, which signs them in with its cookie. The browser is Playwright's Chromium, its requests to the sandbox's addresses answered by the sandbox, everything else refused.
  */
 import type { Account } from "@saeris/terrarium";
-import { route, signIn } from "@saeris/terrarium/playwright";
+import { route } from "@saeris/terrarium/playwright";
 import type { Browser, BrowserContext } from "playwright-core";
+import { signInToConsole } from "./console-sign-in";
 import { CONSOLE_URL, type Sandbox } from "./sandbox";
 
 /** A browser context of its own, its requests to the sandbox answered by the sandbox and the rest refused. */
@@ -37,14 +38,7 @@ export const consoleSignIn = async (
   const context = given ?? (await sandboxed(browser, sandbox));
 
   try {
-    const page = await context.newPage();
-
-    await page.goto(
-      `${CONSOLE_URL}/console/login?${new URLSearchParams({ handle: account.handle, back }).toString()}`
-    );
-    // Terrarium's `signIn` (from 0.8.1) waits for the PDS's page, and for the reference PDS's to have drawn its form, before reading it.
-    await signIn(page, account);
-    await page.waitForURL((url) => url.origin === CONSOLE_URL);
+    await signInToConsole(await context.newPage(), CONSOLE_URL, account, back);
 
     return { context, cookie: await cookieHeader(context) };
   } catch (error) {
