@@ -23,11 +23,32 @@ export const signInToConsole = async (
       answer = response;
     }
   });
-  await page.goto(
+  const started = await page.goto(
     `${consoleUrl}/console/login?${new URLSearchParams({ handle: account.handle, back }).toString()}`
   );
-  // Terrarium's `signIn` (from 0.8.1) waits for the PDS's page, and for the reference PDS's to have drawn its form, before reading it.
-  await signIn(page, account);
+
+  // The host sends the page on to the PDS (a redirect, which the sandbox's routing makes a page that goes there itself), or says why it won't.
+  if (started === null || !started.ok()) {
+    throw new Error(
+      `the host refused to start ${account.handle}'s sign-in to the console: ${String(started?.status())} ${String(await started?.text())}`
+    );
+  }
+
+  try {
+    // Terrarium's `signIn` (from 0.8.1) waits for the PDS's page, and for the reference PDS's to have drawn its form, before reading it.
+    await signIn(page, account);
+  } catch (cause) {
+    // Where the sign-in stopped, and what the page there says, beside Terrarium's own words.
+    throw new Error(
+      `${account.handle}'s sign-in at their PDS stopped at ${page.url()} (${(
+        await page
+          .locator("body")
+          .innerText()
+          .catch(() => "")
+      ).slice(0, 300)})`,
+      { cause }
+    );
+  }
 
   // The page has left the PDS, so it has been sent back, and the host has answered.
   if (answer === undefined) {
