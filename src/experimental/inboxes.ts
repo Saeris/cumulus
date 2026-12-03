@@ -1,13 +1,15 @@
 /**
- * An experiment of this host's own, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true`, and no part of the Atmosphere Groups spec (`spec/experimental.ts` says what it shows and what it departs from): a group that keeps inboxes of its own, as a person keeps their `org.atgrp.inbox`, which accounts outside it write in.
+ * An experiment of this host's own, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true`, and no part of the Atmosphere Groups spec (`spec/experimental.ts` says what it shows and what it departs from): a group that keeps inboxes of its own, as a person keeps their `org.atgrp.inbox`, which accounts outside it write in; and a group that writes in other accounts' inboxes of any type, as far as its member's roles grant it across the group (`writingScopes`).
  *
  * An inbox is one of the group's own spaces, under its `org.atgrp.policy` as it is, which still says who reads it. What makes it an inbox is this host's own state, kept in the group's object beside it, never published, and not carried to another host when the group moves, as no private host state is. It takes the writes of accounts that are not members as its settings say: from anyone, or only the accounts it names; never from one it blocks, however often they write; from no more writers than `WRITERS_AT_MOST` at once, and from none faster than `WRITES_AT_MOST`. The collections it takes are said for readers and for advertising alone: nobody holds a writer to them, as nobody holds a writer to a space type's collections. Its settings are changed by plain HTTP routes, not methods of a namespace, by a session as the group that may change the space itself; and the inboxes a group advertises are listed to anyone.
  */
 import { isDid, isNsid } from "@atcute/lexicons/syntax";
+import { SpacePermission } from "@atproto/oauth-scopes";
 import * as v from "valibot";
 import type { Config, Env } from "../config";
 import { groupObject } from "../groups";
 import { acting } from "../resource";
+import { WRITES, type SpaceAt } from "../scopes";
 import { holdsAnything, type Writer } from "../spaces";
 import { integer, text } from "../sql";
 import { answered, invalid, XrpcError } from "../xrpc";
@@ -65,6 +67,48 @@ export type InboxSettings = Omit<v.InferOutput<typeof Asked>, "space">;
 
 const forbidden = (message: string): XrpcError =>
   new XrpcError(403, "Forbidden", message);
+
+/**
+ * What a new group's admin role holds beside `ADMIN_PERMISSIONS`: writing as the group in any account's space, as far as that space's authority takes the write. Nobody may grant a permission they don't hold, as the spec has it, and the spec's own admin role holds no write in another account's space but its invites, so without this no role could ever be given one. A group made with the experiment off has no role holding it.
+ */
+export const WRITING_ELSEWHERE =
+  "space:*?authority=*&collection=*&action=create&action=update&action=delete";
+
+/** The scopes `held`, the permissions a member's roles grant across `group`, let them write with as the group in `at`, another account's space: each permission whose type, authority and key reach it (as a role's `space:<type>?authority=*&collection=…&action=create` does), made to that space alone, writing and nothing else. */
+export const writingScopes = (
+  held: readonly string[],
+  group: string,
+  at: SpaceAt
+): string[] =>
+  held.flatMap((scope) => {
+    const permission = SpacePermission.fromString(scope);
+    const writes = (permission?.action ?? []).filter((action) =>
+      (WRITES as readonly string[]).includes(action)
+    );
+    const authority =
+      permission?.authority === "self" ? group : permission?.authority;
+
+    if (
+      permission?.collection === undefined ||
+      writes.length === 0 ||
+      ![at.spaceType, "*"].includes(permission.spaceType) ||
+      ![at.authority, "*"].includes(authority ?? "") ||
+      ![at.skey, "*"].includes(permission.skey)
+    ) {
+      return [];
+    }
+
+    return [
+      `space:${at.spaceType}?${[
+        `authority=${at.authority}`,
+        `skey=${at.skey}`,
+        ...permission.collection.map(
+          (collection) => `collection=${collection}`
+        ),
+        ...writes.map((action) => `action=${action}`)
+      ].join("&")}`
+    ];
+  });
 
 /** The inboxes a group keeps: each of its spaces that is one, with its settings, and when each write of an account outside the group was taken, for a day. */
 export class Inboxes {

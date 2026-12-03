@@ -42,6 +42,10 @@ export const claims: readonly ExperimentClaim[] = [
     says: "People who are not members write in a group's inbox from their own PDSes, on either engine, which tell the group; they join its writer set, its registered syncers are told, and a member whose roles read it reads each record at its writer's PDS, while a member who doesn't, someone outside the group and the writers themselves get no credential for it."
   },
   {
+    id: "inboxes.group-writes-elsewhere",
+    says: "A group writes a record in a person's own public-write inbox of a type other than `org.atgrp.inbox`, as far as a permission its member's roles grant across the group reaches (`space:<type>?authority=*&collection=<collection>&action=create`) and the session's scope holds, asked again of their roles at each write; the person's PDS is told, and the person reads it; invites go as they did."
+  },
+  {
     id: "inboxes.blocked-stays-out",
     says: "Blocking an account takes it out of an inbox's writer set at once, and it stays out however often it writes after."
   },
@@ -83,6 +87,10 @@ export const departs: readonly Departure[] = [
   {
     claim: "invites.only-user-reads",
     how: "A group's inbox is read by the members whose roles read it, each with a credential from the group, not by one owner; the writers outside it still read nothing there but their own records."
+  },
+  {
+    claim: "creating.creator-role",
+    how: "A group made with the flag on gives its admin role one permission more than the spec's example admin role holds, `space:*?authority=*&collection=*&action=create&action=update&action=delete`, writing as the group in any account's space: the spec has nobody grant what they don't hold, and its admin role writes in no other account's space but for invites, so without it no role could ever be given a grant to write in another account's inbox. A group made with the flag off has no role holding it, and can't be given one."
   },
   {
     claim: "glance.space-inbox",

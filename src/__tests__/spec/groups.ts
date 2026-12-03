@@ -340,10 +340,11 @@ export const recordIn = (
 /** `person`'s inbox, where groups write their invites to them. */
 export const inboxOf = (did: string): string => spaceOf(did, "org.atgrp.inbox");
 
-/** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. The PDS's answer. */
+/** `person`'s inbox, made by their app at their own PDS as the spec has it: under the baseline `com.atproto.memberspace.policy`, with `publicWrite` and no members. Of `spaceType`, for an inbox of another kind than for invites. The PDS's answer. */
 export const makeInbox = async (
   sandbox: HostReach,
-  person: Account
+  person: Account,
+  spaceType = "org.atgrp.inbox"
 ): Promise<Answer> =>
   answerOf(
     await sandbox.terrarium.fetch(
@@ -354,7 +355,7 @@ export const makeInbox = async (
           authorization: `Bearer ${await session(sandbox, person)}`
         },
         body: JSON.stringify({
-          spaceType: "org.atgrp.inbox",
+          spaceType,
           skey: "self",
           policy: {
             $type: "com.atproto.memberspace.policy",
@@ -448,7 +449,8 @@ const COLLECTIONS = [
   "com.example.forum.post",
   "com.example.forum.settings",
   "com.example.forum.pin",
-  "com.example.calendar.request"
+  "com.example.calendar.request",
+  "com.example.calendar.answer"
 ] as const;
 
 const records = COLLECTIONS.map((collection) =>

@@ -9,7 +9,12 @@ import { SpacePermission } from "@atproto/oauth-scopes";
 import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
-import type { InboxSettings, Inboxes } from "./experimental/inboxes";
+import {
+  WRITING_ELSEWHERE,
+  writingScopes,
+  type InboxSettings,
+  type Inboxes
+} from "./experimental/inboxes";
 import { checkRecord } from "./lexicons";
 import {
   bookOf,
@@ -934,7 +939,11 @@ export class Group {
         $type: collection("role"),
         displayName: "Admin",
         description: "Runs the group.",
-        permissions: ADMIN_PERMISSIONS,
+        // With the experiment on, writing as the group in other accounts' spaces besides (`src/experimental/inboxes.ts`).
+        permissions:
+          this.#inboxes === undefined
+            ? ADMIN_PERMISSIONS
+            : [...ADMIN_PERMISSIONS, WRITING_ELSEWHERE],
         canAssign: ["*"]
       }),
       create(collection("role"), "member", {
@@ -1088,6 +1097,15 @@ export class Group {
     // Someone's inbox, where the group writes its invite to them.
     if (at !== undefined && at.authority !== group && isInbox(at)) {
       return this.#writeInvite(group, member, at, writes, token);
+    }
+
+    // Another account's space, of another type, with the experiment on.
+    if (
+      at !== undefined &&
+      at.authority !== group &&
+      this.#inboxes !== undefined
+    ) {
+      return this.#writeElsewhere(group, member, space, at, writes, token);
     }
 
     if (policy === undefined || at === undefined) {
@@ -1306,6 +1324,37 @@ export class Group {
       return {
         scope: invitingScope(at),
         collections: [INVITE],
+        repoCollections: []
+      };
+    }
+
+    // Another account's space, of another type, with the experiment on: what the member's roles grant across the group writes there, and nothing else.
+    if (
+      at !== undefined &&
+      at.authority !== group &&
+      this.#inboxes !== undefined
+    ) {
+      const scopes = writingScopes(
+        heldBy(this.grants(group), this.roles(group, member)),
+        group,
+        at
+      );
+
+      if (scopes.length === 0) {
+        throw forbidden(
+          "no role of yours may write as the group in this space"
+        );
+      }
+
+      return {
+        scope: ["atproto", ...scopes].join(" "),
+        collections: [
+          ...new Set(
+            scopes.flatMap(
+              (scope) => SpacePermission.fromString(scope)?.collection ?? []
+            )
+          )
+        ],
         repoCollections: []
       };
     }
@@ -1992,7 +2041,7 @@ export class Group {
     );
   }
 
-  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. */
+  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. Never its repo in another account's space of another type, which the experiment writes (`src/experimental/inboxes.ts`): not read back, listed or moved to another host. */
   #readsOwn(
     group: string,
     member: string,
@@ -2007,7 +2056,7 @@ export class Group {
 
     return at.authority === group
       ? this.reads(uri, member) || this.mayManage(uri, member, "update")
-      : this.#may(group, member, "invite");
+      : isInbox(at) && this.#may(group, member, "invite");
   }
 
   /** Refuses a session `member` signed in, its scope `scope`, a read of the group's own repo in `uri` it may not make (`#readsOwn`): `RepoNotFound` where the group has no repo, as a PDS answers. */
@@ -2475,6 +2524,55 @@ export class Group {
     }
 
     return invite;
+  }
+
+  /**
+   * Makes `writes` in the group's repo in `space`, another account's space of another type than a person's inbox (an inbox of theirs, say), as `member`, an experiment (`src/experimental/inboxes.ts`): each as far as the token's scope reaches, and as far as the permissions their roles grant across the group reach there now (`space:<type>?authority=*&collection=…&action=create`). The space's authority is owed word of it, as an invitee's PDS is of an invite: whether it takes the write is its own to say.
+   */
+  async #writeElsewhere(
+    group: string,
+    member: string,
+    space: string,
+    at: SpaceAt,
+    writes: readonly Write[],
+    token: TokenWrite | undefined
+  ): Promise<readonly Made[]> {
+    const permissions =
+      token === undefined
+        ? undefined
+        : new Permissions(token.scope.split(" "), group);
+
+    return this.#write(group, space, writes, {
+      elsewhere: true,
+      allow: (made) => {
+        const held = new Permissions(
+          heldBy(this.grants(group), this.roles(group, member)),
+          group
+        );
+
+        for (const write of made) {
+          if (
+            permissions !== undefined &&
+            !permissions.space(at, write.collection, write.action)
+          ) {
+            throw scopeMissing(
+              `space:${at.spaceType}?collection=${write.collection}&action=${write.action}`
+            );
+          }
+
+          if (!held.space(at, write.collection, write.action)) {
+            throw token === undefined
+              ? forbidden(
+                  `${member} may not write ${write.collection} as the group`
+                )
+              : noLonger(write.collection);
+          }
+        }
+      },
+      meaning: (made) => {
+        this.#wrote(member, token, space, made);
+      }
+    });
   }
 
   /**

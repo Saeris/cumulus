@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { claims as specClaims } from "../../spec/claims";
 import { claims, departs, FLAG, TEST } from "../../spec/experimental";
 import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../experimental/inboxes";
-import { groupToken, proven } from "./as-group";
+import { asGroup, groupToken, proven } from "./as-group";
 import {
   serviceAuth,
   startSandbox,
@@ -21,7 +21,9 @@ import {
   create,
   eventually,
   fromPds,
+  inboxOf,
   makeGroup,
+  makeInbox,
   manage,
   mayRead,
   membersOf,
@@ -83,6 +85,8 @@ const POLICY = "org.atgrp.policy";
 /** A venue's inbox for scheduling on its calendar, and what it takes. */
 const CALENDAR = "com.example.calendar.inbox";
 const REQUEST = "com.example.calendar.request";
+/** What a calendar inbox of someone else's takes from the venue, its answer. */
+const ANSWER = "com.example.calendar.answer";
 /** What the venue's staff write in it as the venue. */
 const NOTE = "com.example.calendar.note";
 /** A venue's inbox for applying to join its community, and what it takes. */
@@ -600,6 +604,102 @@ describe("a group's inboxes, an experiment", () => {
         "SpaceNotFound"
       );
     }
+  });
+
+  it(claim("inboxes.group-writes-elsewhere"), async () => {
+    // Pat's own calendar inbox, at his PDS, made as a person makes their inbox for invites: under the baseline memberspace policy, with publicWrite and no members.
+    const patsInbox = spaceOf(pat.did, CALENDAR);
+
+    ok("Pat's calendar inbox", await makeInbox(sandbox, pat, CALENDAR));
+
+    // Alice, whose admin role writes as the venue in anyone's spaces, lets its bookers answer in others' calendar inboxes, and nothing more.
+    const bookers = async (roles: string[]) =>
+      writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        update("org.atgrp.membership", bob.did, membership(roles))
+      ]);
+
+    ok(
+      "letting bookers answer",
+      await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+        update("org.atgrp.role", "booker", {
+          displayName: "Booker",
+          permissions: [
+            `space:${CALENDAR}?authority=*&collection=${ANSWER}&action=create`
+          ]
+        })
+      ])
+    );
+
+    // Bob's session for Pat's inbox writes answers there, and nothing else.
+    const bobs = await groupToken(sandbox, bob, venue.did, patsInbox);
+    const answer = async (collection: string) =>
+      asGroup(sandbox, bobs, "com.atproto.space.createRecord", {
+        body: {
+          repo: venue.did,
+          space: patsInbox,
+          collection,
+          record: { $type: collection, date: "2027-03-14", answer: "yes" }
+        }
+      });
+
+    expect(bobs.scope).toBe(
+      `atproto space:${CALENDAR}?authority=${pat.did}&skey=self&collection=${ANSWER}&action=create`
+    );
+    await expect(answer(ANSWER)).resolves.toMatchObject({ status: 200 });
+    await expect(answer(REQUEST)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "ScopeMissing" }
+    });
+
+    // Pat's PDS was told, and lists the venue among his inbox's writers; Pat reads its answer there, in the venue's repo at its host, with a credential from his own PDS.
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, patsInbox, pat)).includes(venue.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(sandbox, patsInbox, venue.did, pat).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: ANSWER, answer: "yes" }]);
+
+    // Carol, whose roles grant no such write, is given no session there; Bob's writes no more once his booker role is taken away, as his roles are asked again at each write.
+    await expect(
+      groupToken(sandbox, carol, venue.did, patsInbox)
+    ).rejects.toThrow("no role of yours may write as the group in this space");
+    ok("Bob no longer a booker", await bookers(["member"]));
+    await expect(answer(ANSWER)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "Forbidden" }
+    });
+    ok("Bob a booker again", await bookers(["member", "booker"]));
+
+    // Invites are as they were: Bob, who may not invite, is given no session for Pat's inbox for invites, and it takes nothing of Alice's but an invite.
+    await expect(
+      groupToken(sandbox, bob, venue.did, inboxOf(pat.did))
+    ).rejects.toThrow("no role of yours may invite");
+    await expect(
+      asGroup(
+        sandbox,
+        await groupToken(sandbox, alice, venue.did, inboxOf(pat.did)),
+        "com.atproto.space.createRecord",
+        {
+          body: {
+            repo: venue.did,
+            space: inboxOf(pat.did),
+            collection: ANSWER,
+            record: { $type: ANSWER, answer: "yes" }
+          }
+        }
+      )
+    ).resolves.toEqual({
+      status: 400,
+      body: {
+        error: "InvalidRequest",
+        message:
+          "an inbox, at self, holds org.atgrp.invite records, and no other"
+      }
+    });
   });
 
   it(claim("inboxes.blocked-stays-out"), async () => {
