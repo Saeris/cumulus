@@ -61,8 +61,8 @@ import {
 
 const FORUM = "com.example.forum";
 const POST = "com.example.forum.post";
-/** The host the group is moving to, as the old host names it: its PDS service, a reference to its DID's, as an `rpc:` permission's audience is written. */
-const NEW_HOST = "did:web:elsewhere.test#atproto_pds";
+/** The host the group is moving to, by its DID: what a PDS's `createAccount` takes as its service auth's audience. */
+const NEW_HOST = "did:web:elsewhere.test";
 const CREATE_ACCOUNT = "com.atproto.server.createAccount";
 /** What an app moving a group asks for: reading every space, writing as an admin does, the public repo and its files, and what the standard flow asks of the account it moves. */
 const MOVING = [
@@ -73,7 +73,8 @@ const MOVING = [
   "blob:*/*",
   "identity:*",
   "account:status?action=manage",
-  `rpc:${CREATE_ACCOUNT}?aud=${encodeURIComponent(NEW_HOST)}`
+  // An `rpc:` permission names a service (`did#id`) or any audience, and createAccount takes a bare DID: any, then.
+  `rpc:${CREATE_ACCOUNT}?aud=*`
 ].join(" ");
 
 interface Session {
@@ -370,7 +371,7 @@ describe("a group leaving this host by the standard account migration flow", () 
       expect.arrayContaining([
         "identity:*",
         "account:status?action=manage",
-        `rpc:${CREATE_ACCOUNT}?aud=${encodeURIComponent(NEW_HOST)}`
+        `rpc:${CREATE_ACCOUNT}?aud=*`
       ])
     );
 
@@ -489,17 +490,12 @@ describe("a group leaving this host by the standard account migration flow", () 
       )
     ).resolves.toBe(true);
 
-    // Only that method, for an audience the session's scope names, lapsing within the hour.
+    // Only that method, lapsing within the hour.
     for (const [params, error, status] of [
       [
         { aud: NEW_HOST, lxm: "com.atproto.repo.createRecord" },
         "InvalidRequest",
         400
-      ],
-      [
-        { aud: "did:web:other.test#atproto_pds", lxm: CREATE_ACCOUNT },
-        "ScopeMissing",
-        403
       ],
       [
         {
@@ -522,6 +518,31 @@ describe("a group leaving this host by the standard account migration flow", () 
       // oxlint-disable-next-line eslint/no-await-in-loop -- as above
       await expect(refused.json()).resolves.toMatchObject({ error });
     }
+
+    // A session whose scope names one service gets service auth for that one alone.
+    const named = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      `atproto rpc:${CREATE_ACCOUNT}?aud=${encodeURIComponent(`${NEW_HOST}#atproto_pds`)}`
+    );
+
+    expect(
+      (
+        await get(named, "com.atproto.server.getServiceAuth", {
+          aud: `${NEW_HOST}#atproto_pds`,
+          lxm: CREATE_ACCOUNT
+        })
+      ).status
+    ).toBe(200);
+    await expect(
+      (
+        await get(named, "com.atproto.server.getServiceAuth", {
+          aud: NEW_HOST,
+          lxm: CREATE_ACCOUNT
+        })
+      ).json()
+    ).resolves.toMatchObject({ error: "ScopeMissing" });
   });
 
   it("serves everything the group stores in repos, labels among it, and nothing it keeps privately", async () => {
