@@ -42,7 +42,7 @@ import {
 import { WORKER } from "./worker-host";
 
 /**
- * An experiment, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true` and no part of the spec (`spec/experimental.ts`, `src/experimental/inboxes.ts`): a group keeps typed inboxes that accounts outside it write in, as a person keeps an inbox for groups' invites, so that two organisations, each with its staff, may ask things of each other privately without either joining the other. Each inbox has a narrow purpose of its own (scheduling on a calendar, applying to join), so abuse of one reaches no further. Shown end to end, in a sandbox: this suite's own host with the experiment on, and a host of Terrarium's own, the same bundle, with it off.
+ * An experiment, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true` and no part of the spec (`spec/experimental.ts`, `src/experimental/inboxes.ts`): a group keeps typed inboxes that accounts outside it write in, as a person keeps an inbox for groups' invites, so that two organisations, each with its staff, may ask things of each other privately without either joining the other. Each inbox has a narrow purpose of its own (scheduling on a calendar, applying to join), so abuse of one reaches no further. Shown end to end, in a sandbox: this suite's own host with the experiment on, and two hosts of Terrarium's own, the same bundle, one with it on (another organisation's host) and one with it off.
  */
 
 const ROOT = join(import.meta.dirname, "../..");
@@ -166,6 +166,7 @@ const notify = async (
 
 describe("a group's inboxes, an experiment", () => {
   let sandbox: Sandbox;
+  let other: HostReach;
   let plain: HostReach;
   let alice: Account;
   let bob: Account;
@@ -239,12 +240,16 @@ describe("a group's inboxes, an experiment", () => {
 
   beforeAll(async () => {
     sandbox = await startSandbox({
-      accounts: ["alice", "bob", "carol", "dave", "pat"],
+      accounts: ["alice", "bob", "carol", "dave", "pat", "vic"],
       reference: ["rita"],
       vars: { [FLAG]: "true" },
-      // The same host, as Terrarium runs a Worker, with the experiment off.
-      groupHost: [{ name: "plain", worker: WORKER }]
+      // The same host twice more, as Terrarium runs a Worker: with the experiment on, for a second organisation, and off.
+      groupHost: [
+        { name: "groups", worker: { ...WORKER, vars: { [FLAG]: "true" } } },
+        { name: "plain", worker: WORKER }
+      ]
     });
+    other = terrariumHost(sandbox.terrarium, sandbox.accounts, "groups");
     plain = terrariumHost(sandbox.terrarium, sandbox.accounts, "plain");
     alice = sandbox.accounts["alice"]!;
     bob = sandbox.accounts["bob"]!;
@@ -699,6 +704,100 @@ describe("a group's inboxes, an experiment", () => {
         message:
           "an inbox, at self, holds org.atgrp.invite records, and no other"
       }
+    });
+  });
+
+  it(claim("inboxes.group-to-group"), async () => {
+    const vic = sandbox.accounts["vic"]!;
+    // A promoter, on another host with the experiment on, run by Vic: its calendar inbox, which its admins read, takes answers from the venue alone.
+    const promoter = await makeGroup(other, "vic", "promoter");
+    const promoters = spaceOf(promoter.did, CALENDAR);
+
+    ok(
+      "the promoter's calendar inbox",
+      await manage(
+        other,
+        vic,
+        promoter.did,
+        promoters,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey: "self",
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+    ok(
+      "opening the promoter's calendar inbox",
+      await route(
+        other,
+        await groupToken(other, vic, promoter.did, promoters),
+        SET,
+        { space: promoters, collections: [ANSWER], writers: [venue.did] }
+      )
+    );
+
+    // Vic asks for a date as the promoter, in the venue's calendar inbox, from his host to the venue's.
+    const asked = await asGroup(
+      other,
+      await groupToken(other, vic, promoter.did, calendar),
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: promoter.did,
+          space: calendar,
+          collection: REQUEST,
+          record: { $type: REQUEST, date: "2027-06-21", message: "Midsummer?" }
+        }
+      }
+    );
+
+    expect(asked.status).toBe(200);
+
+    // Bob, a booker at the venue, finds the promoter among its writers and reads the request at the promoter's host.
+    await expect(
+      eventually(async () =>
+        (await writers(sandbox, calendar, bob)).includes(promoter.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(sandbox, calendar, promoter.did, bob).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: REQUEST, date: "2027-06-21" }]);
+
+    // He answers as the venue, in the promoter's calendar inbox, from the venue's host to the promoter's; Vic reads the answer at the venue's host. Neither group joined the other.
+    const answered = await asGroup(
+      sandbox,
+      await groupToken(sandbox, bob, venue.did, promoters),
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: venue.did,
+          space: promoters,
+          collection: ANSWER,
+          record: { $type: ANSWER, date: "2027-06-21", answer: "yes" }
+        }
+      }
+    );
+
+    expect(answered.status).toBe(200);
+    await expect(
+      eventually(async () =>
+        (await writers(other, promoters, vic)).includes(venue.did)
+      )
+    ).resolves.toBe(true);
+    await expect(
+      readRepo(other, promoters, venue.did, vic).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: ANSWER, answer: "yes" }]);
+
+    // Its inbox names the venue alone: Pat, whose answer would be anyone's, is refused there.
+    await expect(notify(other, pat, promoters)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "Forbidden" }
     });
   });
 

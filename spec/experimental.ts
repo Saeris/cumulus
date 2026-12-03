@@ -46,6 +46,10 @@ export const claims: readonly ExperimentClaim[] = [
     says: "A group writes a record in a person's own public-write inbox of a type other than `org.atgrp.inbox`, as far as a permission its member's roles grant across the group reaches (`space:<type>?authority=*&collection=<collection>&action=create`) and the session's scope holds, asked again of their roles at each write; the person's PDS is told, and the person reads it; invites go as they did."
   },
   {
+    id: "inboxes.group-to-group",
+    says: "Two groups on two hosts, neither a member of the other, each write in the other's inbox as the group, each host telling the other, and each group's member whose roles read its inbox reads the other group's record at the other's host."
+  },
+  {
     id: "inboxes.blocked-stays-out",
     says: "Blocking an account takes it out of an inbox's writer set at once, and it stays out however often it writes after."
   },
