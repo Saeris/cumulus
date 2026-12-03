@@ -58,7 +58,7 @@ jobs:
         env:
           CUMULUS_GROUP_CONSOLE: ${{ runner.temp }}/group-host/web/build
 
-      # Each failure with its output, per test. The sandboxes keep no logs on disk: they live in memory and go with the test.
+      # Each failure with its output and what its sandbox saw go wrong, per test. The sandboxes keep no logs on disk: they live in memory and go with the test.
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
