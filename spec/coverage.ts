@@ -128,22 +128,26 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   },
   "org.atgrp.role": {
     kind: "record",
-    status: "partial",
-    how: "written in the members space at its ID by createGroup (admin and member) and as the group by whoever's roles grant it, checked against its lexicon and by src/member-writes.ts at each write (its ID, and no grant beyond the writer's); read by src/rbac.ts at every check. Partial: a role is kept while anyone holds it and every membership must hold member (roles.admin-and-member-changeable), and a role the batch makes escapes the canAssign check (writing.change-assignable-only)",
+    status: "implemented",
+    how: "written in the members space at its ID by createGroup (admin and member) and as the group by whoever's roles grant it, checked against its lexicon and by src/member-writes.ts at each write: its ID; its grant changed (making one is changing it) only for a role in the writer's canAssign union across all their roles; no permission beyond the writer's; and kept while anyone holds it (RoleInUse), admin and member as changeable as any other; read by src/rbac.ts at every check",
     evidence: [
       "roles.keyed-by-id",
       "roles.id-syntax",
       "roles.admin-and-member-by-default",
+      "roles.admin-and-member-changeable",
+      "writing.change-assignable-only",
       "glance.record-role"
     ]
   },
   "org.atgrp.membership": {
     kind: "record",
-    status: "partial",
-    how: "written in the members space at the member's DID by createGroup (the founder and stewards), requestJoin (an open group's) and as the group by whoever's roles admit, assign or eject (src/member-writes.ts), checked against its lexicon; deleted by leaveGroup. Partial: every membership must hold member (roles.admin-and-member-changeable), and canAssign is unioned only over the writer's roles that grant the write (roles.can-assign)",
+    status: "implemented",
+    how: "written in the members space at the member's DID by createGroup (the founder and stewards), requestJoin (an open group's) and as the group by whoever's roles admit, assign or eject (src/member-writes.ts), each role added or taken away, and each role of one put out, in the writer's canAssign union across all their roles, and any roles, member among them or not; checked against its lexicon; deleted by leaveGroup",
     evidence: [
       "roles.group-writes-membership",
       "roles.granted-in-membership",
+      "roles.can-assign",
+      "roles.admin-and-member-changeable",
       "roles.leave-deletes-membership",
       "glance.record-membership"
     ]
@@ -208,7 +212,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
     kind: "permission set",
     status: "not yet",
     needs:
-      "a person's own session, at their own PDS, which is where this set does its work and the spec's to publish, not the host's; the host reads it from spec/upstream when an app asks a group's session for it, and gives only what a member's roles grant of its group-facing parts"
+      "a test of what it is for: an app holding it in a person's own session at their own PDS, calling a method it lists here through that PDS (atproto-proxy), which waits on a sandbox PDS resolving the spec's permission sets. The set is the person's PDS's to grant, not the host's; the host's part is in place untested that way: each method it lists answered by the service auth the person's PDS signs (requestJoin, cancelJoinRequest, leaveGroup, mod.submitReport, submitAppeal, querySelfHistory), and the set read from spec/upstream, exactly as listed, when an app asks a group's session for it (src/scopes.ts, src/narrow.ts). No working copy of it is in lexicons/"
   },
 
   // Methods

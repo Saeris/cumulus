@@ -168,7 +168,7 @@ export const claims: readonly Claim[] = [
       "It adds the group-specific functionality needed to manage a collectively controlled account.",
     binds: "host",
     status: pending(
-      "a reading of what this sentence asks beyond the claims under it (sessions approved by members, narrowed to and rechecked against their roles; policies; join requests), each of which the register holds on its own"
+      "a judgement of what the sentence asks: if it only sums up the functionality the rest of the spec names (sessions as the group approved by members, narrowed to and rechecked against their roles at each write; canAssign; policies; join requests; the last admin kept), each held as a claim of its own and all of them verified, it holds by them and needs no test of its own; if it asks for more (some way of deciding together, such as the governance the spec leaves out of scope), the register must say what that is before a test can show it"
     )
   },
   {
@@ -179,7 +179,7 @@ export const claims: readonly Claim[] = [
     clause: "It understands the Atmosphere Groups records and methods",
     binds: "host",
     status: pending(
-      "the records and methods spec/coverage.ts lists as not yet or partly implemented: labels, the labeler's meaning, the mod.* methods, and authParticipate"
+      "the two lexicons spec/coverage.ts lists as not yet or partly implemented: org.atgrp.confirmation, partial until the register decides whether the roster it gates is the host's to keep (glance.record-confirmation-roster), and org.atgrp.authParticipate, not yet until a test shows an app holding it at a member's own PDS calling the methods it lists here. Every other record, method, space type, policy and permission set the spec defines is implemented, each shown by the claims its entry names"
     )
   },
   {
@@ -440,7 +440,7 @@ export const claims: readonly Claim[] = [
       "The group account itself is implicitly a member with all group permissions.",
     binds: "host",
     status: pending(
-      "a session as the group account itself, holding every permission without a membership: each of cumulus's sessions is approved by a member and holds what that member's roles grant, and nothing signs in as the group alone; the group's own repo is already in each of its spaces' writer sets without one (roles.group-needs-no-membership)"
+      "a judgement of who the group account itself is when it acts. Only the host holds the group's keys, so no caller can be it but the host, and what the host does as it needs no membership: its own repo is in each space's writer set (roles.group-needs-no-membership), and it reads every space (src/group.ts reads). If that is all the sentence asks of a host, it holds by roles.group-needs-no-membership; if it asks that a caller authenticated as the group's own DID (service auth signed with the group's key) be answered as holding every permission, cumulus does not (its roles are none, src/group.ts roles), though no one but the host could make such a call; and every session cumulus issues as the group is approved by a member and holds what that member's roles grant, as the spec's OAuth flow has it"
     )
   },
   {

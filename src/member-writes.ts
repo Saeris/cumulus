@@ -3,8 +3,8 @@
  *
  * - A role is keyed by its ID, as a label value is written: lowercase letters and `-`, 3 to 64 of them. It goes only once nobody holds it.
  * - In a role a writer changes the grant (its `permissions` and `canAssign`) only of a role they may assign, one the batch makes among them; adds no permission their own roles do not hold, a permission set as the permissions it lists; and lets the role assign only roles they may assign. `*` in `canAssign` is every role, those made later too, and only one who may assign every role may give it.
- * - Writing a membership for someone waiting to join admits them, with roles the writer's `admit` grants may give. Writing one for a member changes their roles, each one added or taken away one the writer's `role.assign` grants may give. Everyone in the group holds `member`.
- * - Deleting a membership puts the member out, for one whose `eject` grants may give each of their roles.
+ * - Writing a membership for someone waiting to join admits them, for a writer holding `admit`, with roles in the writer's `canAssign` union across all their roles. Writing one for a member changes their roles, for a writer holding `role.assign`, each one added or taken away in that union. A membership may hold any roles, `member` among them or not.
+ * - Deleting a membership puts the member out, for a writer holding `eject` whose union covers each of their roles.
  * - Whatever is written, someone is left holding a role that configures the group, if anyone did.
  *
  * Each write of a batch is asked of the records as the writes before it left them, and the writer's roles as they were before any. These are pure: what the writes mean (a request decided, a writer pruned, someone put out) is the group's object's to do once they are allowed.

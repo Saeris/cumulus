@@ -154,7 +154,7 @@ Conformance tests are titled by the claim they verify (`spec.one-to-one: There i
 Of the 32 lexicons, as `spec/coverage.ts` has them:
 
 - 3 space types: 3 implemented
-- 10 records: 7 implemented, 3 partly
+- 10 records: 9 implemented, 1 partly
 - 1 space policy: 1 implemented
 - 5 permission sets: 4 implemented, 1 not yet
 - 11 methods: 11 implemented
