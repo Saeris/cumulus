@@ -1,5 +1,5 @@
 /**
- * An experiment of this host's own, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true`, and no part of the Atmosphere Groups spec (`spec/experimental.ts` says what it shows and what it departs from): a group that keeps inboxes of its own, as a person keeps their `org.atgrp.inbox`, which accounts outside it write in; and a group that writes in other accounts' inboxes of any type, as far as its member's roles grant it across the group (`writingScopes`).
+ * An experiment of this host's own, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true`, and no part of the Atmosphere Groups spec (`spec/experimental.ts` says what it shows and what it departs from): a group that keeps inboxes of its own, as a person keeps their `org.atgrp.inbox`, which accounts outside it write in; and a group that writes in other accounts' inboxes of any type, as far as its member's roles grant it across the group, with a group token (`writingScopes`) or an app's session (`src/narrow.ts`), and reads back what it wrote there (`readBack`).
  *
  * An inbox is one of the group's own spaces, under its `org.atgrp.policy` as it is, which still says who reads it. What makes it an inbox is this host's own state, kept in the group's object beside it, never published, and not carried to another host when the group moves, as no private host state is. It takes the writes of accounts that are not members as its settings say: from anyone, or only the accounts it names; never from one it blocks, however often they write; from no more writers than `WRITERS_AT_MOST` at once, and from none faster than `WRITES_AT_MOST`. The collections it takes are said for readers and for advertising alone: nobody holds a writer to them, as nobody holds a writer to a space type's collections. Its settings are changed by plain HTTP routes, not methods of a namespace, by a session as the group that may change the space itself; and the inboxes a group advertises are listed to anyone.
  */
@@ -8,8 +8,12 @@ import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import type { Config, Env } from "../config";
 import { groupObject } from "../groups";
+import { isInbox } from "../invites";
+import { bySession } from "../migration";
+import { spaceAt } from "../rbac";
 import { acting } from "../resource";
 import { WRITES, type SpaceAt } from "../scopes";
+import type { SpaceReadAnswer } from "../space-reads";
 import { holdsAnything, type Writer } from "../spaces";
 import { integer, text } from "../sql";
 import { answered, invalid, XrpcError } from "../xrpc";
@@ -63,10 +67,10 @@ const forbidden = (message: string): XrpcError =>
   new XrpcError(403, "Forbidden", message);
 
 /**
- * What a new group's admin role holds beside `ADMIN_PERMISSIONS`: writing as the group in any account's space, as far as that space's authority takes the write. Nobody may grant a permission they don't hold, as the spec has it, and the spec's own admin role holds no write in another account's space but its invites, so without this no role could ever be given one. A group made with the experiment off has no role holding it.
+ * What a new group's admin role holds beside `ADMIN_PERMISSIONS`: writing as the group in any account's space, as far as that space's authority takes the write, and reading back what it wrote there (`read_self`), as the spec's own permission for invites in people's inboxes pairs them. Nobody may grant a permission they don't hold, as the spec has it, and the spec's own admin role holds no write in another account's space but its invites, so without this no role could ever be given one. A group made with the experiment off has no role holding it.
  */
 export const WRITING_ELSEWHERE =
-  "space:*?authority=*&collection=*&action=create&action=update&action=delete";
+  "space:*?authority=*&collection=*&action=read_self&action=create&action=update&action=delete";
 
 /** The scopes `held`, the permissions a member's roles grant across `group`, let them write with as the group in `at`, another account's space: each permission whose type, authority and key reach it (as a role's `space:<type>?authority=*&collection=…&action=create` does), made to that space alone, writing and nothing else. */
 export const writingScopes = (
@@ -268,6 +272,69 @@ export const setInbox = async (
   );
 
   return {};
+};
+
+/** Whether a read of a repo in a space, `com.atproto.space.getRecord` or `listRecords` with `params`, is a session as the group reading back its own repo in another account's space of another type than a person's inbox (`readBack`), with the experiment on. Any other is a space credential's, as before. */
+export const readingBack = (
+  config: Config,
+  headers: Headers,
+  params: Record<string, unknown>
+): boolean => {
+  const at = spaceAt(String(params["space"]));
+
+  return (
+    config.groupInboxes &&
+    bySession(headers) &&
+    at !== undefined &&
+    at.authority !== params["repo"] &&
+    !isInbox(at)
+  );
+};
+
+/** `com.atproto.space.getRecord` or `listRecords` (`nsid`) of the group's own repo in another account's space it writes in, to a session acting as it that may read it back (`Group.readsBack`), with no credential and no MAC, as a PDS answers its account's own reads there: the group reading what it wrote, at its own host, and no other repo. */
+export const readBack = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  nsid: string,
+  params: Record<string, unknown>
+): Promise<Response> => {
+  const token = await acting(env, config, headers, "GET", `/xrpc/${nsid}`);
+  const space = String(params["space"]);
+  const named = (name: string): string | undefined =>
+    typeof params[name] === "string" ? params[name] : undefined;
+
+  if (params["repo"] !== token.group) {
+    throw new XrpcError(
+      400,
+      "RepoNotFound",
+      `no repo ${String(params["repo"])} in ${space} for this session`
+    );
+  }
+
+  const got = await answered<SpaceReadAnswer>(
+    groupObject(env, token.group).readBack(
+      token.grant.member,
+      token.grant.scope,
+      nsid === "com.atproto.space.getRecord"
+        ? {
+            kind: "getRecord",
+            space,
+            collection: String(params["collection"]),
+            rkey: String(params["rkey"])
+          }
+        : {
+            kind: "listRecords",
+            space,
+            collection: named("collection"),
+            cursor: named("cursor"),
+            limit: typeof params["limit"] === "number" ? params["limit"] : 50,
+            excludeValues: params["excludeValues"] === true
+          }
+    )
+  );
+
+  return Response.json(got.body);
 };
 
 /** `POST /experimental/inboxes/close`: makes the space its body names (`{ space }`) no inbox, asked as `setInbox` asks. */

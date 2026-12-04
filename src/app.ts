@@ -15,7 +15,15 @@ import {
   revokeConnectedApp,
   searchActors
 } from "./absent";
-import { CLOSE, closeInbox, LIST, SET, setInbox } from "./experimental/inboxes";
+import {
+  CLOSE,
+  closeInbox,
+  LIST,
+  readBack,
+  readingBack,
+  SET,
+  setInbox
+} from "./experimental/inboxes";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
@@ -434,23 +442,28 @@ const queries: Readonly<Record<string, Method>> = {
   "com.atproto.server.getSession": async (c, config) =>
     c.json(await getSession(c.env, config, c.req.raw.headers)),
 
-  "com.atproto.space.getRecord": async (c, config) =>
-    spaceRead(
-      c.env,
-      config,
-      c.req.raw.headers,
-      "com.atproto.space.getRecord",
-      queryOf(c, "com.atproto.space.getRecord")
-    ),
+  // A space credential's read; or, with the experiment on, a session as the group reading back its own repo in another account's space (`src/experimental/inboxes.ts`).
+  "com.atproto.space.getRecord": async (c, config) => {
+    const params = queryOf(c, "com.atproto.space.getRecord");
 
-  "com.atproto.space.listRecords": async (c, config) =>
-    spaceRead(
+    return (
+      readingBack(config, c.req.raw.headers, params) ? readBack : spaceRead
+    )(c.env, config, c.req.raw.headers, "com.atproto.space.getRecord", params);
+  },
+
+  "com.atproto.space.listRecords": async (c, config) => {
+    const params = queryOf(c, "com.atproto.space.listRecords");
+
+    return (
+      readingBack(config, c.req.raw.headers, params) ? readBack : spaceRead
+    )(
       c.env,
       config,
       c.req.raw.headers,
       "com.atproto.space.listRecords",
-      queryOf(c, "com.atproto.space.listRecords")
-    ),
+      params
+    );
+  },
 
   // A space credential's read, or the group's own, by a session acting as it (as a group moving away reads its space repos).
   "com.atproto.space.getRepo": async (c, config) =>

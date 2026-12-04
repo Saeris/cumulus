@@ -46,6 +46,30 @@ export const claims: readonly ExperimentClaim[] = [
     says: "A group writes a record in a person's own public-write inbox of a type other than `org.atgrp.inbox`, as far as a permission its member's roles grant across the group reaches (`space:<type>?authority=*&collection=<collection>&action=create`) and the session's scope holds, asked again of their roles at each write; the person's PDS is told, and the person reads it; invites go as they did."
   },
   {
+    id: "inboxes.app-writes-elsewhere",
+    says: "An app signing in as the group by OAuth is offered and given a scope to write as the group in other accounts' spaces of a type it names (`space:<type>?authority=*&collection=<collection>&action=create`), as far as the approving member's roles grant it across the group, by the rule a group token's scope is made by; with it the app writes a record in a person's own public-write inbox of that type by the same write a group token's does, the person's PDS is told, and the person reads it."
+  },
+  {
+    id: "inboxes.app-reads-back",
+    says: "An app whose scope holds `read_self` on such a space, signed in by a member whose roles grant it there, reads back the group's own records there at the group's host with `com.atproto.space.getRecord` and `listRecords`, with no credential, as a PDS answers an account's session reading its own repo in a space; a session without it reads none of them, and none reads another account's repo there."
+  },
+  {
+    id: "inboxes.app-scope-by-role",
+    says: "A member whose roles grant no such write is offered none, as any scope their roles do not grant is withheld, and their app's write there is refused."
+  },
+  {
+    id: "inboxes.app-scope-reach",
+    says: "Such a scope writes in spaces of the type it names alone, and records of the collections it names alone."
+  },
+  {
+    id: "inboxes.app-session-narrows",
+    says: "Once the approving member's roles no longer grant it, the next write with the session is refused, and so is reading back, as every session narrows on every request to what their roles grant now."
+  },
+  {
+    id: "inboxes.app-scope-off",
+    says: "With the flag off, no app signing in as a group is given a scope to write in another account's space, but for invites in people's inboxes, as before."
+  },
+  {
     id: "inboxes.group-to-group",
     says: "Two groups on two hosts, neither a member of the other, each write in the other's inbox as the group, each host telling the other, and each group's member whose roles read its inbox reads the other group's record at the other's host."
   },
@@ -94,7 +118,7 @@ export const departs: readonly Departure[] = [
   },
   {
     claim: "creating.creator-role",
-    how: "A group made with the flag on gives its admin role one permission more than the spec's example admin role holds, `space:*?authority=*&collection=*&action=create&action=update&action=delete`, writing as the group in any account's space: the spec has nobody grant what they don't hold, and its admin role writes in no other account's space but for invites, so without it no role could ever be given a grant to write in another account's inbox. A group made with the flag off has no role holding it, and can't be given one."
+    how: "A group made with the flag on gives its admin role one permission more than the spec's example admin role holds, `space:*?authority=*&collection=*&action=read_self&action=create&action=update&action=delete`, writing as the group in any account's space and reading back what it wrote there, as the spec's own permission for invites pairs `read_self` with the writes: the spec has nobody grant what they don't hold, and its admin role writes in no other account's space but for invites, so without it no role could ever be given a grant to write in another account's inbox. A group made with the flag off has no role holding it, and can't be given one."
   },
   {
     claim: "glance.space-inbox",

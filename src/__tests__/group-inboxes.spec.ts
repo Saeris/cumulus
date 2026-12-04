@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { claims as specClaims } from "../../spec/claims";
 import { claims, departs, FLAG, TEST } from "../../spec/experimental";
 import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../experimental/inboxes";
-import { asGroup, groupToken, proven } from "./as-group";
+import { asGroup, groupToken, proven, type Prover } from "./as-group";
+import { approve, asMember, exchange, loopbackClient, push } from "./oauth-app";
 import {
   serviceAuth,
   startSandbox,
@@ -89,6 +90,12 @@ const REQUEST = "com.example.calendar.request";
 const ANSWER = "com.example.calendar.answer";
 /** What the venue's staff write in it as the venue. */
 const NOTE = "com.example.calendar.note";
+/** What a calendar inbox of someone else's takes from the venue, its private decline. */
+const DECLINE = "com.example.calendar.decline";
+/** Declining as the venue in anyone's calendar inbox, and nothing more. */
+const DECLINING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=create`;
+/** What the venue's schedulers may do as the venue, and what its calendar app asks for: decline in anyone's calendar inbox, and read back the venue's own records there, to know which requests it has answered. */
+const SCHEDULING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=read_self&action=create`;
 /** A venue's inbox for applying to join its community, and what it takes. */
 const APPLICATIONS = "com.example.community.applications";
 const APPLICATION = "com.example.community.application";
@@ -120,6 +127,57 @@ const route = async (
   return {
     status: response.status,
     body: await response.json<Record<string, unknown>>()
+  };
+};
+
+/** An app on this machine signed in as a group: its session, as `asGroup` takes it; the scope it was given; and the group as the approval page showed it to the member who approved it. */
+interface SignedIn {
+  readonly token: string;
+  readonly key: Prover;
+  readonly scope: string;
+  readonly offered: Record<string, unknown>;
+}
+
+/** Where the app comes back to. */
+const CALLBACK = "http://127.0.0.1/callback";
+
+/** An app on this machine signs in as `group` at `host`, asking for `scope`, approved by `member` with their own service auth, as `oauth.spec.ts`'s app does: what it got. */
+const signIn = async (
+  host: HostReach,
+  member: Account,
+  group: string,
+  scope = `atproto ${SCHEDULING}`
+): Promise<SignedIn> => {
+  const app = loopbackClient(scope, CALLBACK);
+  const started = await push(host, app, {
+    redirect_uri: CALLBACK,
+    scope,
+    login_hint: group
+  });
+  const shown = await asMember(
+    host,
+    member,
+    "org.atgrp.internal.getAuthorization",
+    { params: { requestUri: started.requestUri } }
+  );
+  const back = await approve(host, member, started.requestUri, group);
+  const tokens = await exchange(host, started, back, {
+    client_id: app,
+    redirect_uri: CALLBACK
+  });
+
+  if (tokens.status !== 200) {
+    throw new Error(`no session: ${JSON.stringify(tokens.body)}`);
+  }
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- getAuthorization's groups, the one the app named
+  const [offered = {}] = shown.body["groups"] as Record<string, unknown>[];
+
+  return {
+    token: String(tokens.body["access_token"]),
+    key: started.key,
+    scope: String(tokens.body["scope"]),
+    offered
   };
 };
 
@@ -991,6 +1049,210 @@ describe("a group's inboxes, an experiment", () => {
         error: "Forbidden",
         message: "the repo may not write in this space"
       }
+    });
+  });
+
+  /** Real apps sign in as the group by OAuth, a member approving them, rather than buying a group token for one space: so writing in others' inboxes is of use to an app only once its session may be given a scope for it. A venue's calendar app, signed in as the venue, declines a promoter's request privately, in the promoter's own calendar inbox. */
+  describe("an app signed in as the group", () => {
+    /** Rita's own calendar inbox, at her PDS on the reference engine, and a public-write space of hers of another type. */
+    let ritasCalendar: string;
+    let ritasApplications: string;
+    /** Carol's app, which she signed in as the venue. */
+    let carols: SignedIn;
+
+    beforeAll(async () => {
+      ritasCalendar = spaceOf(rita.did, CALENDAR);
+      ritasApplications = spaceOf(rita.did, APPLICATIONS);
+      ok("Rita's calendar inbox", await makeInbox(sandbox, rita, CALENDAR));
+      ok(
+        "Rita's applications space",
+        await makeInbox(sandbox, rita, APPLICATIONS)
+      );
+
+      // Alice lets the venue's schedulers decline in others' calendar inboxes, and makes Carol one. Bob, a booker, answers there but declines nothing.
+      ok(
+        "the scheduler role",
+        await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+          create("org.atgrp.role", "scheduler", { permissions: [SCHEDULING] }),
+          update(
+            "org.atgrp.membership",
+            carol.did,
+            membership(["member", "scheduler"])
+          )
+        ])
+      );
+      carols = await signIn(sandbox, carol, venue.did);
+    });
+
+    /** `collection` written as the venue in `space` with `session`: the answer. */
+    const decline = async (
+      session: SignedIn,
+      space = ritasCalendar,
+      collection = DECLINE
+    ): Promise<Answer> =>
+      asGroup(sandbox, session, "com.atproto.space.createRecord", {
+        body: {
+          repo: venue.did,
+          space,
+          collection,
+          record: { $type: collection, date: "2027-08-01", reason: "Booked" }
+        }
+      });
+
+    /** `com.atproto.space.<nsid>` of `repo`'s records in Rita's calendar inbox, asked at the venue's host with `session`: the answer. */
+    const readBack = async (
+      session: SignedIn,
+      nsid: "getRecord" | "listRecords",
+      params: Record<string, string>,
+      repo = venue.did
+    ): Promise<Answer> =>
+      asGroup(sandbox, session, `com.atproto.space.${nsid}`, {
+        params: { space: ritasCalendar, repo, ...params }
+      });
+
+    it(claim("inboxes.app-writes-elsewhere"), async () => {
+      // Carol, whose role grants it, was offered the scope as the app asked it, and nothing was withheld; the app was given it.
+      expect(carols.offered).toMatchObject({
+        did: venue.did,
+        granted: [{ scope: "atproto" }, { scope: SCHEDULING }],
+        withheld: []
+      });
+      expect(carols.scope).toBe(`atproto ${SCHEDULING}`);
+
+      // With it the app declines Rita's request in her own calendar inbox, as the venue.
+      await expect(decline(carols)).resolves.toMatchObject({ status: 200 });
+
+      // Rita's PDS was told, and lists the venue among her inbox's writers; she reads the decline there, in the venue's repo at its host, with a credential from her own PDS.
+      await expect(
+        eventually(async () =>
+          (await writers(sandbox, ritasCalendar, rita)).includes(venue.did)
+        )
+      ).resolves.toBe(true);
+      await expect(
+        readRepo(sandbox, ritasCalendar, venue.did, rita).then((read) => [
+          ...read.values()
+        ])
+      ).resolves.toMatchObject([{ $type: DECLINE, reason: "Booked" }]);
+    });
+
+    it(claim("inboxes.app-reads-back"), async () => {
+      // Carol's app declines a request of Rita's, then reads back as the venue, at the venue's own host and with no credential, what it wrote there: the decline, and the venue's declines there listed, so it knows which requests it has answered.
+      const written = await decline(carols);
+      const uri = String(written.body["uri"]);
+      const rkey = uri.split("/").at(-1) ?? "";
+
+      expect(written.status).toBe(200);
+      await expect(
+        readBack(carols, "getRecord", { collection: DECLINE, rkey })
+      ).resolves.toMatchObject({
+        status: 200,
+        body: { uri, value: { $type: DECLINE, reason: "Booked" } }
+      });
+      await expect(
+        readBack(carols, "listRecords", { collection: DECLINE })
+      ).resolves.toMatchObject({
+        status: 200,
+        body: {
+          records: expect.arrayContaining([
+            expect.objectContaining({ collection: DECLINE, rkey })
+          ]) as unknown
+        }
+      });
+
+      // An app Carol signs in to decline and nothing more reads none of it back.
+      const declining = await signIn(
+        sandbox,
+        carol,
+        venue.did,
+        `atproto ${DECLINING}`
+      );
+
+      expect(declining.scope).toBe(`atproto ${DECLINING}`);
+
+      for (const [nsid, params] of [
+        ["getRecord", { collection: DECLINE, rkey }],
+        ["listRecords", {}]
+      ] as const) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each read in turn
+        await expect(readBack(declining, nsid, params)).resolves.toMatchObject({
+          status: 403,
+          body: { error: "NotAuthorized" }
+        });
+      }
+
+      // Nor does any session read another account's repo there at the venue's host: Rita's records are hers, read at her own PDS.
+      await expect(
+        readBack(carols, "listRecords", {}, rita.did)
+      ).resolves.toMatchObject({ status: 401 });
+    });
+
+    it(claim("inboxes.app-scope-by-role"), async () => {
+      // Bob's roles write answers in others' calendar inboxes, but no declines: the scope is withheld from his app, which is given nothing but to know whom it signed in as.
+      const bobs = await signIn(sandbox, bob, venue.did);
+
+      expect(bobs.offered).toMatchObject({
+        granted: [{ scope: "atproto" }],
+        withheld: [{ scope: SCHEDULING }]
+      });
+      expect(bobs.scope).toBe("atproto");
+      await expect(decline(bobs)).resolves.toMatchObject({
+        status: 403,
+        body: { error: "ScopeMissing" }
+      });
+    });
+
+    it(claim("inboxes.app-scope-reach"), async () => {
+      // Carol's scope names calendar inboxes and declines: it writes no decline in a space of Rita's of another type, and nothing else in her calendar inbox.
+      await expect(decline(carols, ritasApplications)).resolves.toMatchObject({
+        status: 403,
+        body: { error: "ScopeMissing" }
+      });
+      await expect(
+        decline(carols, ritasCalendar, ANSWER)
+      ).resolves.toMatchObject({
+        status: 403,
+        body: { error: "ScopeMissing" }
+      });
+    });
+
+    it(claim("inboxes.app-session-narrows"), async () => {
+      // Alice takes the scheduler role's permission away: the next decline with the session Carol signed in is refused, and so is reading back, as her roles are asked again at each request.
+      ok(
+        "the scheduler role, emptied",
+        await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
+          update("org.atgrp.role", "scheduler", { permissions: [] })
+        ])
+      );
+      await expect(decline(carols)).resolves.toMatchObject({
+        status: 403,
+        body: { error: "Forbidden" }
+      });
+      await expect(readBack(carols, "listRecords", {})).resolves.toMatchObject({
+        status: 403,
+        body: { error: "NotAuthorized" }
+      });
+    });
+
+    it(claim("inboxes.app-scope-off"), async () => {
+      // On the host with the experiment off, a group's admin signs the same app in: the scope is withheld, and the app writes nothing in Rita's inbox as the group.
+      const quiet = await makeGroup(plain, "alice", "hushed");
+      const alices = await signIn(plain, alice, quiet.did);
+
+      expect(alices.offered).toMatchObject({
+        granted: [{ scope: "atproto" }],
+        withheld: [{ scope: SCHEDULING }]
+      });
+      expect(alices.scope).toBe("atproto");
+      await expect(
+        asGroup(plain, alices, "com.atproto.space.createRecord", {
+          body: {
+            repo: quiet.did,
+            space: ritasCalendar,
+            collection: DECLINE,
+            record: { $type: DECLINE, reason: "Booked" }
+          }
+        })
+      ).resolves.toMatchObject({ status: 400 });
     });
   });
 });
