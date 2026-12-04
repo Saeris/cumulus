@@ -2043,7 +2043,7 @@ export class Group {
     );
   }
 
-  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. Never its repo in another account's space of another type, which the experiment writes (`src/experimental/inboxes.ts`): not read back, listed or moved to another host. */
+  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. Never its repo in another account's space of another type, which the experiment writes (`src/experimental/inboxes.ts`): that is read back record by record (`readsBack`), and not listed or moved to another host. */
   #readsOwn(
     group: string,
     member: string,
@@ -2081,6 +2081,32 @@ export class Group {
         member,
         new Permissions(scope.split(" "), group),
         uri
+      )
+    ) {
+      throw notAuthorized("this session does not read the group's repo there");
+    }
+  }
+
+  /** Refuses a session `member` signed in, its scope `scope`, a read back of the group's own repo in `uri`, another account's space of another type than a person's inbox, which the group writes in with the experiment on (`src/experimental/inboxes.ts`), unless both the session's scope and the permissions the member's roles grant across the group hold `read_self` there now: reading its own records there, as a PDS asks of an account's session reading its own repo in a space, and nobody else's. `RepoNotFound` where the group has no repo there, as a PDS answers. */
+  readsBack(member: string, scope: string, uri: string): void {
+    const group = this.#active();
+    const at = spaceAt(uri);
+
+    if (
+      this.#inboxes === undefined ||
+      at === undefined ||
+      at.authority === group ||
+      isInbox(at) ||
+      this.#spaces.head(uri) === undefined
+    ) {
+      throw bad("RepoNotFound", `the group has no repo in ${uri}`);
+    }
+
+    const held = heldBy(this.grants(group), this.roles(group, member));
+
+    if (
+      ![scope.split(" "), held].every((scopes) =>
+        new Permissions(scopes, group).space(at, undefined, "read_self")
       )
     ) {
       throw notAuthorized("this session does not read the group's repo there");

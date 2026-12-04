@@ -49,6 +49,7 @@ import {
   asDid,
   asSpace,
   type MacAsked,
+  type RecordsAsked,
   type SpaceCommitJson,
   type SpaceReadAnswer,
   type SpaceReadAsked
@@ -2002,6 +2003,79 @@ export class GroupDO extends DurableObject<Env> {
         ).headers;
   }
 
+  /** A record of the group's own repo in `asked.space`, or a page of them, as `getRecord` and `listRecords` answer it: with the MAC over the record, where one is asked. */
+  async #records(group: string, asked: RecordsAsked): Promise<SpaceReadAnswer> {
+    const { space } = asked;
+    const uri = (collection: string, rkey: string): string =>
+      `${space}/${group}/${collection}/${rkey}`;
+
+    if (asked.kind === "getRecord") {
+      const found = this.#group.rawRecord(space, asked.collection, asked.rkey);
+      const at = uri(asked.collection, asked.rkey);
+
+      if (found === undefined) {
+        throw new XrpcError(400, "RecordNotFound", `no record ${at}`);
+      }
+
+      return {
+        body: { uri: at, cid: found.cid, value: recordJson(found.bytes) },
+        headers:
+          asked.mac === undefined
+            ? {}
+            : await this.#mac(asked.mac, { uri: at, cid: found.cid })
+      };
+    }
+
+    const prefix = `${space}/${group}/`;
+
+    if (asked.cursor !== undefined && !asked.cursor.startsWith(prefix)) {
+      throw new XrpcError(
+        400,
+        "InvalidCursor",
+        "the cursor is not a record of this repo"
+      );
+    }
+
+    const records = this.#group.listSpaceRecords(
+      space,
+      asked.collection,
+      asked.cursor?.slice(prefix.length) ?? "",
+      asked.limit
+    );
+    const last = records.at(-1);
+
+    return {
+      body: {
+        records: records.map(({ collection, rkey, cid, bytes }) => ({
+          collection,
+          rkey,
+          cid,
+          ...(!asked.excludeValues && { value: recordJson(bytes) })
+        })),
+        ...(last !== undefined &&
+          records.length === asked.limit && {
+            cursor: uri(last.collection, last.rkey)
+          })
+      },
+      headers: {}
+    };
+  }
+
+  /** A read back of the group's own records in another account's space it writes in, an experiment (`src/experimental/inboxes.ts`), to a session `member` signed in, its scope `scope`, that may read them back (`Group.readsBack`): as a credential's reader is given them. */
+  async readBack(
+    member: string,
+    scope: string,
+    asked: RecordsAsked
+  ): Promise<Answer<SpaceReadAnswer>> {
+    return answer(async () => {
+      const group = this.#active();
+
+      this.#group.readsBack(member, scope, asked.space);
+
+      return this.#records(group, asked);
+    });
+  }
+
   /**
    * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued: refused if the credential was revoked since. Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
    */
@@ -2018,8 +2092,6 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      const uri = (collection: string, rkey: string): string =>
-        `${space}/${group}/${collection}/${rkey}`;
       const commit = (): SpaceCommitJson => {
         const head = this.#group.head(space);
 
@@ -2039,57 +2111,9 @@ export class GroupDO extends DurableObject<Env> {
       };
 
       switch (asked.kind) {
-        case "getRecord": {
-          const found = this.#group.rawRecord(
-            space,
-            asked.collection,
-            asked.rkey
-          );
-          const at = uri(asked.collection, asked.rkey);
-
-          if (found === undefined) {
-            throw new XrpcError(400, "RecordNotFound", `no record ${at}`);
-          }
-
-          return {
-            body: { uri: at, cid: found.cid, value: recordJson(found.bytes) },
-            headers: await this.#mac(asked.mac, { uri: at, cid: found.cid })
-          };
-        }
+        case "getRecord":
         case "listRecords": {
-          const prefix = `${space}/${group}/`;
-
-          if (asked.cursor !== undefined && !asked.cursor.startsWith(prefix)) {
-            throw new XrpcError(
-              400,
-              "InvalidCursor",
-              "the cursor is not a record of this repo"
-            );
-          }
-
-          const records = this.#group.listSpaceRecords(
-            space,
-            asked.collection,
-            asked.cursor?.slice(prefix.length) ?? "",
-            asked.limit
-          );
-          const last = records.at(-1);
-
-          return {
-            body: {
-              records: records.map(({ collection, rkey, cid, bytes }) => ({
-                collection,
-                rkey,
-                cid,
-                ...(!asked.excludeValues && { value: recordJson(bytes) })
-              })),
-              ...(last !== undefined &&
-                records.length === asked.limit && {
-                  cursor: uri(last.collection, last.rkey)
-                })
-            },
-            headers: {}
-          };
+          return this.#records(group, asked);
         }
         case "getLatestCommit": {
           const made = commit();

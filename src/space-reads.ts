@@ -69,6 +69,17 @@ export type SpaceReadAsked = {
     }
 );
 
+/** A record of the group's repo in a space, or a page of them, as its object is asked it by a credential's read or its own session's (`src/experimental/inboxes.ts`): a MAC over the record where one is asked. */
+export type RecordsAsked = { readonly space: string } & (
+  | {
+      readonly kind: "getRecord";
+      readonly collection: string;
+      readonly rkey: string;
+      readonly mac?: MacAsked;
+    }
+  | Omit<Extract<SpaceReadAsked, { kind: "listRecords" }>, "space" | "jti">
+);
+
 /** What the group's object answers a read: JSON or bytes, and the MAC's headers. */
 export interface SpaceReadAnswer {
   readonly body?: unknown;

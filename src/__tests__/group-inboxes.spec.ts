@@ -92,8 +92,10 @@ const ANSWER = "com.example.calendar.answer";
 const NOTE = "com.example.calendar.note";
 /** What a calendar inbox of someone else's takes from the venue, its private decline. */
 const DECLINE = "com.example.calendar.decline";
-/** What the venue's schedulers may do as the venue, and what its calendar app asks for: decline in anyone's calendar inbox. */
-const SCHEDULING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=create`;
+/** Declining as the venue in anyone's calendar inbox, and nothing more. */
+const DECLINING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=create`;
+/** What the venue's schedulers may do as the venue, and what its calendar app asks for: decline in anyone's calendar inbox, and read back the venue's own records there, to know which requests it has answered. */
+const SCHEDULING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=read_self&action=create`;
 /** A venue's inbox for applying to join its community, and what it takes. */
 const APPLICATIONS = "com.example.community.applications";
 const APPLICATION = "com.example.community.application";
@@ -1097,6 +1099,17 @@ describe("a group's inboxes, an experiment", () => {
         }
       });
 
+    /** `com.atproto.space.<nsid>` of `repo`'s records in Rita's calendar inbox, asked at the venue's host with `session`: the answer. */
+    const readBack = async (
+      session: SignedIn,
+      nsid: "getRecord" | "listRecords",
+      params: Record<string, string>,
+      repo = venue.did
+    ): Promise<Answer> =>
+      asGroup(sandbox, session, `com.atproto.space.${nsid}`, {
+        params: { space: ritasCalendar, repo, ...params }
+      });
+
     it(claim("inboxes.app-writes-elsewhere"), async () => {
       // Carol, whose role grants it, was offered the scope as the app asked it, and nothing was withheld; the app was given it.
       expect(carols.offered).toMatchObject({
@@ -1120,6 +1133,57 @@ describe("a group's inboxes, an experiment", () => {
           ...read.values()
         ])
       ).resolves.toMatchObject([{ $type: DECLINE, reason: "Booked" }]);
+    });
+
+    it(claim("inboxes.app-reads-back"), async () => {
+      // Carol's app declines a request of Rita's, then reads back as the venue, at the venue's own host and with no credential, what it wrote there: the decline, and the venue's declines there listed, so it knows which requests it has answered.
+      const written = await decline(carols);
+      const uri = String(written.body["uri"]);
+      const rkey = uri.split("/").at(-1) ?? "";
+
+      expect(written.status).toBe(200);
+      await expect(
+        readBack(carols, "getRecord", { collection: DECLINE, rkey })
+      ).resolves.toMatchObject({
+        status: 200,
+        body: { uri, value: { $type: DECLINE, reason: "Booked" } }
+      });
+      await expect(
+        readBack(carols, "listRecords", { collection: DECLINE })
+      ).resolves.toMatchObject({
+        status: 200,
+        body: {
+          records: expect.arrayContaining([
+            expect.objectContaining({ collection: DECLINE, rkey })
+          ]) as unknown
+        }
+      });
+
+      // An app Carol signs in to decline and nothing more reads none of it back.
+      const declining = await signIn(
+        sandbox,
+        carol,
+        venue.did,
+        `atproto ${DECLINING}`
+      );
+
+      expect(declining.scope).toBe(`atproto ${DECLINING}`);
+
+      for (const [nsid, params] of [
+        ["getRecord", { collection: DECLINE, rkey }],
+        ["listRecords", {}]
+      ] as const) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each read in turn
+        await expect(readBack(declining, nsid, params)).resolves.toMatchObject({
+          status: 403,
+          body: { error: "NotAuthorized" }
+        });
+      }
+
+      // Nor does any session read another account's repo there at the venue's host: Rita's records are hers, read at her own PDS.
+      await expect(
+        readBack(carols, "listRecords", {}, rita.did)
+      ).resolves.toMatchObject({ status: 401 });
     });
 
     it(claim("inboxes.app-scope-by-role"), async () => {
@@ -1152,7 +1216,7 @@ describe("a group's inboxes, an experiment", () => {
     });
 
     it(claim("inboxes.app-session-narrows"), async () => {
-      // Alice takes the scheduler role's permission away: the next decline with the session Carol signed in is refused, as her roles are asked again at each write.
+      // Alice takes the scheduler role's permission away: the next decline with the session Carol signed in is refused, and so is reading back, as her roles are asked again at each request.
       ok(
         "the scheduler role, emptied",
         await writeAs(sandbox, alice, venue.did, membersOf(venue.did), [
@@ -1162,6 +1226,10 @@ describe("a group's inboxes, an experiment", () => {
       await expect(decline(carols)).resolves.toMatchObject({
         status: 403,
         body: { error: "Forbidden" }
+      });
+      await expect(readBack(carols, "listRecords", {})).resolves.toMatchObject({
+        status: 403,
+        body: { error: "NotAuthorized" }
       });
     });
 
