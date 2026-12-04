@@ -46,6 +46,26 @@ export const claims: readonly ExperimentClaim[] = [
     says: "A group writes a record in a person's own public-write inbox of a type other than `org.atgrp.inbox`, as far as a permission its member's roles grant across the group reaches (`space:<type>?authority=*&collection=<collection>&action=create`) and the session's scope holds, asked again of their roles at each write; the person's PDS is told, and the person reads it; invites go as they did."
   },
   {
+    id: "inboxes.app-writes-elsewhere",
+    says: "An app signing in as the group by OAuth is offered and given a scope to write as the group in other accounts' spaces of a type it names (`space:<type>?authority=*&collection=<collection>&action=create`), as far as the approving member's roles grant it across the group, by the rule a group token's scope is made by; with it the app writes a record in a person's own public-write inbox of that type by the same write a group token's does, the person's PDS is told, and the person reads it."
+  },
+  {
+    id: "inboxes.app-scope-by-role",
+    says: "A member whose roles grant no such write is offered none, as any scope their roles do not grant is withheld, and their app's write there is refused."
+  },
+  {
+    id: "inboxes.app-scope-reach",
+    says: "Such a scope writes in spaces of the type it names alone, and records of the collections it names alone."
+  },
+  {
+    id: "inboxes.app-session-narrows",
+    says: "Once the approving member's roles no longer grant it, the next write with the session is refused, as every session narrows on every request to what their roles grant now."
+  },
+  {
+    id: "inboxes.app-scope-off",
+    says: "With the flag off, no app signing in as a group is given a scope to write in another account's space, but for invites in people's inboxes, as before."
+  },
+  {
     id: "inboxes.group-to-group",
     says: "Two groups on two hosts, neither a member of the other, each write in the other's inbox as the group, each host telling the other, and each group's member whose roles read its inbox reads the other group's record at the other's host."
   },

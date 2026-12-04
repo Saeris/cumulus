@@ -1416,7 +1416,7 @@ export class Group {
   }
 
   /**
-   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
+   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it; and, with the experiment on, the permissions their roles grant across the group, for writing as it in other accounts' spaces (`src/experimental/inboxes.ts`). `forHost` says whether an audience is this host's.
    */
   holding(member: string, forHost: (aud: string) => boolean): Holding {
     const group = this.#active();
@@ -1489,7 +1489,9 @@ export class Group {
       account: heldBy(granted, roles).filter(
         (scope) => scope.startsWith("identity:") || scope.startsWith("account:")
       ),
-      forHost
+      forHost,
+      elsewhere:
+        this.#inboxes === undefined ? undefined : heldBy(granted, roles)
     };
   }
 

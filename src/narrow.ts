@@ -15,6 +15,7 @@ import {
   NS,
   Permissions,
   WRITES,
+  covers,
   included,
   otherInclude,
   permissionSetOf,
@@ -67,6 +68,8 @@ export interface Holding {
   readonly account: readonly string[];
   /** Whether an audience is this host's: its DID, or one of its services. */
   readonly forHost: (aud: string) => boolean;
+  /** With the experiment on (`src/experimental/inboxes.ts`), the permissions their roles grant across the group, which writing as the group in other accounts' spaces is held to; none with it off. */
+  readonly elsewhere?: readonly string[] | undefined;
 }
 
 /** The parts of a `space:` scope that decide whether a role may have it. */
@@ -110,6 +113,18 @@ const spaceScope = (scope: string): SpaceScope | undefined => {
 /** Whether a space scope may be for `group`'s spaces. */
 const forGroup = (want: SpaceScope, group: string): boolean =>
   ["*", "self", group].includes(want.authority);
+
+/** With the experiment on, whether `scope`, `want`, writes as the group in other accounts' spaces of a type it names, every part of it held by the permissions `held.elsewhere`, as each write there asks them again (`src/experimental/inboxes.ts`). */
+const writesElsewhere = (
+  held: Holding,
+  scope: string,
+  want: SpaceScope
+): boolean =>
+  held.elsewhere !== undefined &&
+  want.kind !== "*" &&
+  want.manage.length === 0 &&
+  !["self", held.group].includes(want.authority) &&
+  covers(held.elsewhere, scope, held.group);
 
 /** The standard's set `scope` includes, if it is one of {@link TIERS}. */
 const tierOf = (scope: string): PermissionSet | undefined =>
@@ -335,10 +350,11 @@ const repoCollections = (scope: string): readonly string[] | undefined =>
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
  * - `space:*?…`, made into one scope for each of the group's spaces the roles read;
  * - `space:T?…`, where some space of the group's of type `T` lets the roles write each collection asked for, as asked; or read it, if reading is all it asks; and a scope that only reads where the group has no such space yet, as each credential asks again;
+ * - `space:T?authority=…`, for another account's spaces of type `T` or anyone's, with the experiment on (`src/experimental/inboxes.ts`), where the permissions the roles grant across the group hold all of it, as each write there asks them again;
  * - `identity:` and `account:`, for roles whose own permissions grant all each asks (the admin role every group starts with grants `identity:*` and `account:status?action=manage`, what the standard migration flow asks of the account it moves);
  * - `blob:`, beside anything above that writes.
  *
- * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and any space scope for another authority.
+ * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and any other space scope for another authority.
  */
 export const narrow = (
   held: Holding,
@@ -421,11 +437,12 @@ export const narrow = (
         actions.has("invite") &&
         space.collections.every((collection) => collection === `${NS}.invite`);
     } else if (ours) {
-      keep = rooms.some((room) => isOf(space, room))
-        ? rooms.some((room) => allows(space, room))
-        : space.readOnly;
+      keep =
+        (rooms.some((room) => isOf(space, room))
+          ? rooms.some((room) => allows(space, room))
+          : space.readOnly) || writesElsewhere(held, scope, space);
     } else {
-      keep = false;
+      keep = space !== undefined && writesElsewhere(held, scope, space);
     }
 
     each.push(keep ? [scope] : []);

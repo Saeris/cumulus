@@ -450,7 +450,8 @@ const COLLECTIONS = [
   "com.example.forum.settings",
   "com.example.forum.pin",
   "com.example.calendar.request",
-  "com.example.calendar.answer"
+  "com.example.calendar.answer",
+  "com.example.calendar.decline"
 ] as const;
 
 const records = COLLECTIONS.map((collection) =>
