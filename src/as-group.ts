@@ -159,6 +159,6 @@ export const manageSpace = async (
       : group.deleteSpace(member, as, asked.space)
   );
 
-  // No output is declared: an empty object, as the reference answers.
+  // No output is declared: the route answers nothing.
   return {};
 };

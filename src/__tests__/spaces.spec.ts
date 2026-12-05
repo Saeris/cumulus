@@ -502,4 +502,84 @@ describe("a group's other spaces", () => {
       })
     ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
   });
+
+  it("answers a procedure whose lexicon declares no output with nothing, and reads an encoding and an HTTP method as XRPC reads them", async () => {
+    const admin = await groupToken(sandbox, alice, group, hidden());
+    const { body: kept } = await asGroup(
+      sandbox,
+      admin,
+      "com.atproto.space.getSpace",
+      { params: { space: hidden() } }
+    );
+    const update = async (
+      headers: Record<string, string>,
+      body: BodyInit
+    ): Promise<Response> =>
+      proven(sandbox, admin.key, "/xrpc/com.atproto.space.updateSpace", {
+        headers,
+        body,
+        token: admin.token
+      });
+    const input = JSON.stringify({ space: hidden(), policy: kept["policy"] });
+
+    // A 200 with no body at all, as atproto's server ends a handler that answers nothing: no `{}`, no Content-Type. An encoding is read lower-cased, its parameters dropped.
+    const updated = await update(
+      { "content-type": "Application/JSON; charset=utf-8" },
+      input
+    );
+
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get("content-type")).toBeNull();
+    await expect(updated.text()).resolves.toBe("");
+
+    // Refused as atproto's xrpc-server words it: no body, no Content-Type, or another one.
+    for (const [headers, body, message] of [
+      [
+        { "content-type": "application/json" },
+        new Uint8Array(),
+        "A request body is expected but none was provided"
+      ],
+      [
+        {},
+        new TextEncoder().encode(input),
+        "Request encoding (Content-Type) required but not provided"
+      ],
+      [
+        { "content-type": "text/plain" },
+        input,
+        "Wrong request encoding (Content-Type): text/plain"
+      ]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      const refused = await update(headers, body);
+
+      expect(refused.status).toBe(400);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(refused.json()).resolves.toEqual({
+        error: "InvalidRequest",
+        message
+      });
+    }
+
+    // One of the spec's own procedures that declares none answers nothing too.
+    const left = await sandbox.fetch("/xrpc/org.atgrp.leaveGroup", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${await serviceAuth(sandbox, bob, "org.atgrp.leaveGroup")}`
+      },
+      body: JSON.stringify({ group })
+    });
+
+    expect(left.status).toBe(200);
+    await expect(left.text()).resolves.toBe("");
+
+    // HEAD asks a query as GET does, without its body.
+    const head = await sandbox.fetch(
+      "/xrpc/com.atproto.server.describeServer",
+      { method: "HEAD" }
+    );
+
+    expect(head.status).toBe(200);
+  });
 });

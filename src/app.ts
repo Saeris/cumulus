@@ -68,7 +68,7 @@ import {
 } from "./migration";
 import { hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
-import { checkParams, INPUT_AT_MOST } from "./lexicons";
+import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
   cancelJoinRequest,
   denyJoinRequest,
@@ -116,6 +116,7 @@ import {
 } from "./space-reads";
 import {
   answered,
+  checkEncoding,
   failure,
   inactive,
   invalid,
@@ -733,11 +734,9 @@ const queries: Readonly<Record<string, Method>> = {
 
 /** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
 const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
-  if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
-    throw invalid("the input is application/json");
-  }
-
   const bytes = await c.req.arrayBuffer();
+
+  checkEncoding(c.req.raw.headers, "application/json", bytes.byteLength === 0);
 
   if (bytes.byteLength > most) {
     throw new XrpcError(
@@ -1214,13 +1213,26 @@ app.get("/.well-known/atproto-did", async (c) => {
     : c.body(null, 404);
 });
 
+// A query is asked by GET, or HEAD, which Hono answers as GET without its body; a procedure by POST.
 app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
   const nsid = c.req.param("nsid");
   const config = configFrom(c.env);
-  const method = c.req.method === "GET" ? queries[nsid] : procedures[nsid];
+  const method = c.req.method === "POST" ? procedures[nsid] : queries[nsid];
 
   if (method !== undefined) {
-    return method(c, config);
+    const answer = await method(c, config);
+
+    // A procedure whose lexicon declares no output answers a success with nothing, as atproto's server ends a handler that returns nothing: no `{}`, and no Content-Type.
+    if (c.req.method === "POST" && answer.ok && answersNothing(nsid)) {
+      const headers = new Headers(answer.headers);
+
+      headers.delete("content-type");
+      headers.delete("content-length");
+
+      return new Response(null, { status: answer.status, headers });
+    }
+
+    return answer;
   }
 
   const expected =

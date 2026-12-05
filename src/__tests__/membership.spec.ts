@@ -90,9 +90,12 @@ const ask = async (
           headers: { ...headers, "content-type": "application/json" },
           body: JSON.stringify(body)
         });
-  const answer = await response.json<Record<string, unknown>>();
+  const text = await response.text();
+  // A procedure whose lexicon declares no output answers nothing: read as `{}`, as `asGroup` reads it.
+  const answer =
+    text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
 
-  if (response.status === 200) {
+  if (response.status === 200 && text !== "") {
     expect(issues(lxm, answer)).toEqual([]);
   }
 
@@ -1287,7 +1290,12 @@ describe("a group's members and roles", () => {
         }
       );
 
-      return { status: response.status, body: await response.json() };
+      const text = await response.text();
+
+      return {
+        status: response.status,
+        body: text === "" ? {} : (JSON.parse(text) as unknown)
+      };
     };
     const bytes = {
       $bytes: Buffer.alloc(32, 7).toString("base64").replace(/[=]+$/u, "")
@@ -1407,7 +1415,12 @@ describe("a group's members and roles", () => {
           })
         });
 
-        return { status: response.status, body: await response.json() };
+        const text = await response.text();
+
+        return {
+          status: response.status,
+          body: text === "" ? {} : (JSON.parse(text) as unknown)
+        };
       };
       const standing = async (): Promise<unknown> => {
         const lxm = "org.atgrp.internal.getGroup";

@@ -309,6 +309,17 @@ const method = (nsid: string): XrpcDefinition => {
   return def;
 };
 
+/** Whether `nsid` is a procedure whose lexicon declares no output, so that a success answers nothing. */
+export const answersNothing = (nsid: string): boolean => {
+  const def = lexicons[nsid]?.["main"];
+
+  return (
+    def?.kind === "definition" &&
+    def.type === "procedure" &&
+    def.output === undefined
+  );
+};
+
 /**
  * `input` as the procedure `nsid`'s lexicon describes it, or refused as `InvalidRequest`.
  */
