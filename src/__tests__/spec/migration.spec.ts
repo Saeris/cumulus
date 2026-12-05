@@ -1516,11 +1516,14 @@ describe('the section "Migration"', () => {
         halfHandle(),
         "created"
       );
-      const archive = async (policy: unknown): Promise<Uint8Array> => {
+      const archive = async (
+        policy: unknown,
+        authority = half.did
+      ): Promise<Uint8Array> => {
         const chunks: Uint8Array[] = [];
 
         for await (const chunk of writeSpaceMetaStar({
-          space: spaceOf(half.did, FORUM, "main") as never,
+          space: spaceOf(authority, FORUM, "main") as never,
           policy: policy as never,
           policyState: [],
           writers: []
@@ -1549,6 +1552,21 @@ describe('the section "Migration"', () => {
       ).resolves.toMatchObject({
         status: 400,
         body: { error: "UnsupportedPolicy" }
+      });
+      // Another account's space is not the group's to bring: `NotAuthorized`, a 400, as atproto's `assertSpaceAuthority` answers it.
+      await expect(
+        importing(
+          await archive(
+            {
+              $type: "org.atgrp.policy",
+              grants: [{ role: "member", read: true }]
+            },
+            alice.did
+          )
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "NotAuthorized" }
       });
       // One under org.atgrp.policy, which it implements, is taken in as it is (and is enforced once the group is switched on, as the move above shows).
       await expect(

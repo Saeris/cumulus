@@ -93,7 +93,7 @@ export const accountOf = (iss: string): string => {
 };
 
 /**
- * The issuer calling `lxm` by the service auth in `authorization`, as its token writes it: an account's DID, or a service of the account (`did#atproto_labeler`), which is checked against the account's own `#atproto` key all the same. A method a person calls for themselves takes a service of theirs as them (`accountOf`), as the reference group host does; one only the account itself may call, as a repo host says its account wrote, compares the issuer as written, as the reference PDS does. The token must be no OAuth or DPoP token (`BadJwtType`), for `lxm`, unexpired, signed with that key, and for the host at `serviceDid`; or, where `audience` is given, for an audience it takes, its refusal of any other said as it says it (a space's authority, not the host, is who a repo host tells of a write).
+ * The issuer calling `lxm` by the service auth in `authorization`, as its token writes it: an account's DID, or a service of the account (`did#atproto_labeler`), which is checked against the account's own `#atproto` key all the same. A method a person calls for themselves takes a service of theirs as them (`accountOf`), as the reference group host does; one only the account itself may call, as a repo host says its account wrote, compares the issuer as written, as the reference PDS does. The token must be no OAuth or DPoP token (`BadJwtType`), for `lxm`, unexpired, signed with that key, and for the host at `serviceDid`; or, where `audience` is given, for an audience it takes, its refusal of any other said as it says it (a space's authority, not the host, is who a repo host tells of a write). For one of atproto's own methods (`atproto`), called by atproto's servers, a refusal is named as atproto's `verifyJwt` names it (`MissingJwt`, `JwtExpired`, `AuthenticationRequired` for a key not found, `BadJwtSignature`); the `org.atgrp.*` methods keep the reference group host's names.
  */
 export const serviceCaller = async (
   authorization: string | null | undefined,
@@ -101,20 +101,27 @@ export const serviceCaller = async (
     lxm,
     serviceDid,
     plcUrl,
-    audience
+    audience,
+    atproto = false
   }: {
     lxm: string;
     serviceDid: string;
     plcUrl: string;
     audience?: (aud: string) => XrpcError | undefined;
+    atproto?: boolean;
   }
 ): Promise<string> => {
+  const named = (ours: string, theirs: string): string =>
+    atproto ? theirs : ours;
   const token = authorization?.startsWith("Bearer ")
     ? authorization.slice(7)
     : undefined;
 
   if (token === undefined) {
-    throw unauthorized("AuthMissing", "service auth is required");
+    throw unauthorized(
+      named("AuthMissing", "MissingJwt"),
+      "service auth is required"
+    );
   }
 
   const { header, claims, signed, sig } = parseJwt(token);
@@ -142,7 +149,7 @@ export const serviceCaller = async (
   }
 
   if (claims.exp < Math.floor(Date.now() / 1000) - SKEW) {
-    throw unauthorized("BadJwt", "the token has expired");
+    throw unauthorized(named("BadJwt", "JwtExpired"), "the token has expired");
   }
 
   // The account, without the service a token may name it by (`did#atproto_labeler`).
@@ -152,7 +159,10 @@ export const serviceCaller = async (
     doc === undefined ? undefined : getAtprotoVerificationMaterial(doc);
 
   if (material === undefined) {
-    throw unauthorized("BadJwtIss", `no #atproto key found for ${account}`);
+    throw unauthorized(
+      named("BadJwtIss", "AuthenticationRequired"),
+      `no #atproto key found for ${account}`
+    );
   }
 
   let verified: boolean;
@@ -169,7 +179,10 @@ export const serviceCaller = async (
   }
 
   if (!verified) {
-    throw unauthorized("BadJwt", "the token's signature is not its issuer's");
+    throw unauthorized(
+      named("BadJwt", "BadJwtSignature"),
+      "the token's signature is not its issuer's"
+    );
   }
 
   return claims.iss;

@@ -158,9 +158,12 @@ export const asMember = async (
           body: JSON.stringify(body)
         });
 
+  const text = await response.text();
+
   return {
     status: response.status,
-    body: await response.json<Record<string, unknown>>()
+    // A procedure whose lexicon declares no output answers nothing: read as `{}`, as `asGroup` reads it.
+    body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>)
   };
 };
 

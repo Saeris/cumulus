@@ -532,6 +532,34 @@ const escalates = (
   }
 };
 
+/** The space at `uri`, as atproto's `assertSpaceAuthority` asks of it before anything else: a `scope` that may `op` it (`ScopeMissing`), then the group as its authority (`NotAuthorized`, a 400). */
+const authorityOf = (
+  group: string,
+  uri: string,
+  scope: string,
+  op: "update" | "delete"
+): SpaceAt => {
+  const at = spaceAt(uri);
+
+  if (at === undefined) {
+    throw bad("SpaceNotFound", "the group has no such space");
+  }
+
+  if (!new Permissions(scope.split(" "), group).manages(at, op)) {
+    throw scopeMissing(`space:${at.spaceType}?manage=${op}`);
+  }
+
+  if (at.authority !== group) {
+    throw new XrpcError(
+      400,
+      "NotAuthorized",
+      "the group is not this space's authority"
+    );
+  }
+
+  return at;
+};
+
 /** `uri` as a subject of `group`'s, or `InvalidSubject`. */
 const subjectIn = (group: string, uri: string): Subject => {
   const found = subjectOf(group, uri);
@@ -1783,7 +1811,7 @@ export class Group {
   }
 
   /**
-   * Puts the group's space at `uri` under `policy`, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, granting no more than they hold: published, listed or unlisted as it says, the group declared while anyone may read its meta space, and whoever may write there no more out of its writer set.
+   * Puts the group's space at `uri` under `policy`, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, granting no more than they hold: published, listed or unlisted as it says, the group declared while anyone may read its meta space, and whoever may write there no more out of its writer set. Asked in atproto's order: the scope and the space's authority, the policy, whether the space is here, and then the member's roles, the host's own.
    */
   async updateSpace(
     member: string,
@@ -1792,12 +1820,9 @@ export class Group {
     asked: unknown
   ): Promise<void> {
     const group = this.#active();
-    const { scope } = token;
-    const { at, policy: now } = this.#own(group, uri);
-
-    if (!new Permissions(scope.split(" "), group).manages(at, "update")) {
-      throw scopeMissing(`space:${at.spaceType}?manage=update`);
-    }
+    const at = authorityOf(group, uri, token.scope, "update");
+    const policy = this.#checkedPolicy(group, asked);
+    const { policy: now } = this.#own(group, uri);
 
     if (!this.mayManage(uri, member, "update")) {
       throw new XrpcError(
@@ -1807,7 +1832,6 @@ export class Group {
       );
     }
 
-    const policy = this.#checkedPolicy(group, asked);
     const next = new Policy(policy, at);
     const kept = next.grants.find((grant) => grant.role === "member");
 
@@ -1881,16 +1905,23 @@ export class Group {
   }
 
   /**
-   * Ends the group's space at `uri`, as `member` with a token whose `scope` holds `manage=delete` there and roles that may: out of the index, and its state and the group's repo in it gone. The meta and members spaces are never ended. What members wrote there is theirs, at their own PDSes.
+   * Ends the group's space at `uri`, as `member` with a token whose `scope` holds `manage=delete` there and roles that may: out of the index, and its state and the group's repo in it gone. The meta and members spaces are never ended. What members wrote there is theirs, at their own PDSes. A space `deleted` already, and not made again, is ended already: answered as a PDS answers it, once the scope and the space's authority are asked, with nothing done and the member's roles unasked, as its policy is gone. Whether it ended the space.
    */
   async deleteSpace(
     member: string,
     token: TokenWrite,
-    uri: string
-  ): Promise<void> {
+    uri: string,
+    deleted: boolean
+  ): Promise<boolean> {
     const group = this.#active();
-    const { scope } = token;
-    const { at } = this.#own(group, uri);
+
+    authorityOf(group, uri, token.scope, "delete");
+
+    if (deleted && this.policy(uri) === undefined) {
+      return false;
+    }
+
+    this.#own(group, uri);
 
     if (uri === metaSpace(group) || uri === membersSpace(group)) {
       throw new XrpcError(
@@ -1898,10 +1929,6 @@ export class Group {
         "NotAuthorized",
         "the meta and members spaces come and go with the group"
       );
-    }
-
-    if (!new Permissions(scope.split(" "), group).manages(at, "delete")) {
-      throw scopeMissing(`space:${at.spaceType}?manage=delete`);
     }
 
     if (!this.mayManage(uri, member, "delete")) {
@@ -1928,6 +1955,8 @@ export class Group {
         Date.now()
       );
     });
+
+    return true;
   }
 
   // ── Inboxes, an experiment (`src/experimental/inboxes.ts`) ─────────
@@ -2159,8 +2188,13 @@ export class Group {
   } {
     const group = this.#active();
 
+    // As atproto's `assertSpaceAuthority` refuses it: a 400.
     if (spaceAt(uri)?.authority !== group) {
-      throw notAuthorized("the group is not this space's authority");
+      throw new XrpcError(
+        400,
+        "NotAuthorized",
+        "the group is not this space's authority"
+      );
     }
 
     if (this.policy(uri) === undefined) {
@@ -2203,8 +2237,13 @@ export class Group {
       throw bad("RepoNotFound", "no such repo here");
     }
 
+    // As atproto's `assertSpaceAuthority` refuses it: a 400.
     if (spaceAt(archive.space)?.authority !== account.did) {
-      throw notAuthorized("the group is not this space's authority");
+      throw new XrpcError(
+        400,
+        "NotAuthorized",
+        "the group is not this space's authority"
+      );
     }
 
     if (field(archive.policy, "$type") !== POLICY) {
@@ -2807,12 +2846,17 @@ export class Group {
     const account = this.#repo.account();
     const policy = this.policy(space);
 
-    if (account === undefined || policy === undefined) {
+    if (account === undefined) {
       throw bad("SpaceNotFound", "space not found");
     }
 
+    // A revision too far ahead before whether the space was made, as the reference PDS asks.
     if (TID.parse(rev).timestamp / 1000 > Date.now() + 5 * 60 * 1000) {
       throw bad("FutureRev", "repoRev is in the future");
+    }
+
+    if (policy === undefined) {
+      throw bad("SpaceNotFound", "space not found");
     }
 
     // Nothing writes in the spaces of a group switched off; the group itself always may.

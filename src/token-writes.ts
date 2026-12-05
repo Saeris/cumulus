@@ -51,6 +51,35 @@ const validationOf = (collection: string): "valid" | "unknown" =>
 const cidOf = async (collection: string, record: unknown): Promise<string> =>
   (await encodeRecord(collection, record)).cid;
 
+/** The collections a space's configuration is published to, which only the host writes, from that configuration, as atproto's PDS has them (`PUBLISHED_COLLECTIONS`). */
+const PUBLISHED_COLLECTIONS: readonly string[] = [
+  "com.atproto.space.policy",
+  "com.atproto.memberspace.member"
+];
+
+/** A record to be written in a space as a PDS takes it: one with no `$type` takes its collection's (`prepareWrite`). */
+const typed = (collection: string, record: unknown): unknown =>
+  typeof record === "object" &&
+  record !== null &&
+  !Array.isArray(record) &&
+  !("$type" in record)
+    ? { ...record, $type: collection }
+    : record;
+
+/** `validate` as a space write asks it, of `collections`: `true` refuses a record whose lexicon the host doesn't know, as a PDS refuses one (`validateRecord`). Whether a write's result says how it was validated: not when `validate` is `false`. */
+const validation = (body: unknown, collections: readonly string[]): boolean => {
+  const validate = field(body, "validate");
+  const unknown = collections.find(
+    (collection) => validationOf(collection) === "unknown"
+  );
+
+  if (validate === true && unknown !== undefined) {
+    throw invalid(`Unknown lexicon type: ${unknown}`);
+  }
+
+  return validate !== false;
+};
+
 /** The token on a request to `nsid`, once its input is as the standard's lexicon describes it and the repo it names is the group the token acts as. */
 const writer = async (
   env: Env,
@@ -121,11 +150,12 @@ const listed = (kind: "space" | "repo", body: unknown): Write[] => {
   });
 };
 
-/** A write's result, as `applyWrites` lists them. */
+/** A write's result, as `applyWrites` lists them: saying how it was validated unless `validated` is `false`. */
 const result = async (
   kind: "space" | "repo",
   uri: string,
-  write: Write
+  write: Write,
+  validated = true
 ): Promise<Record<string, unknown>> =>
   write.action === "delete"
     ? { $type: `com.atproto.${kind}.applyWrites#deleteResult` }
@@ -133,33 +163,61 @@ const result = async (
         $type: `com.atproto.${kind}.applyWrites#${write.action === "create" ? "createResult" : "updateResult"}`,
         uri,
         cid: await cidOf(write.collection, write.value),
-        validationStatus: validationOf(write.collection)
+        ...(validated && { validationStatus: validationOf(write.collection) })
       };
 
 // ── The group's repos in its spaces ──────────────────────────────────
 
-/** Makes `writes` in the space `body` names as the group, as `token` reaches and its member's roles now let them: the space, the group, and the writes as made. */
+/** Makes `writes` in the space `body` names as the group, as `token` reaches and its member's roles now let them: the space, the group, the writes as asked (each record with its `$type`), those as made, and whether their results say how they were validated. A write of a collection only the host publishes is refused first, as a PDS refuses it before the token's scope is asked. */
 const spaceWrites = async (
   env: Env,
   config: Config,
   headers: Headers,
   nsid: string,
   body: unknown,
-  writes: (group: string) => Write[],
+  writes: () => Write[],
   ensure: boolean
-): Promise<{ space: string; group: string; made: readonly Made[] }> => {
+): Promise<{
+  space: string;
+  group: string;
+  asked: Write[];
+  made: readonly Made[];
+  validated: boolean;
+}> => {
   const token = await writer(env, config, headers, nsid, body);
   const space = text(body, "space");
+  const given = writes();
+  const published = given.find((write) =>
+    PUBLISHED_COLLECTIONS.includes(write.collection)
+  );
+
+  if (published !== undefined) {
+    throw invalid(
+      `${published.collection} records are published by the host from a space's configuration and cannot be written directly`
+    );
+  }
+
+  const asked = given.map((write): Write =>
+    write.action === "delete"
+      ? write
+      : { ...write, value: typed(write.collection, write.value) }
+  );
+  const validated = validation(
+    body,
+    asked
+      .filter((write) => write.action !== "delete")
+      .map((write) => write.collection)
+  );
   const made = await answered(
     groupObject(env, token.group).writeWithToken(
       token.grant.member,
       space,
-      writes(token.group),
+      asked,
       { scope: token.grant.scope, clientId: token.grant.clientId, ensure }
     )
   );
 
-  return { space, group: token.group, made };
+  return { space, group: token.group, asked, made, validated };
 };
 
 const spaceUri = (
@@ -169,25 +227,32 @@ const spaceUri = (
   rkey: string
 ): string => `${space}/${group}/${collection}/${rkey}`;
 
-/** A space record's view: its URI, CID and validation. The record is the one made, if it was made at another key than asked (an invite written while the group's other one to the same person waits is that one, answered), and the one asked otherwise. */
+/** A space record's view: its URI, CID and, unless `validate` was `false`, its validation. The record is the one made, if it was made at another key than asked (an invite written while the group's other one to the same person waits is that one, answered), and the one asked otherwise. */
 const spaceRecord = async (
-  space: string,
-  group: string,
-  body: unknown,
-  rkey: string,
-  made: readonly Made[]
+  {
+    space,
+    group,
+    asked,
+    made,
+    validated
+  }: Awaited<ReturnType<typeof spaceWrites>>,
+  rkey: string
 ): Promise<Record<string, unknown>> => {
-  const collection = text(body, "collection");
+  const [write] = asked;
   const [first] = made;
   const other =
     first !== undefined && first.action !== "delete" && first.rkey !== rkey
       ? first
       : undefined;
+  const collection = write?.collection ?? "";
 
   return {
     uri: spaceUri(space, group, collection, other?.rkey ?? rkey),
-    cid: await cidOf(collection, other?.value ?? field(body, "record")),
-    validationStatus: validationOf(collection)
+    cid: await cidOf(
+      collection,
+      other?.value ?? (write?.action === "delete" ? undefined : write?.value)
+    ),
+    ...(validated && { validationStatus: validationOf(collection) })
   };
 };
 
@@ -199,7 +264,7 @@ export const spaceCreateRecord = async (
 ): Promise<Record<string, unknown>> => {
   const asked = field(body, "rkey");
   const rkey = typeof asked === "string" ? asked : TID.now();
-  const { space, group, made } = await spaceWrites(
+  const written = await spaceWrites(
     env,
     config,
     headers,
@@ -216,7 +281,7 @@ export const spaceCreateRecord = async (
     false
   );
 
-  return spaceRecord(space, group, body, rkey, made);
+  return spaceRecord(written, rkey);
 };
 
 export const spacePutRecord = async (
@@ -226,7 +291,7 @@ export const spacePutRecord = async (
   body: unknown
 ): Promise<Record<string, unknown>> => {
   const rkey = text(body, "rkey");
-  const { space, group, made } = await spaceWrites(
+  const written = await spaceWrites(
     env,
     config,
     headers,
@@ -243,7 +308,7 @@ export const spacePutRecord = async (
     true
   );
 
-  return spaceRecord(space, group, body, rkey, made);
+  return spaceRecord(written, rkey);
 };
 
 export const spaceDeleteRecord = async (
@@ -277,24 +342,24 @@ export const spaceApplyWrites = async (
   headers: Headers,
   body: unknown
 ): Promise<Record<string, unknown>> => {
-  const writes = listed("space", body);
-  const { space, group } = await spaceWrites(
+  const { space, group, asked, validated } = await spaceWrites(
     env,
     config,
     headers,
     "com.atproto.space.applyWrites",
     body,
-    () => writes,
+    () => listed("space", body),
     false
   );
 
   return {
     results: await Promise.all(
-      writes.map(async (write) =>
+      asked.map(async (write) =>
         result(
           "space",
           spaceUri(space, group, write.collection, write.rkey),
-          write
+          write,
+          validated
         )
       )
     )

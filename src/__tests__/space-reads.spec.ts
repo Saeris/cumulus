@@ -289,6 +289,10 @@ describe("reading a group's spaces with a credential", () => {
     expect(
       writers.body.repos.map((repo) => ("repo" in repo ? repo.repo : undefined))
     ).toEqual(expect.arrayContaining([group, bob.did, dave.did]));
+    // Each repo's latest state, without the revision before it, as listWriters' lexicon says it is not set: only a syncer told of each change is.
+    expect(writers.body.repos.filter((repo) => "prevSpaceRev" in repo)).toEqual(
+      []
+    );
 
     // The repo whole, and from its op log, as a syncer pulls it.
     const pulled = await space.pullRepo({ repo: group as `did:plc:${string}` });
@@ -361,6 +365,10 @@ describe("reading a group's spaces with a credential", () => {
     });
 
     expect(new Uint8Array(picture.body)).toEqual(png);
+    // Served as a download named for its CID, as a PDS serves a space's file, so no browser shows it as a page of the host's.
+    expect(picture.headers.get("content-disposition")).toBe(
+      `attachment; filename="${blob.ref.$link}"`
+    );
 
     // A file no record of the group's in the space references is not the space's to give.
     await expect(
@@ -369,6 +377,31 @@ describe("reading a group's spaces with a credential", () => {
         cid: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
       })
     ).rejects.toMatchObject({ error: "BlobNotFound" });
+  });
+
+  it("reads a listRecords cursor as a record's URI in the repo asked, as a PDS reads one", async () => {
+    const space = reader(members, fromPds(alice));
+    const repo = group as `did:plc:${string}`;
+    const prefix = `${membersOf(group)}/${group}`;
+    const first = await space.listRecords({ repo, limit: 1 });
+    const { cursor: next = "" } = first.body;
+
+    // The cursor the host answered pages on.
+    expect(next).toEqual(expect.stringMatching(`^${prefix}/`));
+    expect(
+      (await space.listRecords({ repo, cursor: next })).body.records
+    ).not.toContainEqual(first.body.records[0]);
+
+    // Anything else under the repo that is no record's URI is `InvalidCursor`, as `isAtUriString` refuses it.
+    for (const cursor of [
+      `${prefix}/org.atgrp.membership/not a key`,
+      `${prefix}/not an nsid`
+    ]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(space.listRecords({ repo, cursor })).rejects.toMatchObject({
+        error: "InvalidCursor"
+      });
+    }
   });
 
   it("lets an app with a group token read as the group, by a delegation the group signs, as far as its member reads", async () => {

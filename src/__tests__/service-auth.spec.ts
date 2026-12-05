@@ -164,4 +164,43 @@ describe("service auth", () => {
       error
     });
   });
+
+  /** One of atproto's own methods (a repo host telling of a write, an account arriving) is called by atproto's servers, which read a refusal by the names atproto's `verifyJwt` gives it; the `org.atgrp.*` methods keep the reference group host's. */
+  it.each([
+    [
+      "is missing",
+      async (): Promise<string | undefined> => undefined,
+      "MissingJwt"
+    ],
+    [
+      "has expired",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ exp: Math.floor(Date.now() / 1000) - 60 }))}`,
+      "JwtExpired"
+    ],
+    [
+      "names an issuer whose key can't be found",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(alice, claims({ iss: "did:plc:nobodyaaaaaaaaaaaaaaaaa" }))}`,
+      "AuthenticationRequired"
+    ],
+    [
+      "was signed by another key than the issuer's",
+      async (): Promise<string> =>
+        `Bearer ${await jwt(await Secp256k1PrivateKeyExportable.createKeypair(), claims())}`,
+      "BadJwtSignature"
+    ]
+  ])(
+    "for one of atproto's own methods, is refused as atproto names it when it %s",
+    async (_why, authorization, error) => {
+      await expect(
+        serviceCaller(await authorization(), {
+          lxm: LXM,
+          serviceDid: SERVICE,
+          plcUrl: "https://plc.test",
+          atproto: true
+        })
+      ).rejects.toMatchObject({ status: 401, error });
+    }
+  );
 });

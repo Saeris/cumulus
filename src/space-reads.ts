@@ -389,12 +389,13 @@ export const spaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${held.cid} here`);
       }
 
-      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them.
+      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them, a download named for its CID, as a PDS serves one.
       return privately(
         new Response(file.body, {
           headers: {
             "content-type": held.mimeType,
             "content-length": String(held.size),
+            "content-disposition": `attachment; filename="${held.cid}"`,
             "x-content-type-options": "nosniff",
             "content-security-policy": "default-src 'none'; sandbox"
           }
@@ -587,12 +588,12 @@ export const getDelegationToken = async (
   };
 };
 
-/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it. */
+/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it: `params` as its lexicon has checked them, then, as atproto's `assertSpaceAuthority` asks, the scope (`ScopeMissing`) and the space's authority (`NotAuthorized`). */
 export const getSpace = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: URLSearchParams
+  params: Record<string, unknown>
 ): Promise<unknown> => {
   const token = await acting(
     env,
@@ -601,10 +602,10 @@ export const getSpace = async (
     "GET",
     "/xrpc/com.atproto.space.getSpace"
   );
-  const space = param(params, "space");
+  const space = String(params["space"]);
   const at = spaceAt(space);
 
-  if (at?.authority !== token.group) {
+  if (at === undefined) {
     throw new XrpcError(400, "SpaceNotFound", "the group has no such space");
   }
 
@@ -613,6 +614,14 @@ export const getSpace = async (
       403,
       "ScopeMissing",
       `the token's scope does not hold space:${at.spaceType}?action=read_self`
+    );
+  }
+
+  if (at.authority !== token.group) {
+    throw new XrpcError(
+      400,
+      "NotAuthorized",
+      "the group is not this space's authority"
     );
   }
 

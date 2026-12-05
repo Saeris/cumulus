@@ -34,7 +34,13 @@ import type { Change } from "./plc";
 import { spaceAt } from "./rbac";
 import { acting, type Acting } from "./resource";
 import { accountOf, serviceCaller } from "./service-auth";
-import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
+import {
+  answered,
+  checkEncoding,
+  invalid,
+  unauthorized,
+  XrpcError
+} from "./xrpc";
 
 const SERVER = "com.atproto.server";
 const IDENTITY = "com.atproto.identity";
@@ -378,7 +384,8 @@ export const createAccount = async (
     await serviceCaller(headers.get("authorization"), {
       lxm: CREATE_ACCOUNT,
       serviceDid: config.serviceDid,
-      plcUrl: config.plcUrl
+      plcUrl: config.plcUrl,
+      atproto: true
     })
   );
 
@@ -475,15 +482,17 @@ const arriving = async (
   return { did, group };
 };
 
-/** A request's body, of `encoding`, read whole up to `most` bytes: `PayloadTooLargeError` past it. */
+/** A request's body, of `encoding` (as XRPC reads one: `checkEncoding`), read whole up to `most` bytes: `PayloadTooLargeError` past it. */
 const bodyOf = async (
   request: Request,
   encoding: string,
   most: number
 ): Promise<Uint8Array> => {
-  if (!(request.headers.get("content-type") ?? "").startsWith(encoding)) {
-    throw invalid(`the input is ${encoding}`);
-  }
+  checkEncoding(
+    request.headers,
+    encoding,
+    request.body === null || request.headers.get("content-length") === "0"
+  );
 
   const tooLarge = new XrpcError(
     413,
@@ -575,7 +584,7 @@ export const arrivingUpload = async (
   const named = request.headers.get("content-type")?.split(";")[0]?.trim();
   const mimeType =
     named === undefined || named === "" ? "application/octet-stream" : named;
-  const bytes = await bodyOf(request, "", BLOB_UPLOAD_LIMIT);
+  const bytes = await bodyOf(request, "*/*", BLOB_UPLOAD_LIMIT);
   const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
 
   await env.BLOBS.put(blobKey(did, cid), bytes, {
@@ -731,10 +740,12 @@ export const ownSpaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${cid} here`);
       }
 
+      // A download named for its CID, as a PDS serves a space's file.
       return new Response(file.body, {
         headers: {
           "content-type": held.mimeType,
           "content-length": String(held.size),
+          "content-disposition": `attachment; filename="${held.cid}"`,
           "x-content-type-options": "nosniff",
           "content-security-policy": "default-src 'none'; sandbox"
         }
