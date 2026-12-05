@@ -30,6 +30,7 @@ import {
   writeSpaceMetaStar
 } from "@atproto/space";
 import { commitToJson } from "@getcirrus/spaces";
+import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
@@ -110,6 +111,9 @@ const RETRY_MS = 5000;
 
 /** How many events are handed over at a time. */
 const BATCH = 100;
+
+/** A record's URI, a space's among them, as a `listRecords` cursor is one. */
+const RECORD_URI = v.pipe(v.string(), valicon.atUri());
 
 /** A code or refresh token refused, as OAuth names it. */
 const invalidGrant = (message: string): XrpcError =>
@@ -2064,7 +2068,12 @@ export class GroupDO extends DurableObject<Env> {
         case "listRecords": {
           const prefix = `${space}/${group}/`;
 
-          if (asked.cursor !== undefined && !asked.cursor.startsWith(prefix)) {
+          // A record's URI, as a PDS reads a cursor (`isAtUriString`), and in the repo asked, as this host has it.
+          if (
+            asked.cursor !== undefined &&
+            (!v.is(RECORD_URI, asked.cursor) ||
+              !asked.cursor.startsWith(prefix))
+          ) {
             throw new XrpcError(
               400,
               "InvalidCursor",

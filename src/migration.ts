@@ -739,10 +739,12 @@ export const ownSpaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${cid} here`);
       }
 
+      // A download named for its CID, as a PDS serves a space's file.
       return new Response(file.body, {
         headers: {
           "content-type": held.mimeType,
           "content-length": String(held.size),
+          "content-disposition": `attachment; filename="${held.cid}"`,
           "x-content-type-options": "nosniff",
           "content-security-policy": "default-src 'none'; sandbox"
         }

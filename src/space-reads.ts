@@ -389,12 +389,13 @@ export const spaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${held.cid} here`);
       }
 
-      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them.
+      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them, a download named for its CID, as a PDS serves one.
       return privately(
         new Response(file.body, {
           headers: {
             "content-type": held.mimeType,
             "content-length": String(held.size),
+            "content-disposition": `attachment; filename="${held.cid}"`,
             "x-content-type-options": "nosniff",
             "content-security-policy": "default-src 'none'; sandbox"
           }
