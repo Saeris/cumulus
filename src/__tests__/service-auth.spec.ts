@@ -24,9 +24,10 @@ const b64 = (value: unknown): string =>
 
 const jwt = async (
   key: Secp256k1PrivateKeyExportable,
-  claims: Record<string, unknown>
+  claims: Record<string, unknown>,
+  typ = "JWT"
 ): Promise<string> => {
-  const signed = `${b64({ typ: "JWT", alg: "ES256K" })}.${b64(claims)}`;
+  const signed = `${b64({ typ, alg: "ES256K" })}.${b64(claims)}`;
 
   return `${signed}.${toBase64Url(await key.sign(encodeUtf8(signed)))}`;
 };
@@ -100,6 +101,25 @@ describe("service auth", () => {
 
     await expect(caller(`Bearer ${token}`)).resolves.toBe(ALICE);
   });
+
+  /** A service of an account (its labeler, `did#atproto_labeler`) is not the account: a method only the account itself may call, as a repo host says its account wrote (`notifyRepoUpdate`), must see the issuer as the token writes it, not the account it is a service of. Its key is the account's all the same. */
+  it("names the issuer as its token writes it, a service of the account and all", async () => {
+    const token = await jwt(alice, claims({ iss: `${ALICE}#atproto_labeler` }));
+
+    await expect(caller(`Bearer ${token}`)).resolves.toBe(
+      `${ALICE}#atproto_labeler`
+    );
+  });
+
+  /** An OAuth access token, a refresh token or a DPoP proof is signed for something else than calling one method at one host, so none is service auth, however it is signed: as atproto's `verifyJwt` refuses them. Any other `typ`, or none, is taken. */
+  it.each(["at+jwt", "refresh+jwt", "dpop+jwt"])(
+    "is refused when it is typed %s",
+    async (typ) => {
+      await expect(
+        caller(`Bearer ${await jwt(alice, claims(), typ)}`)
+      ).rejects.toMatchObject({ status: 401, error: "BadJwtType" });
+    }
+  );
 
   it.each([
     [

@@ -33,7 +33,7 @@ import { checkInput } from "./lexicons";
 import type { Change } from "./plc";
 import { spaceAt } from "./rbac";
 import { acting, type Acting } from "./resource";
-import { serviceCaller } from "./service-auth";
+import { accountOf, serviceCaller } from "./service-auth";
 import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
 
 const SERVER = "com.atproto.server";
@@ -373,11 +373,14 @@ export const createAccount = async (
     );
   }
 
-  const group = await serviceCaller(headers.get("authorization"), {
-    lxm: CREATE_ACCOUNT,
-    serviceDid: config.serviceDid,
-    plcUrl: config.plcUrl
-  });
+  // The account a service of it (`did#fragment`) is, as the reference group host's `import.rs` takes it.
+  const group = accountOf(
+    await serviceCaller(headers.get("authorization"), {
+      lxm: CREATE_ACCOUNT,
+      serviceDid: config.serviceDid,
+      plcUrl: config.plcUrl
+    })
+  );
 
   if (group !== asked.did) {
     throw unauthorized(
