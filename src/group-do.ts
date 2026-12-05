@@ -2412,15 +2412,23 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone. */
+  /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone: nothing, for one deleted already. */
   async deleteSpace(
     member: string,
     token: TokenWrite,
     space: string
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
-      await this.#group.deleteSpace(member, token, space);
-      this.#credentials.deleted(space, Date.now());
+      if (
+        await this.#group.deleteSpace(
+          member,
+          token,
+          space,
+          this.#credentials.wasDeleted(space)
+        )
+      ) {
+        this.#credentials.deleted(space, Date.now());
+      }
 
       return undefined;
     });

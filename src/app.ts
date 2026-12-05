@@ -571,15 +571,11 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
-  "com.atproto.space.getSpace": async (c, config) =>
-    c.json(
-      await getSpace(
-        c.env,
-        config,
-        c.req.raw.headers,
-        new URL(c.req.url).searchParams
-      )
-    ),
+  "com.atproto.space.getSpace": async (c, config) => {
+    const params = queryOf(c, "com.atproto.space.getSpace");
+
+    return c.json(await getSpace(c.env, config, c.req.raw.headers, params));
+  },
 
   "com.atproto.admin.getSubjectStatus": async (c, config) =>
     c.json(

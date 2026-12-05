@@ -587,12 +587,12 @@ export const getDelegationToken = async (
   };
 };
 
-/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it. */
+/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it: `params` as its lexicon has checked them, then, as atproto's `assertSpaceAuthority` asks, the scope (`ScopeMissing`) and the space's authority (`NotAuthorized`). */
 export const getSpace = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: URLSearchParams
+  params: Record<string, unknown>
 ): Promise<unknown> => {
   const token = await acting(
     env,
@@ -601,10 +601,10 @@ export const getSpace = async (
     "GET",
     "/xrpc/com.atproto.space.getSpace"
   );
-  const space = param(params, "space");
+  const space = String(params["space"]);
   const at = spaceAt(space);
 
-  if (at?.authority !== token.group) {
+  if (at === undefined) {
     throw new XrpcError(400, "SpaceNotFound", "the group has no such space");
   }
 
@@ -613,6 +613,14 @@ export const getSpace = async (
       403,
       "ScopeMissing",
       `the token's scope does not hold space:${at.spaceType}?action=read_self`
+    );
+  }
+
+  if (at.authority !== token.group) {
+    throw new XrpcError(
+      400,
+      "NotAuthorized",
+      "the group is not this space's authority"
     );
   }
 

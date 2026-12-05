@@ -430,4 +430,76 @@ describe("a group's other spaces", () => {
       })
     ).resolves.toMatchObject({ status: 403, body: { error: "NotAuthorized" } });
   });
+
+  it("answers its policy methods as atproto's do, in their order: the scope, the space's authority, the policy asked, whether the space is kept, then the member's roles", async () => {
+    const elsewhere = `at:space/${alice.did}/com.example.forum/main`;
+    const never = `at:space/${group}/com.example.forum/never`;
+    // A grant reaching the space wherever it is, and one reaching only the group's: as an app's session may hold either.
+    const anywhere = {
+      scope: `space:com.example.forum?authority=${alice.did}&action=read_self&manage=update&manage=delete space:com.example.forum?manage=update&manage=delete`,
+      clientId: "https://app.example/client-metadata.json"
+    };
+    const refusal = async (
+      method: string,
+      ...args: unknown[]
+    ): Promise<unknown> => {
+      const answer = await sandbox.call<{
+        refused?: { status: number; error: string };
+      }>("GROUP", group, method, alice.did, ...args);
+
+      return answer.refused ?? "answered";
+    };
+
+    // Another account's space, once the scope reaches it, is no space of the group's to be found or not: `NotAuthorized`, a 400, as `assertSpaceAuthority` answers.
+    await expect(
+      refusal("updateSpace", anywhere, elsewhere, policy())
+    ).resolves.toMatchObject({ status: 400, error: "NotAuthorized" });
+    await expect(
+      refusal("deleteSpace", anywhere, elsewhere)
+    ).resolves.toMatchObject({ status: 400, error: "NotAuthorized" });
+    await expect(
+      refusal("exportSpaceMeta", anywhere.scope, elsewhere)
+    ).resolves.toMatchObject({ status: 400, error: "NotAuthorized" });
+
+    // The policy asked is read before whether the space is kept, as the PDS normalizes it first.
+    await expect(
+      refusal("updateSpace", anywhere, never, { $type: "com.example.policy" })
+    ).resolves.toMatchObject({ status: 400, error: "UnsupportedPolicy" });
+    await expect(
+      refusal("updateSpace", anywhere, never, policy())
+    ).resolves.toMatchObject({ status: 400, error: "SpaceNotFound" });
+
+    // A space deleted (the forum, above) is deleted again, telling nobody; one never made is not found; and the scope is still asked first.
+    await expect(refusal("deleteSpace", anywhere, forum())).resolves.toBe(
+      "answered"
+    );
+    await expect(
+      refusal("deleteSpace", anywhere, never)
+    ).resolves.toMatchObject({ status: 400, error: "SpaceNotFound" });
+    await expect(
+      refusal(
+        "deleteSpace",
+        { ...anywhere, scope: "space:com.example.forum?manage=update" },
+        forum()
+      )
+    ).resolves.toMatchObject({ status: 403, error: "ScopeMissing" });
+
+    // `getSpace`'s `space` is read before its token, and its scope before the space's authority: a group token reaches only the group's own spaces.
+    const unauthenticated = await sandbox.fetch(
+      "/xrpc/com.atproto.space.getSpace?space=not-a-space"
+    );
+
+    expect(unauthenticated.status).toBe(400);
+    await expect(unauthenticated.json()).resolves.toMatchObject({
+      error: "InvalidRequest"
+    });
+
+    const meta = await groupToken(sandbox, alice, group, metaOf(group));
+
+    await expect(
+      asGroup(sandbox, meta, "com.atproto.space.getSpace", {
+        params: { space: `at:space/${alice.did}/org.atgrp.meta/self` }
+      })
+    ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
+  });
 });
