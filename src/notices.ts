@@ -50,6 +50,22 @@ export const serviceJwt = async (
   return `${signed}.${toBase64Url(await signer.sign(encodeUtf8(signed)))}`;
 };
 
+/** Where a syncer's `endpoint` is asked and told, as the reference has it: at its origin, its path and query unused, so it is a server answering the protocol's own paths that confirms. None for one the host won't ask: not https (http only while the host at `publicUrl` is on http itself), or naming a user. */
+const originOf = (endpoint: string, publicUrl: string): string | undefined => {
+  if (!URL.canParse(endpoint)) {
+    return undefined;
+  }
+
+  const url = new URL(endpoint);
+  const asked =
+    url.protocol === "https:" ||
+    (url.protocol === "http:" && publicUrl.startsWith("http://"));
+
+  return asked && url.username === "" && url.password === ""
+    ? url.origin
+    : undefined;
+};
+
 /** What an answer's status says of delivering what was sent. */
 const delivery = (status: number): Delivery =>
   status >= 200 && status < 300
@@ -87,10 +103,15 @@ export const deliverNotice = async (
 ): Promise<Delivery> => {
   try {
     if (notice.kind === "notifySpaceUpdate") {
-      return await post(
-        `${notice.target.replace(/\/+$/u, "")}/xrpc/com.atproto.space.notifySpaceUpdate`,
-        { space: notice.space, token: notice.token, update: notice.body }
-      );
+      const origin = originOf(notice.target, configFrom(env).publicUrl);
+
+      return origin === undefined
+        ? "failed"
+        : await post(`${origin}/xrpc/com.atproto.space.notifySpaceUpdate`, {
+            space: notice.space,
+            token: notice.token,
+            update: notice.body
+          });
     }
 
     const repoUpdate = notice.kind === "notifyRepoUpdate";
@@ -117,36 +138,47 @@ export const deliverNotice = async (
   }
 };
 
-/** Asks the endpoint `to` names to confirm it asked to hear of `space`: it echoes a challenge, within ten seconds. `RegistrationNotConfirmed` otherwise. */
+/** Asks the endpoint `to` names, at its origin, to confirm it asked to hear of `space`: it echoes a challenge, within ten seconds, as JSON. `RegistrationNotConfirmed` otherwise, and for one the host won't ask, which is sent nothing. */
 export const confirmRegistration = async (
   space: string,
-  to: Registration
+  to: Registration,
+  publicUrl: string
 ): Promise<void> => {
+  const origin = originOf(to.endpoint, publicUrl);
   const challenge = random(16);
   let echoed: unknown;
 
   try {
-    const response = await fetch(
-      `${to.endpoint.replace(/\/+$/u, "")}/xrpc/com.atproto.space.confirmRegistration`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ space, token: to.token, challenge }),
-        redirect: "manual",
-        signal: AbortSignal.timeout(CONFIRM_MS)
-      }
-    );
-    const text = await response.text();
+    if (origin !== undefined) {
+      const response = await fetch(
+        `${origin}/xrpc/com.atproto.space.confirmRegistration`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ space, token: to.token, challenge }),
+          redirect: "manual",
+          signal: AbortSignal.timeout(CONFIRM_MS)
+        }
+      );
+      const text = await response.text();
+      // A server that reflects what it is sent echoes the challenge too: only JSON, the method's own answer, confirms.
+      const json =
+        response.headers
+          .get("content-type")
+          ?.split(";")[0]
+          ?.trim()
+          .toLowerCase() === "application/json";
 
-    const said: unknown =
-      response.ok && text.length <= CONFIRMATION_AT_MOST
-        ? JSON.parse(text)
-        : undefined;
+      const said: unknown =
+        response.ok && json && text.length <= CONFIRMATION_AT_MOST
+          ? JSON.parse(text)
+          : undefined;
 
-    echoed =
-      typeof said === "object" && said !== null
-        ? (Reflect.get(said, "challenge") as unknown)
-        : undefined;
+      echoed =
+        typeof said === "object" && said !== null
+          ? (Reflect.get(said, "challenge") as unknown)
+          : undefined;
+    }
   } catch {
     echoed = undefined;
   }

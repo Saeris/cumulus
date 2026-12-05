@@ -43,7 +43,11 @@ import {
   type Outstanding
 } from "./plc";
 import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
-import { Credentials, type Registration } from "./credentials";
+import {
+  Credentials,
+  REGISTRATIONS_AT_MOST,
+  type Registration
+} from "./credentials";
 import { spaceAt } from "./rbac";
 import { recordJson } from "./repo/records";
 import {
@@ -2175,7 +2179,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2255,11 +2259,33 @@ export class GroupDO extends DurableObject<Env> {
         throw new XrpcError(400, "SpaceNotFound", "space not found");
       }
 
+      const registered =
+        notify === undefined
+          ? undefined
+          : this.#credentials.registeredUntil(space, notify);
+
+      // Renewed if it is active already; else within the space's limit, and confirmed, now or when it first registered, as the reference has it.
       if (
         notify !== undefined &&
-        !this.#credentials.registered(space, notify)
+        (registered === undefined || registered <= now)
       ) {
-        await confirmRegistration(space, notify);
+        if (
+          this.#credentials.registrations(space, now) >= REGISTRATIONS_AT_MOST
+        ) {
+          throw new XrpcError(
+            400,
+            "TooManyRegistrations",
+            `the space has ${String(REGISTRATIONS_AT_MOST)} registrations`
+          );
+        }
+
+        if (registered === undefined) {
+          await confirmRegistration(
+            space,
+            notify,
+            configFrom(this.env).publicUrl
+          );
+        }
       }
 
       const credential = await createSpaceCredential({

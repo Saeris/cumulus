@@ -488,17 +488,12 @@ export const authorizeSpaceSync = async (
     throw invalid("credentialKey is a P-256 did:key");
   }
 
-  if (input.notify !== undefined) {
-    const { protocol } = new URL(input.notify.endpoint);
-    const httpHere = config.publicUrl.startsWith("http://");
-
-    if (!(protocol === "https:" || (httpHere && protocol === "http:"))) {
-      throw invalid("notify's endpoint is an https URL");
-    }
-
-    if (new TextEncoder().encode(input.notify.token).length > TOKEN_AT_MOST) {
-      throw invalid("notify's token is at most 512 bytes");
-    }
+  // An endpoint is a URI, as its lexicon has checked; whether it is one the host asks is for confirming it to find out (`confirmRegistration`).
+  if (
+    input.notify !== undefined &&
+    new TextEncoder().encode(input.notify.token).length > TOKEN_AT_MOST
+  ) {
+    throw invalid("notify's token is at most 512 bytes");
   }
 
   const found = await hostObject(env).find(at.authority);

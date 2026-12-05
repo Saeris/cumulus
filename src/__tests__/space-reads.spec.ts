@@ -593,4 +593,119 @@ describe("reading a group's spaces with a credential", () => {
       "InvalidDelegationToken"
     );
   });
+
+  /**
+   * A syncer's endpoint is one the host calls on every change to a space, so whoever may read a space must not make it call anywhere without bound: an endpoint confirms at its origin, where only a server that speaks the protocol answers, and with the challenge as JSON, as a server that reflects whatever it is sent does not; one the host won't ask is answered so and sent nothing; and a space takes 64 at once, one registered already renewing whatever the count.
+   */
+  it("registers a syncer at its endpoint's origin, by a JSON echo of the challenge, never one it won't ask, and 64 to a space at most", async () => {
+    const metaSpace = `at:space/${group}/org.atgrp.meta/self`;
+    const asked: { token: unknown; path: string }[] = [];
+    const unmount = sandbox.terrarium.mount("syncer.test", async (request) => {
+      const url = new URL(request.url);
+      const body = await request.json<Record<string, unknown>>();
+
+      asked.push({
+        token: body["token"],
+        path: `${url.pathname}${url.search}`
+      });
+
+      // This one reflects what it is sent, as text.
+      return body["token"] === "reflecting"
+        ? Response.json(body, { headers: { "content-type": "text/plain" } })
+        : Response.json({ challenge: body["challenge"] });
+    });
+    const credentialKey = await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did");
+    /** What the host answers a syncer registering for the public meta space: its error, or 200. */
+    const register = async (
+      endpoint: string,
+      token: string
+    ): Promise<string | number> => {
+      const response = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space: metaSpace,
+            credentialKey,
+            notify: { endpoint, token }
+          })
+        }
+      );
+      const { error } = await response.json<{ error?: string }>();
+
+      return error ?? response.status;
+    };
+    const sentTo = (token: string): string[] =>
+      asked.filter((one) => one.token === token).map(({ path }) => path);
+
+    try {
+      // Confirmed at its origin, its path and query unused, and told there.
+      await expect(
+        register("https://syncer.test/base?x=", "pathed")
+      ).resolves.toBe(200);
+      expect(sentTo("pathed")).toEqual([
+        "/xrpc/com.atproto.space.confirmRegistration"
+      ]);
+      expect(
+        (
+          await asGroup(
+            sandbox,
+            await groupToken(sandbox, alice, group, metaSpace),
+            "com.atproto.space.putRecord",
+            {
+              body: {
+                repo: group,
+                space: metaSpace,
+                collection: "org.atgrp.about",
+                rkey: "self",
+                record: { $type: "org.atgrp.about", displayName: "Readers" }
+              }
+            }
+          )
+        ).status
+      ).toBe(200);
+      await expect
+        .poll(() => sentTo("pathed"), { timeout: 5000 })
+        .toContain("/xrpc/com.atproto.space.notifySpaceUpdate");
+
+      // An echo that isn't JSON confirms nothing.
+      await expect(register("https://syncer.test", "reflecting")).resolves.toBe(
+        "RegistrationNotConfirmed"
+      );
+
+      // One the host won't ask, plain http while it is on https or one naming a user, is never confirmed, and sent nothing.
+      for (const endpoint of [
+        "http://syncer.test",
+        "https://someone:secret@syncer.test"
+      ]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        await expect(register(endpoint, "unasked")).resolves.toBe(
+          "RegistrationNotConfirmed"
+        );
+      }
+
+      expect(sentTo("unasked")).toEqual([]);
+
+      // 64 at once: the 65th is refused and sent nothing, and one active renews.
+      for (let n = 2; n <= 64; n++) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn, as the count grows
+        await expect(
+          register("https://syncer.test", `syncer-${String(n)}`)
+        ).resolves.toBe(200);
+      }
+
+      await expect(
+        register("https://syncer.test", "one-too-many")
+      ).resolves.toBe("TooManyRegistrations");
+      expect(sentTo("one-too-many")).toEqual([]);
+      await expect(
+        register("https://syncer.test/base?x=", "pathed")
+      ).resolves.toBe(200);
+    } finally {
+      unmount();
+    }
+  });
 });

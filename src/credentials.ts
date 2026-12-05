@@ -69,6 +69,9 @@ export const SYNCER_RETRIES_MS = [
 ];
 export const SYNCER_DELIVER_FOR_MS = 72 * 60 * 60_000;
 
+/** The most syncers registered for a space at once, lapsed ones not counted, as the reference group host has it: each is told of every change, so no reader may have the host call endpoints without bound. */
+export const REGISTRATIONS_AT_MOST = 64;
+
 /** Word of the group's own write owed to a space's authority elsewhere is tried for a day, the wait before each retry from ten seconds, doubling, up to an hour: as the reference's `DELIVER_FOR` and `retry_delay` have it. */
 export const REPO_UPDATE_DELIVER_FOR_MS = 24 * 60 * 60_000;
 const FIRST_RETRY_MS = 10_000;
@@ -251,18 +254,31 @@ export class Credentials {
     );
   }
 
-  /** Whether `to` is registered for `space`, lapsed or not: it confirmed it asked to be, then. */
-  registered(space: string, to: Registration): boolean {
-    return (
-      this.#sql
-        .exec(
-          "SELECT 1 FROM registration WHERE space = ? AND endpoint = ? AND token = ?",
-          space,
-          to.endpoint,
-          to.token
-        )
-        .toArray().length > 0
-    );
+  /** Until when `to` is registered for `space`, lapsed or not (it confirmed it asked to be, then); none if it never was. */
+  registeredUntil(space: string, to: Registration): number | undefined {
+    const [row] = this.#sql
+      .exec(
+        "SELECT until FROM registration WHERE space = ? AND endpoint = ? AND token = ?",
+        space,
+        to.endpoint,
+        to.token
+      )
+      .toArray();
+
+    return row === undefined ? undefined : integer(row["until"]);
+  }
+
+  /** How many registrations for `space` have not lapsed by `now`. */
+  registrations(space: string, now: number): number {
+    const [row] = this.#sql
+      .exec(
+        "SELECT COUNT(*) AS n FROM registration WHERE space = ? AND until > ?",
+        space,
+        now
+      )
+      .toArray();
+
+    return integer(row?.["n"]);
   }
 
   /** Registers `to` for `space` until `until`, renewed with each credential, bound to the grant that bought it, if one did. */
