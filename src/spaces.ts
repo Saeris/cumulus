@@ -4,7 +4,7 @@
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
 import { toBase64 } from "@atcute/multibase";
-import { LtHash } from "@atproto/space";
+import { LtHash, MAX_RECORD_SIZE } from "@atproto/space";
 import type { BlobRow } from "./blobs";
 import { spaceAt } from "./rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
@@ -320,7 +320,7 @@ export class Spaces {
   }
 
   /**
-   * `writes` to the group's repo in `space`, checked against what is there as the writes before each leave it, and encoded: a `put` made a create or an update, or left out if it puts what is there. A create needs its path free, an update or a delete a record there, and a record its collection's `$type` and only the data model's values; a record may reference no blob, as no route uploads one yet.
+   * `writes` to the group's repo in `space`, checked against what is there as the writes before each leave it, and encoded: a `put` made a create or an update, or left out if it puts what is there. A create needs its path free (`RecordAlreadyExists`), an update or a delete a record there (`RecordNotFound`), as the spaces' lexicons name them, and a record its collection's `$type`, only the data model's values and at most 1 MiB of DRISL, as atproto's PDS keeps one; a record may reference no blob, as no route uploads one yet.
    *
    * The space is one of the group's own unless `elsewhere`: a space someone else is the authority of (an invitee's inbox), where the group keeps only its own repo, and whose policy is not the group's to know.
    */
@@ -349,14 +349,22 @@ export class Spaces {
       const prev = cidAt(write.collection, write.rkey);
 
       if (write.action === "create" && prev !== undefined) {
-        throw invalid(`there is a record already at ${path}`);
+        throw new XrpcError(
+          400,
+          "RecordAlreadyExists",
+          `there is a record already at ${path}`
+        );
       }
 
       if (
         (write.action === "update" || write.action === "delete") &&
         prev === undefined
       ) {
-        throw invalid(`there is no record at ${path}`);
+        throw new XrpcError(
+          400,
+          "RecordNotFound",
+          `there is no record at ${path}`
+        );
       }
 
       if (write.action === "delete") {
@@ -375,6 +383,12 @@ export class Spaces {
 
       // oxlint-disable-next-line eslint/no-await-in-loop -- each record is hashed in turn, in the batch's order
       const encoded = await encodeRecord(write.collection, write.value);
+
+      if (encoded.bytes.length > MAX_RECORD_SIZE) {
+        throw invalid(
+          `Record too large: ${String(encoded.bytes.length)} bytes, max ${String(MAX_RECORD_SIZE)}`
+        );
+      }
 
       if (write.action === "put" && prev === encoded.cid) {
         continue;

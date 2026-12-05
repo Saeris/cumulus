@@ -735,28 +735,32 @@ const queries: Readonly<Record<string, Method>> = {
     )
 };
 
-/** A procedure's JSON input, read whole up to the most any method reads. */
-const input = async (c: Ctx): Promise<unknown> => {
+/** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
+const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
   if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
     throw invalid("the input is application/json");
   }
 
-  const text = await c.req.text();
+  const bytes = await c.req.arrayBuffer();
 
-  if (text.length > INPUT_AT_MOST) {
+  if (bytes.byteLength > most) {
     throw new XrpcError(
       413,
       "PayloadTooLargeError",
-      `a JSON input is at most ${String(INPUT_AT_MOST)} bytes`
+      `a JSON input is at most ${String(most)} bytes`
     );
   }
 
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     throw invalid("the input is not JSON");
   }
 };
+
+/** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */
+const WRITE_AT_MOST = 1_000_000;
+const DELETE_AT_MOST = 150 * 1024;
 
 const procedures: Readonly<Record<string, Method>> = {
   [CREATE_GROUP]: async (c, config) =>
@@ -806,22 +810,42 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.space.createRecord": async (c, config) =>
     c.json(
-      await spaceCreateRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spaceCreateRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.putRecord": async (c, config) =>
     c.json(
-      await spacePutRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spacePutRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.deleteRecord": async (c, config) =>
     c.json(
-      await spaceDeleteRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spaceDeleteRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, DELETE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.applyWrites": async (c, config) =>
     c.json(
-      await spaceApplyWrites(c.env, config, c.req.raw.headers, await input(c))
+      await spaceApplyWrites(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.repo.createRecord": async (c, config) =>
