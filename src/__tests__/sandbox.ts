@@ -7,7 +7,10 @@ import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { promisify } from "node:util";
 import { decode, decodeFirst } from "@atcute/cbor";
-import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import {
   createTerrarium,
   serviceAuth as signedFor,
@@ -24,6 +27,7 @@ import {
   type Request as WorkerRequest
 } from "miniflare";
 import { unstable_getMiniflareWorkerOptions } from "wrangler";
+import { genesis } from "../plc";
 
 export const HOST = "cumulus.test";
 export const HOST_URL = `https://${HOST}`;
@@ -336,6 +340,35 @@ export const serviceAuth = async (
   lxm: string,
   aud = host.did
 ): Promise<string> => signedFor(hostClient(host, aud), account, lxm);
+
+/** A `did:plc` the test holds the `#atproto` key of, published to the sandbox's directory with no PDS behind it: to sign as that account what no PDS would sign, as anyone holding their own key can. */
+export const ownIdentity = async (
+  host: HostReach
+): Promise<{ did: string; key: Secp256k1PrivateKeyExportable }> => {
+  const key = await Secp256k1PrivateKeyExportable.createKeypair();
+  const { did, operation } = await genesis({
+    signingKey: await key.exportPublicKey("did"),
+    kemKey: await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did"),
+    handle: "own.test",
+    pds: "https://own.test",
+    rotationKey: key
+  });
+  const published = await host.terrarium.fetch(
+    new Request(`https://plc.directory/${did}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(operation)
+    })
+  );
+
+  if (!published.ok) {
+    throw new Error(await published.text());
+  }
+
+  return { did, key };
+};
 
 /** `createGroup`, as `founder`'s app asks it. */
 export const createGroup = async (

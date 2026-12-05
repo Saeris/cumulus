@@ -1,13 +1,19 @@
-import { P256PrivateKeyExportable } from "@atcute/crypto";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import { membersSpace as membersOf, type Account } from "@saeris/terrarium";
 import { SpaceReader } from "@atproto/lex-space";
 import { l } from "@atproto/lex-schema";
+import { createDelegationToken, spaceHostAud } from "@atproto/space";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
+import { asDid, asSpace } from "../space-reads";
 import { asGroup, groupToken, proven } from "./as-group";
 import {
   createGroup,
+  ownIdentity,
   serviceAuth,
   startSandbox,
   type Sandbox
@@ -488,5 +494,218 @@ describe("reading a group's spaces with a credential", () => {
     ).rejects.toMatchObject({ error: "SpaceNotFound" });
     // Its credential is refused first; a new one it asks for is then refused too, as if there were no such space.
     expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
+  });
+
+  /**
+   * A delegation token is the user's word that one app may buy one credential, so it is spent as soon as it is known to be theirs: one refused after that, as for a space not made yet or not its own, can't be traded again once the space is made or for its own, by the app or anyone it leaked to. And one that lasts more than an hour is no token at all, as the reference group host has it, so none stays good for longer.
+   */
+  it("spends a delegation token as soon as it verifies, whatever is refused after, and takes none that lasts more than an hour", async () => {
+    const credentialKey = await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did");
+    /** What the host answers a trade of `delegationToken` for a credential to `space`: its error, or 200. */
+    const trade = async (
+      space: string,
+      delegationToken: string,
+      key = credentialKey
+    ): Promise<string | number> => {
+      const response = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ space, credentialKey: key, delegationToken })
+        }
+      );
+      const { error } = await response.json<{ error?: string }>();
+
+      return error ?? response.status;
+    };
+    const later = `at:space/${group}/com.example.later/main`;
+    const early = await fromPds(alice)(later);
+
+    // Refused for a space not made yet, and spent: not taken once it is.
+    await expect(trade(later, early)).resolves.toBe("SpaceNotFound");
+    expect(
+      (
+        await asGroup(
+          sandbox,
+          await groupToken(sandbox, alice, group, later),
+          "com.atproto.space.createSpace",
+          {
+            body: {
+              spaceType: "com.example.later",
+              skey: "main",
+              policy: {
+                $type: "org.atgrp.policy",
+                grants: [
+                  { role: "admin", read: true },
+                  { role: "member", read: true }
+                ]
+              }
+            }
+          }
+        )
+      ).status
+    ).toBe(200);
+    await expect(trade(later, early)).resolves.toBe("InvalidDelegationToken");
+    await expect(trade(later, await fromPds(alice)(later))).resolves.toBe(200);
+
+    // Refused for a space not its own, and spent: not taken for its own.
+    const forMembers = await fromPds(alice)(membersOf(group));
+
+    await expect(trade(later, forMembers)).resolves.toBe(
+      "InvalidDelegationToken"
+    );
+    await expect(trade(membersOf(group), forMembers)).resolves.toBe(
+      "InvalidDelegationToken"
+    );
+
+    // Refused before it is read, by a credential key that is no P-256 key: not spent.
+    const unread = await fromPds(alice)(membersOf(group));
+
+    await expect(
+      trade(
+        membersOf(group),
+        unread,
+        await (
+          await Secp256k1PrivateKeyExportable.createKeypair()
+        ).exportPublicKey("did")
+      )
+    ).resolves.toBe("InvalidRequest");
+    await expect(trade(membersOf(group), unread)).resolves.toBe(200);
+
+    // Its signer may say it lasts an hour, and no more: an hour is genuine (refused only as someone the space doesn't let read), more is no token.
+    const own = await ownIdentity(sandbox);
+    const lasting = async (expiresInSec: number): Promise<string> =>
+      createDelegationToken({
+        iss: asDid(own.did),
+        sub: asSpace(membersOf(group)),
+        aud: spaceHostAud(asDid(group)),
+        keypair: own.key,
+        expiresInSec
+      });
+
+    await expect(trade(membersOf(group), await lasting(3600))).resolves.toBe(
+      "SpaceNotFound"
+    );
+    await expect(trade(membersOf(group), await lasting(3660))).resolves.toBe(
+      "InvalidDelegationToken"
+    );
+  });
+
+  /**
+   * A syncer's endpoint is one the host calls on every change to a space, so whoever may read a space must not make it call anywhere without bound: an endpoint confirms at its origin, where only a server that speaks the protocol answers, and with the challenge as JSON, as a server that reflects whatever it is sent does not; one the host won't ask is answered so and sent nothing; and a space takes 64 at once, one registered already renewing whatever the count.
+   */
+  it("registers a syncer at its endpoint's origin, by a JSON echo of the challenge, never one it won't ask, and 64 to a space at most", async () => {
+    const metaSpace = `at:space/${group}/org.atgrp.meta/self`;
+    const asked: { token: unknown; path: string }[] = [];
+    const unmount = sandbox.terrarium.mount("syncer.test", async (request) => {
+      const url = new URL(request.url);
+      const body = await request.json<Record<string, unknown>>();
+
+      asked.push({
+        token: body["token"],
+        path: `${url.pathname}${url.search}`
+      });
+
+      // This one reflects what it is sent, as text.
+      return body["token"] === "reflecting"
+        ? Response.json(body, { headers: { "content-type": "text/plain" } })
+        : Response.json({ challenge: body["challenge"] });
+    });
+    const credentialKey = await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did");
+    /** What the host answers a syncer registering for the public meta space: its error, or 200. */
+    const register = async (
+      endpoint: string,
+      token: string
+    ): Promise<string | number> => {
+      const response = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space: metaSpace,
+            credentialKey,
+            notify: { endpoint, token }
+          })
+        }
+      );
+      const { error } = await response.json<{ error?: string }>();
+
+      return error ?? response.status;
+    };
+    const sentTo = (token: string): string[] =>
+      asked.filter((one) => one.token === token).map(({ path }) => path);
+
+    try {
+      // Confirmed at its origin, its path and query unused, and told there.
+      await expect(
+        register("https://syncer.test/base?x=", "pathed")
+      ).resolves.toBe(200);
+      expect(sentTo("pathed")).toEqual([
+        "/xrpc/com.atproto.space.confirmRegistration"
+      ]);
+      expect(
+        (
+          await asGroup(
+            sandbox,
+            await groupToken(sandbox, alice, group, metaSpace),
+            "com.atproto.space.putRecord",
+            {
+              body: {
+                repo: group,
+                space: metaSpace,
+                collection: "org.atgrp.about",
+                rkey: "self",
+                record: { $type: "org.atgrp.about", displayName: "Readers" }
+              }
+            }
+          )
+        ).status
+      ).toBe(200);
+      await expect
+        .poll(() => sentTo("pathed"), { timeout: 5000 })
+        .toContain("/xrpc/com.atproto.space.notifySpaceUpdate");
+
+      // An echo that isn't JSON confirms nothing.
+      await expect(register("https://syncer.test", "reflecting")).resolves.toBe(
+        "RegistrationNotConfirmed"
+      );
+
+      // One the host won't ask, plain http while it is on https or one naming a user, is never confirmed, and sent nothing.
+      for (const endpoint of [
+        "http://syncer.test",
+        "https://someone:secret@syncer.test"
+      ]) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        await expect(register(endpoint, "unasked")).resolves.toBe(
+          "RegistrationNotConfirmed"
+        );
+      }
+
+      expect(sentTo("unasked")).toEqual([]);
+
+      // 64 at once: the 65th is refused and sent nothing, and one active renews.
+      for (let n = 2; n <= 64; n++) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn, as the count grows
+        await expect(
+          register("https://syncer.test", `syncer-${String(n)}`)
+        ).resolves.toBe(200);
+      }
+
+      await expect(
+        register("https://syncer.test", "one-too-many")
+      ).resolves.toBe("TooManyRegistrations");
+      expect(sentTo("one-too-many")).toEqual([]);
+      await expect(
+        register("https://syncer.test/base?x=", "pathed")
+      ).resolves.toBe(200);
+    } finally {
+      unmount();
+    }
   });
 });
