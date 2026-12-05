@@ -456,8 +456,11 @@ export const listWriters = async (
 /** The longest token a syncer registers with, in bytes. */
 const TOKEN_AT_MOST = 512;
 
+/** How far ahead a delegation token's `exp` may be, in seconds: an hour, as the reference group host takes one, so a spent token is kept that long at most. */
+const DELEGATION_AT_MOST_S = 3600;
+
 /**
- * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, and this space), or to anyone, without one, for a space anyone may read; with `notify`, the endpoint registered.
+ * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, lasting an hour at most, and for this space), or to anyone, without one, for a space anyone may read; with `notify`, the endpoint registered.
  */
 export const authorizeSpaceSync = async (
   env: Env,
@@ -504,21 +507,32 @@ export const authorizeSpaceSync = async (
     throw new XrpcError(400, "SpaceNotFound", "space not found");
   }
 
-  let delegation: { iss: string; jti: string; exp: number } | undefined;
+  let delegation:
+    | { iss: string; sub: string; jti: string; exp: number }
+    | undefined;
 
   if (input.delegationToken !== undefined) {
     try {
+      // Its space is compared once it is spent (`GroupDO.authorizeSync`), so one tried for another space is spent all the same.
       const { payload } = await verifySpaceToken(
         "delegation",
         input.delegationToken,
         {
           aud: spaceHostAud(asDid(at.authority)),
-          sub: input.space,
           getSigningKey: async (iss) => signingKey(config.plcUrl, iss)
         }
       );
 
-      delegation = { iss: payload.iss, jti: payload.jti, exp: payload.exp };
+      if (payload.exp > Math.floor(Date.now() / 1000) + DELEGATION_AT_MOST_S) {
+        throw new Error("a delegation token lasts an hour at most");
+      }
+
+      delegation = {
+        iss: payload.iss,
+        sub: payload.sub,
+        jti: payload.jti,
+        exp: payload.exp
+      };
     } catch (cause) {
       throw new XrpcError(
         400,

@@ -1,13 +1,19 @@
-import { P256PrivateKeyExportable } from "@atcute/crypto";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import { membersSpace as membersOf, type Account } from "@saeris/terrarium";
 import { SpaceReader } from "@atproto/lex-space";
 import { l } from "@atproto/lex-schema";
+import { createDelegationToken, spaceHostAud } from "@atproto/space";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
+import { asDid, asSpace } from "../space-reads";
 import { asGroup, groupToken, proven } from "./as-group";
 import {
   createGroup,
+  ownIdentity,
   serviceAuth,
   startSandbox,
   type Sandbox
@@ -488,5 +494,103 @@ describe("reading a group's spaces with a credential", () => {
     ).rejects.toMatchObject({ error: "SpaceNotFound" });
     // Its credential is refused first; a new one it asks for is then refused too, as if there were no such space.
     expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
+  });
+
+  /**
+   * A delegation token is the user's word that one app may buy one credential, so it is spent as soon as it is known to be theirs: one refused after that, as for a space not made yet or not its own, can't be traded again once the space is made or for its own, by the app or anyone it leaked to. And one that lasts more than an hour is no token at all, as the reference group host has it, so none stays good for longer.
+   */
+  it("spends a delegation token as soon as it verifies, whatever is refused after, and takes none that lasts more than an hour", async () => {
+    const credentialKey = await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did");
+    /** What the host answers a trade of `delegationToken` for a credential to `space`: its error, or 200. */
+    const trade = async (
+      space: string,
+      delegationToken: string,
+      key = credentialKey
+    ): Promise<string | number> => {
+      const response = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ space, credentialKey: key, delegationToken })
+        }
+      );
+      const { error } = await response.json<{ error?: string }>();
+
+      return error ?? response.status;
+    };
+    const later = `at:space/${group}/com.example.later/main`;
+    const early = await fromPds(alice)(later);
+
+    // Refused for a space not made yet, and spent: not taken once it is.
+    await expect(trade(later, early)).resolves.toBe("SpaceNotFound");
+    expect(
+      (
+        await asGroup(
+          sandbox,
+          await groupToken(sandbox, alice, group, later),
+          "com.atproto.space.createSpace",
+          {
+            body: {
+              spaceType: "com.example.later",
+              skey: "main",
+              policy: {
+                $type: "org.atgrp.policy",
+                grants: [
+                  { role: "admin", read: true },
+                  { role: "member", read: true }
+                ]
+              }
+            }
+          }
+        )
+      ).status
+    ).toBe(200);
+    await expect(trade(later, early)).resolves.toBe("InvalidDelegationToken");
+    await expect(trade(later, await fromPds(alice)(later))).resolves.toBe(200);
+
+    // Refused for a space not its own, and spent: not taken for its own.
+    const forMembers = await fromPds(alice)(membersOf(group));
+
+    await expect(trade(later, forMembers)).resolves.toBe(
+      "InvalidDelegationToken"
+    );
+    await expect(trade(membersOf(group), forMembers)).resolves.toBe(
+      "InvalidDelegationToken"
+    );
+
+    // Refused before it is read, by a credential key that is no P-256 key: not spent.
+    const unread = await fromPds(alice)(membersOf(group));
+
+    await expect(
+      trade(
+        membersOf(group),
+        unread,
+        await (
+          await Secp256k1PrivateKeyExportable.createKeypair()
+        ).exportPublicKey("did")
+      )
+    ).resolves.toBe("InvalidRequest");
+    await expect(trade(membersOf(group), unread)).resolves.toBe(200);
+
+    // Its signer may say it lasts an hour, and no more: an hour is genuine (refused only as someone the space doesn't let read), more is no token.
+    const own = await ownIdentity(sandbox);
+    const lasting = async (expiresInSec: number): Promise<string> =>
+      createDelegationToken({
+        iss: asDid(own.did),
+        sub: asSpace(membersOf(group)),
+        aud: spaceHostAud(asDid(group)),
+        keypair: own.key,
+        expiresInSec
+      });
+
+    await expect(trade(membersOf(group), await lasting(3600))).resolves.toBe(
+      "SpaceNotFound"
+    );
+    await expect(trade(membersOf(group), await lasting(3660))).resolves.toBe(
+      "InvalidDelegationToken"
+    );
   });
 });

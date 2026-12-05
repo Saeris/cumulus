@@ -14,6 +14,7 @@ import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
 import {
+  CLOCK_SKEW_SEC,
   createCommitMacHeaders,
   createDelegationToken,
   createRecordMacHeaders,
@@ -2174,13 +2175,18 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token (spent here) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts.
    */
   async authorizeSync(asked: {
     readonly space: string;
     readonly credentialKey: string;
     readonly delegation?:
-      | { readonly iss: string; readonly jti: string; readonly exp: number }
+      | {
+          readonly iss: string;
+          readonly sub: string;
+          readonly jti: string;
+          readonly exp: number;
+        }
       | undefined;
     readonly notify?: Registration | undefined;
   }): Promise<Answer<{ credential: string; spaceRev?: string }>> {
@@ -2191,6 +2197,32 @@ export class GroupDO extends DurableObject<Env> {
 
       if (this.#credentials.wasDeleted(space)) {
         throw new XrpcError(400, "SpaceDeleted", "the space was deleted");
+      }
+
+      // Spent as soon as it is known to be its signer's, as the reference has it: refused after this for whatever reason, it can't be traded again. Kept for as long as it would be taken, its `exp` and the skew past it.
+      if (delegation !== undefined) {
+        if (
+          !this.#grants.spend(
+            `delegation:${delegation.iss}`,
+            delegation.jti,
+            (delegation.exp + CLOCK_SKEW_SEC) * 1000,
+            now
+          )
+        ) {
+          throw new XrpcError(
+            400,
+            "InvalidDelegationToken",
+            "the delegation token was used already"
+          );
+        }
+
+        if (delegation.sub !== space) {
+          throw new XrpcError(
+            400,
+            "InvalidDelegationToken",
+            `a token for ${delegation.sub}, not ${space}`
+          );
+        }
       }
 
       const policy = this.#group.policy(space);
@@ -2221,22 +2253,6 @@ export class GroupDO extends DurableObject<Env> {
         }
 
         throw new XrpcError(400, "SpaceNotFound", "space not found");
-      }
-
-      if (
-        delegation !== undefined &&
-        !this.#grants.spend(
-          `delegation:${delegation.iss}`,
-          delegation.jti,
-          delegation.exp * 1000,
-          now
-        )
-      ) {
-        throw new XrpcError(
-          400,
-          "InvalidDelegationToken",
-          "the delegation token was used already"
-        );
       }
 
       if (
