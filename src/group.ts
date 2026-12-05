@@ -2846,12 +2846,17 @@ export class Group {
     const account = this.#repo.account();
     const policy = this.policy(space);
 
-    if (account === undefined || policy === undefined) {
+    if (account === undefined) {
       throw bad("SpaceNotFound", "space not found");
     }
 
+    // A revision too far ahead before whether the space was made, as the reference PDS asks.
     if (TID.parse(rev).timestamp / 1000 > Date.now() + 5 * 60 * 1000) {
       throw bad("FutureRev", "repoRev is in the future");
+    }
+
+    if (policy === undefined) {
+      throw bad("SpaceNotFound", "space not found");
     }
 
     // Nothing writes in the spaces of a group switched off; the group itself always may.

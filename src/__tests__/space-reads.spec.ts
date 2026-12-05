@@ -289,6 +289,10 @@ describe("reading a group's spaces with a credential", () => {
     expect(
       writers.body.repos.map((repo) => ("repo" in repo ? repo.repo : undefined))
     ).toEqual(expect.arrayContaining([group, bob.did, dave.did]));
+    // Each repo's latest state, without the revision before it, as listWriters' lexicon says it is not set: only a syncer told of each change is.
+    expect(writers.body.repos.filter((repo) => "prevSpaceRev" in repo)).toEqual(
+      []
+    );
 
     // The repo whole, and from its op log, as a syncer pulls it.
     const pulled = await space.pullRepo({ repo: group as `did:plc:${string}` });

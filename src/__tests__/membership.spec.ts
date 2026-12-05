@@ -1370,6 +1370,32 @@ describe("a group's members and roles", () => {
           body: { error: "InvalidRequest", message: "not a space: nope" }
         }
       );
+
+      // In the reference PDS's order: the token before the input, its issuer before its audience, and a revision too far ahead before whether the space was ever made.
+      const unsigned = await sandbox.fetch(
+        "/xrpc/com.atproto.space.notifyRepoUpdate",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...update, space: "nope" })
+        }
+      );
+
+      expect(unsigned.status).toBe(401);
+      await expect(unsigned.json()).resolves.toMatchObject({
+        error: "MissingJwt"
+      });
+      await expect(notify(erin, update, SERVICE_DID)).resolves.toMatchObject({
+        status: 403,
+        body: { message: "notifyRepoUpdate's issuer is not the repo" }
+      });
+      await expect(
+        notify(dave, {
+          ...update,
+          space: `at:space/${club}/com.example.none/self`,
+          repoRev: TID.create((Date.now() + 3_600_000) * 1000, 0)
+        })
+      ).resolves.toMatchObject({ status: 400, body: { error: "FutureRev" } });
     });
 
     it("is not accepted once their repo there is empty again, as the digest they last told says", async () => {

@@ -566,28 +566,17 @@ export class Spaces {
     return row === undefined ? undefined : writerOf(row);
   }
 
-  /** A page of `space`'s writer set, removals among it, in the order of its changes, those after `cursor` (a space revision): each with the revision of the change before it. */
-  writerLog(
-    space: string,
-    cursor: string,
-    limit: number
-  ): Array<{ writer: Writer; prev: string | undefined }> {
+  /** A page of `space`'s writer set, removals among it, in the order of its changes, those after `cursor` (a space revision). */
+  writerLog(space: string, cursor: string, limit: number): Writer[] {
     return this.#sql
       .exec(
-        "SELECT * FROM (SELECT did, repo_rev, data, space_rev, removed, LAG(space_rev) OVER (ORDER BY space_rev) AS prev FROM space_writer WHERE space = ?) WHERE space_rev > ? ORDER BY space_rev LIMIT ?",
+        "SELECT did, repo_rev, data, space_rev, removed FROM space_writer WHERE space = ? AND space_rev > ? ORDER BY space_rev LIMIT ?",
         space,
         cursor,
         limit
       )
       .toArray()
-      .map((row) => {
-        const prev = row["prev"];
-
-        return {
-          writer: writerOf(row),
-          prev: typeof prev === "string" ? prev : undefined
-        };
-      });
+      .map(writerOf);
   }
 
   /** The ops of the group's repo in `space` after `after` (a revision and an index in it), a page at a time, each with the record it put while it is still the one there. */

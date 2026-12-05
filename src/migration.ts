@@ -384,7 +384,8 @@ export const createAccount = async (
     await serviceCaller(headers.get("authorization"), {
       lxm: CREATE_ACCOUNT,
       serviceDid: config.serviceDid,
-      plcUrl: config.plcUrl
+      plcUrl: config.plcUrl,
+      atproto: true
     })
   );
 

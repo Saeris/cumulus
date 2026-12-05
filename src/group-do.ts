@@ -2181,8 +2181,9 @@ export class GroupDO extends DurableObject<Env> {
       const last = changes.at(-1);
 
       return {
-        repos: changes.map(({ writer, prev }) => writerUpdate(writer, prev)),
-        ...(last !== undefined && { cursor: last.writer.spaceRev })
+        // Without the revision before each, as the lexicon says: only a syncer told of each change is told it.
+        repos: changes.map((writer) => writerUpdate(writer, undefined)),
+        ...(last !== undefined && { cursor: last.spaceRev })
       };
     });
   }

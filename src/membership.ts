@@ -486,6 +486,19 @@ export const notifyRepoUpdate = async (
   body: unknown
 ): Promise<Record<string, never>> => {
   const lxm = "com.atproto.space.notifyRepoUpdate";
+  // The audience is the space's authority, known only from the input, so it is asked after the input and the issuer, as the reference PDS asks it.
+  let audience = "";
+  const issuer = await serviceCaller(asking.authorization, {
+    lxm,
+    serviceDid: asking.config.serviceDid,
+    plcUrl: asking.config.plcUrl,
+    atproto: true,
+    audience: (aud) => {
+      audience = aud;
+
+      return undefined;
+    }
+  });
   const uri = text(body, "space");
 
   if (uri === undefined) {
@@ -498,19 +511,6 @@ export const notifyRepoUpdate = async (
     throw invalid(`not a space: ${uri}`);
   }
 
-  const issuer = await serviceCaller(asking.authorization, {
-    lxm,
-    serviceDid: asking.config.serviceDid,
-    plcUrl: asking.config.plcUrl,
-    audience: (aud) =>
-      aud === space.authority || aud === `${space.authority}#atproto_pds`
-        ? undefined
-        : new XrpcError(
-            403,
-            "Forbidden",
-            "notifyRepoUpdate is not for this space's authority"
-          )
-  });
   const repo = text(body, "repo");
   const rev = text(body, "repoRev");
 
@@ -538,6 +538,17 @@ export const notifyRepoUpdate = async (
       403,
       "Forbidden",
       "notifyRepoUpdate's issuer is not the repo"
+    );
+  }
+
+  if (
+    audience !== space.authority &&
+    audience !== `${space.authority}#atproto_pds`
+  ) {
+    throw new XrpcError(
+      403,
+      "Forbidden",
+      "notifyRepoUpdate is not for this space's authority"
     );
   }
 
