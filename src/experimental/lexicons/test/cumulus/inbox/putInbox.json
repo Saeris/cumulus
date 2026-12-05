@@ -1,0 +1,75 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.inbox.putInbox",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Make one of the group's own spaces an inbox, which accounts outside the group may write in, or replace the settings of one that is already an inbox. An experiment of the cumulus group host, answered only where its group inboxes experiment is turned on; elsewhere this method is unknown (MethodNotImplemented). The space's org.atgrp.policy stays as it is and still says who reads the space; the settings are kept privately by the host beside it, are published nowhere, and do not move with the group to another host. Accounts the new settings no longer let write, and the policy doesn't either, are taken out of the space's writer set at once. Requires auth as the group (an app's OAuth session, or a group token from org.atgrp.internal.getGroupAuth) whose scope may change the space (space:<type>?manage=update, as for com.atproto.space.updateSpace; no rpc: permission is needed), approved by a member whose roles may change the space at the time of the call.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["space", "collections"],
+          "properties": {
+            "space": {
+              "type": "string",
+              "format": "space-ref",
+              "description": "The group's own space to make an inbox, or whose settings to replace. Never the group's meta or members space."
+            },
+            "collections": {
+              "type": "array",
+              "minLength": 1,
+              "items": { "type": "string", "format": "nsid" },
+              "description": "The kinds of record the inbox is for, told to readers and to anyone listing the group's advertised inboxes. The host holds no writer to them."
+            },
+            "writers": {
+              "type": "array",
+              "items": { "type": "string", "format": "did" },
+              "description": "The only accounts outside the group that may write in the inbox. Left out, any account may, but those blocked."
+            },
+            "blocked": {
+              "type": "array",
+              "items": { "type": "string", "format": "did" },
+              "description": "Accounts that may never write in the inbox, however often they try; nobody, if left out. A blocked account is taken out of the writer set at once."
+            },
+            "advertised": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether anyone may find the inbox with test.cumulus.inbox.listAdvertised."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "description": "Nothing: the settings are as the input says.",
+          "properties": {}
+        }
+      },
+      "errors": [
+        {
+          "name": "SpaceNotFound",
+          "description": "The group has no such space."
+        },
+        {
+          "name": "ScopeMissing",
+          "description": "The session's scope may not change the space (space:<type>?manage=update)."
+        },
+        {
+          "name": "NotAuthorized",
+          "description": "No role of the member who approved the session may change the space now."
+        },
+        {
+          "name": "RepoTakendown",
+          "description": "The group is taken down."
+        },
+        {
+          "name": "RepoDeactivated",
+          "description": "The group is switched off."
+        }
+      ]
+    }
+  }
+}

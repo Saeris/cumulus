@@ -4,11 +4,14 @@ import { join } from "node:path";
 import { P256PrivateKeyExportable } from "@atcute/crypto";
 import * as TID from "@atcute/tid";
 import type { Account } from "@saeris/terrarium";
+import * as valicon from "@saeris/valicon";
+import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { claims as specClaims } from "../../spec/claims";
-import { claims, departs, FLAG, TEST } from "../../spec/experimental";
+import { claims, departs, FLAG, LEXICONS, TEST } from "../../spec/experimental";
 import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../experimental/inboxes";
 import { asGroup, groupToken, proven, type Prover } from "./as-group";
+import { readLexicons } from "./spec/lexicons";
 import { approve, asMember, exchange, loopbackClient, push } from "./oauth-app";
 import {
   serviceAuth,
@@ -82,6 +85,122 @@ describe("the experiment's register", () => {
   });
 });
 
+/** The experiment's methods, in its test namespace: `cumulus.test` as a domain, under `.test`, which nobody can register (RFC 6761), so no lexicon anyone publishes can be named so. */
+const PUT = "test.cumulus.inbox.putInbox";
+const CLOSE = "test.cumulus.inbox.closeInbox";
+const LIST = "test.cumulus.inbox.listAdvertised";
+
+/** The experiment's lexicons, read from disk as the spec's are, so a file added there is seen without anyone listing it. */
+const ours = () => readLexicons(join(ROOT, LEXICONS));
+
+/** The method `nsid` as Valicon compiles the experiment's lexicons, as the host compiles its own. */
+const methodOf = (
+  nsid: string
+): Extract<valicon.XrpcDefinition, { type: "query" | "procedure" }> => {
+  const def = valicon.compileLexicons(
+    [...ours().values()].map(({ doc }) => doc)
+  )[nsid]?.["main"];
+
+  if (
+    def?.kind !== "definition" ||
+    (def.type !== "query" && def.type !== "procedure")
+  ) {
+    throw new Error(`no method lexicon for ${nsid}`);
+  }
+
+  return def;
+};
+
+/** Whether `answer`, `nsid`'s, is as its lexicon describes: a success, with the output it describes, or a refusal it names. */
+const asDescribed = (nsid: string, { status, body }: Answer): boolean => {
+  const def = methodOf(nsid);
+
+  return status === 200
+    ? def.output?.schema !== undefined && v.is(def.output.schema, body)
+    : (def.errors ?? []).some(({ name }) => name === body["error"]);
+};
+
+/** A refusal of input its lexicon does not describe, saying `where` it is wrong, then what. */
+const refusedAt = (where: string) => ({
+  status: 400,
+  body: {
+    error: "InvalidRequest",
+    message: expect.stringMatching(new RegExp(`^${where} \\S`, "u")) as unknown
+  }
+});
+
+/** Whether `one`, part of a lexicon document, says what it is. */
+const described = (one: unknown): boolean =>
+  typeof one === "object" &&
+  one !== null &&
+  String(Reflect.get(one, "description") ?? "").trim() !== "";
+
+/** Where `node`, part of a lexicon document at `at`, leaves something undescribed: a property of an object or of parameters, or an error it names. */
+const undescribed = (node: unknown, at: string): string[] => {
+  if (typeof node !== "object" || node === null) {
+    return [];
+  }
+
+  const named = (key: string): [string, unknown][] => {
+    const part: unknown = Reflect.get(node, key);
+
+    return typeof part === "object" && part !== null
+      ? Object.entries(part)
+      : [];
+  };
+
+  return [
+    ...named("properties").flatMap(([name, one]) =>
+      described(one) ? [] : [`${at}/properties/${name}`]
+    ),
+    ...named("errors").flatMap(([index, one]) =>
+      described(one) ? [] : [`${at}/errors/${index}`]
+    ),
+    ...Object.entries(node).flatMap(([key, one]) =>
+      undescribed(one, `${at}/${key}`)
+    )
+  ];
+};
+
+/** A method's lexicon is what an app is built from: where it isn't valid, or leaves something unsaid, an app can't be written to it without reading cumulus's code. */
+describe("the experiment's lexicons", () => {
+  it("are its three methods' documents, each at the path its NSID names, in the test namespace", () => {
+    const read = ours();
+
+    // Read in the order of their paths.
+    expect([...read].map(([nsid, { path }]) => [nsid, path])).toEqual([
+      [CLOSE, "test/cumulus/inbox/closeInbox.json"],
+      [LIST, "test/cumulus/inbox/listAdvertised.json"],
+      [PUT, "test/cumulus/inbox/putInbox.json"]
+    ]);
+
+    for (const nsid of read.keys()) {
+      expect(v.is(v.pipe(v.string(), valicon.nsid()), nsid)).toBe(true);
+    }
+  });
+
+  it("compile by Valicon, as the host's own do, each method of its kind", () => {
+    expect(
+      Object.fromEntries(
+        [PUT, CLOSE, LIST].map((nsid) => [nsid, methodOf(nsid).type])
+      )
+    ).toEqual({ [PUT]: "procedure", [CLOSE]: "procedure", [LIST]: "query" });
+  });
+
+  it("describe every definition, everything each takes and gives, and every error each names", () => {
+    const read = ours();
+
+    expect(
+      [...read].flatMap(([nsid, { doc }]) => [
+        ...Object.entries(doc.defs).flatMap(([name, def]) =>
+          described(def) ? [] : [`${nsid}#${name}`]
+        ),
+        ...undescribed(doc.defs, nsid)
+      ])
+    ).toEqual([]);
+  });
+});
+
 const POLICY = "org.atgrp.policy";
 /** A venue's inbox for scheduling on its calendar, and what it takes. */
 const CALENDAR = "com.example.calendar.inbox";
@@ -100,10 +219,6 @@ const SCHEDULING = `space:${CALENDAR}?authority=*&collection=${DECLINE}&action=r
 const APPLICATIONS = "com.example.community.applications";
 const APPLICATION = "com.example.community.application";
 
-const SET = "/experimental/inboxes/set";
-const CLOSE = "/experimental/inboxes/close";
-const LIST = "/experimental/inboxes";
-
 /** Fails the setting up of the file unless `answer` is a success. */
 const ok = (what: string, { status, body }: Answer): void => {
   if (status !== 200) {
@@ -111,18 +226,22 @@ const ok = (what: string, { status, body }: Answer): void => {
   }
 };
 
-/** One of the experiment's routes at `host`, asked with `body` as the group with `token`: its answer. */
-const route = async (
+/** `nsid` asked at `host` by nobody: a POST of `body` as JSON, or a GET with `params`. Its answer. */
+const signedOut = async (
   host: HostReach,
-  token: Token,
-  path: string,
-  body: unknown
+  nsid: string,
+  { body, params }: { body?: unknown; params?: Record<string, string> }
 ): Promise<Answer> => {
-  const response = await proven(host, token.key, path, {
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-    token: token.token
-  });
+  const response =
+    body === undefined
+      ? await host.fetch(
+          `/xrpc/${nsid}?${new URLSearchParams(params).toString()}`
+        )
+      : await host.fetch(`/xrpc/${nsid}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body)
+        });
 
   return {
     status: response.status,
@@ -238,20 +357,17 @@ describe("a group's inboxes, an experiment", () => {
 
   /** The inboxes the group `did` advertises, as anyone lists them at `host`. */
   const listed = async (did: string, host: HostReach = sandbox) =>
-    (await host.fetch(`${LIST}?group=${did}`)).json();
+    (await host.fetch(`/xrpc/${LIST}?group=${did}`)).json();
 
-  /** `path` asked with `body` as the venue, with a token Alice, its founder, buys for `space`. */
+  /** The procedure `nsid` asked with `body` as the venue, with a token Alice, its founder, buys for `space`. */
   const asAlice = async (
     space: string,
-    path: string,
+    nsid: string,
     body: unknown
   ): Promise<Answer> =>
-    route(
-      sandbox,
-      await groupToken(sandbox, alice, venue.did, space),
-      path,
+    asGroup(sandbox, await groupToken(sandbox, alice, venue.did, space), nsid, {
       body
-    );
+    });
 
   /** A space of the calendar inbox's type at `skey`, which only the venue's admins read, made an inbox that takes anyone by Alice. */
   const openInbox = async (skey: string): Promise<string> => {
@@ -274,7 +390,7 @@ describe("a group's inboxes, an experiment", () => {
     );
     ok(
       `opening the ${skey} inbox`,
-      await asAlice(space, SET, { space, collections: [REQUEST] })
+      await asAlice(space, PUT, { space, collections: [REQUEST] })
     );
 
     return space;
@@ -374,7 +490,7 @@ describe("a group's inboxes, an experiment", () => {
     // Alice makes each an inbox: the calendar's advertised, the applications' not.
     ok(
       "opening the calendar inbox",
-      await asAlice(calendar, SET, {
+      await asAlice(calendar, PUT, {
         space: calendar,
         collections: [REQUEST],
         advertised: true
@@ -382,7 +498,7 @@ describe("a group's inboxes, an experiment", () => {
     );
     ok(
       "opening the applications inbox",
-      await asAlice(applications, SET, {
+      await asAlice(applications, PUT, {
         space: applications,
         collections: [APPLICATION]
       })
@@ -399,12 +515,14 @@ describe("a group's inboxes, an experiment", () => {
     // Bob's session writes notes as the venue in its calendar inbox, but may not change the space: it changes no inbox, nor ends one.
     const bobs = await groupToken(sandbox, bob, venue.did, calendar);
 
-    for (const [path, body] of [
-      [SET, settings],
+    for (const [nsid, body] of [
+      [PUT, settings],
       [CLOSE, { space: calendar }]
     ] as const) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each route in turn
-      await expect(route(sandbox, bobs, path, body)).resolves.toMatchObject({
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each method in turn
+      await expect(
+        asGroup(sandbox, bobs, nsid, { body })
+      ).resolves.toMatchObject({
         status: 403,
         body: { error: "ScopeMissing" }
       });
@@ -412,11 +530,11 @@ describe("a group's inboxes, an experiment", () => {
 
     // Nor does Alice's session for another space reach this one.
     await expect(
-      route(
+      asGroup(
         sandbox,
         await groupToken(sandbox, alice, venue.did, membersOf(venue.did)),
-        SET,
-        settings
+        PUT,
+        { body: settings }
       )
     ).resolves.toMatchObject({ status: 403, body: { error: "ScopeMissing" } });
 
@@ -444,7 +562,9 @@ describe("a group's inboxes, an experiment", () => {
         update("org.atgrp.membership", carol.did, membership(["member"]))
       ])
     );
-    await expect(route(sandbox, carols, SET, settings)).resolves.toEqual({
+    await expect(
+      asGroup(sandbox, carols, PUT, { body: settings })
+    ).resolves.toEqual({
       status: 403,
       body: {
         error: "NotAuthorized",
@@ -461,7 +581,7 @@ describe("a group's inboxes, an experiment", () => {
 
     // The meta and members spaces are never inboxes, even to an admin.
     await expect(
-      asAlice(membersOf(venue.did), SET, {
+      asAlice(membersOf(venue.did), PUT, {
         space: membersOf(venue.did),
         collections: [REQUEST]
       })
@@ -488,7 +608,7 @@ describe("a group's inboxes, an experiment", () => {
 
     ok(
       "advertising applications",
-      await asAlice(applications, SET, { ...opened, advertised: true })
+      await asAlice(applications, PUT, { ...opened, advertised: true })
     );
     await expect(listed(venue.did)).resolves.toEqual({
       inboxes: [
@@ -502,7 +622,7 @@ describe("a group's inboxes, an experiment", () => {
     });
     ok(
       "no longer advertising applications",
-      await asAlice(applications, SET, opened)
+      await asAlice(applications, PUT, opened)
     );
     await expect(listed(venue.did)).resolves.toEqual({
       inboxes: [advertised]
@@ -516,12 +636,159 @@ describe("a group's inboxes, an experiment", () => {
     await expect(listed(venue.did)).resolves.toEqual({ inboxes: [] });
     ok(
       "opening the calendar inbox again",
-      await asAlice(calendar, SET, {
+      await asAlice(calendar, PUT, {
         space: calendar,
         collections: [REQUEST],
         advertised: true
       })
     );
+  });
+
+  /** Everything built for atproto reaches a host's methods by `/xrpc/` (a reverse proxy sends the host nothing else of the kind), and knows a method a host lacks by its `MethodNotImplemented`: so an app can call the experiment, or learn that a host hasn't it, only through methods an app can be written to from their lexicons. */
+  it(claim("inboxes.methods"), async () => {
+    const space = spaceOf(venue.did, CALENDAR, "methods");
+
+    ok(
+      "the methods space",
+      await manage(
+        sandbox,
+        alice,
+        venue.did,
+        space,
+        "com.atproto.space.createSpace",
+        {
+          spaceType: CALENDAR,
+          skey: "methods",
+          policy: { $type: POLICY, grants: [{ role: "admin", read: true }] }
+        }
+      )
+    );
+
+    // An app Alice signs in as the venue, asking to change spaces of the calendar inbox's type and nothing more, no `rpc:` permission among it, opens the space as an inbox, finds it listed, and closes it, each answer as its method's lexicon describes it.
+    const app = await signIn(
+      sandbox,
+      alice,
+      venue.did,
+      `atproto space:${CALENDAR}?manage=update`
+    );
+    const put = await asGroup(sandbox, app, PUT, {
+      body: { space, collections: [REQUEST], advertised: true }
+    });
+    const list = await signedOut(sandbox, LIST, {
+      params: { group: venue.did }
+    });
+    const close = await asGroup(sandbox, app, CLOSE, { body: { space } });
+
+    expect(app.scope).not.toContain("rpc:");
+    expect([put, list, close].map(({ status }) => status)).toEqual([
+      200, 200, 200
+    ]);
+    expect(list.body["inboxes"]).toContainEqual({
+      space,
+      spaceType: CALENDAR,
+      collections: [REQUEST]
+    });
+    expect({
+      [PUT]: asDescribed(PUT, put),
+      [LIST]: asDescribed(LIST, list),
+      [CLOSE]: asDescribed(CLOSE, close)
+    }).toEqual({ [PUT]: true, [LIST]: true, [CLOSE]: true });
+
+    // Each refuses with an error its lexicon names: a space the venue hasn't, one of a type the app's scope may not change, a group the host hasn't.
+    const nowhere = spaceOf(venue.did, CALENDAR, "nowhere");
+    const refused = [
+      [
+        PUT,
+        await asGroup(sandbox, app, PUT, {
+          body: { space: nowhere, collections: [REQUEST] }
+        })
+      ],
+      [CLOSE, await asGroup(sandbox, app, CLOSE, { body: { space: nowhere } })],
+      [
+        PUT,
+        await asGroup(sandbox, app, PUT, {
+          body: { space: applications, collections: [APPLICATION] }
+        })
+      ],
+      [
+        LIST,
+        await signedOut(sandbox, LIST, {
+          params: { group: "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa" }
+        })
+      ]
+    ] as const;
+
+    expect(
+      refused.map(([nsid, answer]) => [
+        nsid,
+        answer.body["error"],
+        asDescribed(nsid, answer)
+      ])
+    ).toEqual([
+      [PUT, "SpaceNotFound", true],
+      [CLOSE, "SpaceNotFound", true],
+      [PUT, "ScopeMissing", true],
+      [LIST, "RepoNotFound", true]
+    ]);
+
+    // The plain routes it was once called by are gone, with it on: each answers as a path the host never had.
+    const never = await sandbox.fetch("/never");
+    const gone = { status: never.status, text: await never.text() };
+
+    expect(gone.status).toBe(404);
+
+    for (const [path, method] of [
+      ["/experimental/inboxes/set", "POST"],
+      ["/experimental/inboxes/close", "POST"],
+      [`/experimental/inboxes?group=${venue.did}`, "GET"]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each route in turn
+      const response = await sandbox.fetch(path, { method });
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      expect({ status: response.status, text: await response.text() }).toEqual(
+        gone
+      );
+    }
+  });
+
+  /** An app is written to a method's lexicon: input it doesn't describe is the app's mistake, told as one, before the host spends anything on who calls. */
+  it(claim("inboxes.methods-input"), async () => {
+    const settings = { space: calendar, collections: [REQUEST] };
+
+    // Each sent by nobody, with no token at all.
+    for (const [nsid, body, where] of [
+      [PUT, { space: calendar }, "Input/collections"],
+      [PUT, { ...settings, collections: [] }, "Input/collections"],
+      [PUT, { ...settings, collections: ["a request"] }, "Input/collections/0"],
+      [PUT, { ...settings, space: "the calendar" }, "Input/space"],
+      [PUT, { ...settings, writers: ["pat"] }, "Input/writers/0"],
+      [PUT, { ...settings, blocked: ["dave"] }, "Input/blocked/0"],
+      [PUT, { ...settings, advertised: "yes" }, "Input/advertised"],
+      [CLOSE, {}, "Input/space"],
+      [CLOSE, { space: `at://${venue.did}/${CALENDAR}/self` }, "Input/space"]
+    ] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each input in turn
+      await expect(signedOut(sandbox, nsid, { body })).resolves.toMatchObject(
+        refusedAt(where)
+      );
+    }
+
+    await expect(signedOut(sandbox, LIST, {})).resolves.toEqual({
+      status: 400,
+      body: {
+        error: "InvalidRequest",
+        message: 'Error: Params must have the property "group"'
+      }
+    });
+    await expect(
+      signedOut(sandbox, LIST, { params: { group: "not a handle" } })
+    ).resolves.toMatchObject(refusedAt("Params/group"));
+
+    // Input as the lexicon describes it goes on to ask who calls: here, nobody.
+    await expect(
+      signedOut(sandbox, PUT, { body: settings })
+    ).resolves.toMatchObject({ status: 401, body: { error: "AuthMissing" } });
   });
 
   it(claim("inboxes.off-by-default"), async () => {
@@ -545,30 +812,63 @@ describe("a group's inboxes, an experiment", () => {
       )
     );
 
-    // Each of the experiment's routes answers as a path the host never had, signed out or as the group, its admin's session in hand.
-    const never = await plain.fetch("/never");
-    const absent = { status: 404, text: await never.text() };
+    // Each of the experiment's methods answers exactly as a method the host never had, so nobody can tell from outside that the experiment exists: asked by either HTTP method, signed out or as the group with its admin's session in hand, its status, its type and every byte of its body are an unknown method's.
     const alices = await groupToken(plain, alice, quiet.did, space);
-    const asked = [
-      await plain.fetch(`${LIST}?group=${quiet.did}`),
-      ...(await Promise.all(
-        [SET, CLOSE].map(async (path) =>
-          proven(plain, alices.key, path, {
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ space, collections: [REQUEST] }),
-            token: alices.token
-          })
-        )
-      ))
-    ];
+    /** `nsid` asked at `host` by `method`, signed out or with `session`: its status, type and body as sent. */
+    const asked = async (
+      host: HostReach,
+      nsid: string,
+      method: string,
+      session?: Token
+    ): Promise<Record<string, unknown>> => {
+      const path =
+        method === "GET" ? `/xrpc/${nsid}?group=${quiet.did}` : `/xrpc/${nsid}`;
+      const init = {
+        method,
+        ...(method === "POST" && {
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ space, collections: [REQUEST] })
+        })
+      };
+      const response =
+        session === undefined
+          ? await host.fetch(path, init)
+          : await proven(host, session.key, path, {
+              ...init,
+              token: session.token
+            });
 
-    expect(never.status).toBe(404);
+      return {
+        status: response.status,
+        type: response.headers.get("content-type"),
+        text: await response.text()
+      };
+    };
 
-    for (const response of asked) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each answer's body in turn
-      expect({ status: response.status, text: await response.text() }).toEqual(
-        absent
-      );
+    for (const nsid of [PUT, CLOSE, LIST]) {
+      for (const method of ["GET", "POST"]) {
+        for (const session of [undefined, alices]) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each asking in turn
+          const unknown = await asked(
+            plain,
+            "test.cumulus.inbox.noSuchMethod",
+            method,
+            session
+          );
+
+          expect(unknown["status"]).toBe(501);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+          await expect(asked(plain, nsid, method, session)).resolves.toEqual(
+            unknown
+          );
+        }
+
+        // Asked so of the host with the experiment on, it is answered otherwise: the comparison above would see a difference.
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+        await expect(asked(sandbox, nsid, method)).resolves.not.toMatchObject({
+          status: 501
+        });
+      }
     }
 
     // And the space takes no word of a write of Dave's, who is no member, as before.
@@ -788,11 +1088,17 @@ describe("a group's inboxes, an experiment", () => {
     );
     ok(
       "opening the promoter's calendar inbox",
-      await route(
+      await asGroup(
         other,
         await groupToken(other, vic, promoter.did, promoters),
-        SET,
-        { space: promoters, collections: [ANSWER], writers: [venue.did] }
+        PUT,
+        {
+          body: {
+            space: promoters,
+            collections: [ANSWER],
+            writers: [venue.did]
+          }
+        }
       )
     );
 
@@ -876,7 +1182,7 @@ describe("a group's inboxes, an experiment", () => {
     // Alice blocks him: he is taken out of its writer set at once, and nobody else is.
     ok(
       "blocking Dave",
-      await asAlice(calendar, SET, {
+      await asAlice(calendar, PUT, {
         space: calendar,
         collections: [REQUEST],
         advertised: true,
@@ -911,7 +1217,7 @@ describe("a group's inboxes, an experiment", () => {
     // The applications inbox, naming Pat alone, takes his writes and not Dave's.
     ok(
       "naming Pat",
-      await asAlice(applications, SET, { ...opened, writers: [pat.did] })
+      await asAlice(applications, PUT, { ...opened, writers: [pat.did] })
     );
     await expect(notify(sandbox, pat, applications)).resolves.toEqual({
       status: 200,
@@ -931,7 +1237,7 @@ describe("a group's inboxes, an experiment", () => {
     // Naming Rita in his place takes Pat out, and keeps him out.
     ok(
       "naming Rita",
-      await asAlice(applications, SET, { ...opened, writers: [rita.did] })
+      await asAlice(applications, PUT, { ...opened, writers: [rita.did] })
     );
     await expect(writers(sandbox, applications, alice)).resolves.not.toContain(
       pat.did

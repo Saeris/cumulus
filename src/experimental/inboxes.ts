@@ -1,14 +1,13 @@
 /**
  * An experiment of this host's own, off unless `EXPERIMENTAL_GROUP_INBOXES` is `true`, and no part of the Atmosphere Groups spec (`spec/experimental.ts` says what it shows and what it departs from): a group that keeps inboxes of its own, as a person keeps their `org.atgrp.inbox`, which accounts outside it write in; and a group that writes in other accounts' inboxes of any type, as far as its member's roles grant it across the group, with a group token (`writingScopes`) or an app's session (`src/narrow.ts`), and reads back what it wrote there (`readBack`).
  *
- * An inbox is one of the group's own spaces, under its `org.atgrp.policy` as it is, which still says who reads it. What makes it an inbox is this host's own state, kept in the group's object beside it, never published, and not carried to another host when the group moves, as no private host state is. It takes the writes of accounts that are not members as its settings say: from anyone, or only the accounts it names; never from one it blocks, however often they write; from no more writers than `WRITERS_AT_MOST` at once, and from none faster than `WRITES_AT_MOST`. The collections it takes are said for readers and for advertising alone: nobody holds a writer to them, as nobody holds a writer to a space type's collections. Its settings are changed by plain HTTP routes, not methods of a namespace, by a session as the group that may change the space itself; and the inboxes a group advertises are listed to anyone.
+ * An inbox is one of the group's own spaces, under its `org.atgrp.policy` as it is, which still says who reads it. What makes it an inbox is this host's own state, kept in the group's object beside it, never published, and not carried to another host when the group moves, as no private host state is. It takes the writes of accounts that are not members as its settings say: from anyone, or only the accounts it names; never from one it blocks, however often they write; from no more writers than `WRITERS_AT_MOST` at once, and from none faster than `WRITES_AT_MOST`. The collections it takes are said for readers and for advertising alone: nobody holds a writer to them, as nobody holds a writer to a space type's collections. Its settings are changed by XRPC methods of a test namespace of its own (`test.cumulus.inbox.*`, their lexicons in `src/experimental/lexicons/`), by a session as the group that may change the space itself; and the inboxes a group advertises are listed to anyone.
  */
 import { SpacePermission } from "@atproto/oauth-scopes";
-import * as valicon from "@saeris/valicon";
-import * as v from "valibot";
 import type { Config, Env } from "../config";
 import { groupObject } from "../groups";
 import { isInbox } from "../invites";
+import { checkInput } from "../lexicons";
 import { bySession } from "../migration";
 import { spaceAt } from "../rbac";
 import { acting } from "../resource";
@@ -16,7 +15,7 @@ import { WRITES, type SpaceAt } from "../scopes";
 import type { SpaceReadAnswer } from "../space-reads";
 import { holdsAnything, type Writer } from "../spaces";
 import { integer, text } from "../sql";
-import { answered, invalid, XrpcError } from "../xrpc";
+import { answered, XrpcError } from "../xrpc";
 
 export const INBOXES_SCHEMA = `
   CREATE TABLE IF NOT EXISTS experimental_inbox (
@@ -44,24 +43,26 @@ export const WRITES_AT_MOST: ReadonlyArray<
   [DAY_MS, 200, "day"]
 ];
 
-const Did = v.pipe(v.string(), valicon.did());
-const Nsid = v.pipe(v.string(), valicon.nsid());
-
-/** What the routes take: the space, and the inbox's settings. */
-const Asked = v.strictObject({
-  space: v.string(),
-  /** The collections it takes, said for readers and for advertising. */
-  collections: v.pipe(v.array(Nsid), v.minLength(1)),
-  /** Who may write there, by DID: anyone, if it names nobody. */
-  writers: v.optional(v.array(Did)),
-  /** Who may never write there, by DID. */
-  blocked: v.optional(v.array(Did), []),
-  /** Whether anyone may find it listed. */
-  advertised: v.optional(v.boolean(), false)
-});
-
 /** An inbox's settings, as kept. */
-export type InboxSettings = Omit<v.InferOutput<typeof Asked>, "space">;
+export interface InboxSettings {
+  /** The collections it takes, said for readers and for advertising. */
+  collections: string[];
+  /** Who may write there, by DID: anyone, if it names nobody. */
+  writers?: string[] | undefined;
+  /** Who may never write there, by DID. */
+  blocked: string[];
+  /** Whether anyone may find it listed. */
+  advertised: boolean;
+}
+
+/** What `putInbox` takes, as its lexicon has it: the space, and the inbox's settings. */
+interface PutInput {
+  readonly space: string;
+  readonly collections: string[];
+  readonly writers?: string[];
+  readonly blocked?: string[];
+  readonly advertised?: boolean;
+}
 
 const forbidden = (message: string): XrpcError =>
   new XrpcError(403, "Forbidden", message);
@@ -241,33 +242,41 @@ export class Inboxes {
   }
 }
 
-/** The routes, at the host's own address. */
-export const SET = "/experimental/inboxes/set";
-export const CLOSE = "/experimental/inboxes/close";
-export const LIST = "/experimental/inboxes";
+/** The methods, in a test namespace: `cumulus.test` as a domain, under `.test`, which nobody can ever register (RFC 6761), so no one else's lexicon can be named so. */
+export const PUT_INBOX = "test.cumulus.inbox.putInbox";
+export const CLOSE_INBOX = "test.cumulus.inbox.closeInbox";
+export const LIST_ADVERTISED = "test.cumulus.inbox.listAdvertised";
 
-/** `POST /experimental/inboxes/set`: makes one of the group's spaces an inbox on the settings its body says, or changes them, for a session as the group whose scope may change the space and whose member's roles may now, as `com.atproto.space.updateSpace` asks. */
-export const setInbox = async (
+/** `test.cumulus.inbox.putInbox`: makes one of the group's spaces an inbox on the settings its input says, or changes them, for a session as the group whose scope may change the space and whose member's roles may now, as `com.atproto.space.updateSpace` asks: by the space's permission alone, as that is, and no `rpc:` one. */
+export const putInbox = async (
   env: Env,
   config: Config,
   headers: Headers,
   body: unknown
 ): Promise<Record<string, never>> => {
-  const asked = v.safeParse(Asked, body);
+  checkInput(PUT_INBOX, body);
 
-  if (!asked.success) {
-    throw invalid(v.summarize(asked.issues));
-  }
-
-  const { space, ...settings } = asked.output;
-  const token = await acting(env, config, headers, "POST", SET);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+  const asked = body as PutInput;
+  const token = await acting(
+    env,
+    config,
+    headers,
+    "POST",
+    `/xrpc/${PUT_INBOX}`
+  );
 
   await answered(
     groupObject(env, token.group).setInbox(
       token.grant.member,
       { scope: token.grant.scope, clientId: token.grant.clientId },
-      space,
-      settings
+      asked.space,
+      {
+        collections: asked.collections,
+        writers: asked.writers,
+        blocked: asked.blocked ?? [],
+        advertised: asked.advertised ?? false
+      }
     )
   );
 
@@ -337,26 +346,30 @@ export const readBack = async (
   return Response.json(got.body);
 };
 
-/** `POST /experimental/inboxes/close`: makes the space its body names (`{ space }`) no inbox, asked as `setInbox` asks. */
+/** `test.cumulus.inbox.closeInbox`: makes the space its input names no inbox, asked as `putInbox` asks. */
 export const closeInbox = async (
   env: Env,
   config: Config,
   headers: Headers,
   body: unknown
 ): Promise<Record<string, never>> => {
-  const asked = v.safeParse(v.strictObject({ space: v.string() }), body);
+  checkInput(CLOSE_INBOX, body);
 
-  if (!asked.success) {
-    throw invalid(v.summarize(asked.issues));
-  }
-
-  const token = await acting(env, config, headers, "POST", CLOSE);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+  const { space } = body as { space: string };
+  const token = await acting(
+    env,
+    config,
+    headers,
+    "POST",
+    `/xrpc/${CLOSE_INBOX}`
+  );
 
   await answered(
     groupObject(env, token.group).setInbox(
       token.grant.member,
       { scope: token.grant.scope, clientId: token.grant.clientId },
-      asked.output.space,
+      space,
       undefined
     )
   );

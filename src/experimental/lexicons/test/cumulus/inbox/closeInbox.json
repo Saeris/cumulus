@@ -1,0 +1,54 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.inbox.closeInbox",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Make one of the group's spaces no longer an inbox: its settings are forgotten, and the space then takes the writes only of those its org.atgrp.policy lets write, as any other space does; whoever else was in its writer set is taken out. The space itself, its policy and its records stay. An experiment of the cumulus group host, answered only where its group inboxes experiment is turned on; elsewhere this method is unknown (MethodNotImplemented). Requires auth as test.cumulus.inbox.putInbox does: as the group, with a scope that may change the space (space:<type>?manage=update; no rpc: permission is needed), approved by a member whose roles may change it at the time of the call.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["space"],
+          "properties": {
+            "space": {
+              "type": "string",
+              "format": "space-ref",
+              "description": "The group's own space to close as an inbox."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "description": "Nothing: the space is no inbox.",
+          "properties": {}
+        }
+      },
+      "errors": [
+        {
+          "name": "SpaceNotFound",
+          "description": "The group has no such space."
+        },
+        {
+          "name": "ScopeMissing",
+          "description": "The session's scope may not change the space (space:<type>?manage=update)."
+        },
+        {
+          "name": "NotAuthorized",
+          "description": "No role of the member who approved the session may change the space now."
+        },
+        {
+          "name": "RepoTakendown",
+          "description": "The group is taken down."
+        },
+        {
+          "name": "RepoDeactivated",
+          "description": "The group is switched off."
+        }
+      ]
+    }
+  }
+}
