@@ -10,6 +10,9 @@ export const FLAG = "EXPERIMENTAL_GROUP_INBOXES";
 /** Where its tests are. */
 export const TEST = "src/__tests__/group-inboxes.spec.ts";
 
+/** Where its methods' lexicons are, in a test namespace of its own (`test.cumulus.*`). */
+export const LEXICONS = "src/experimental/lexicons";
+
 export interface ExperimentClaim {
   /** `inboxes.` and a short name. */
   readonly id: string;
@@ -27,7 +30,15 @@ export interface Departure {
 export const claims: readonly ExperimentClaim[] = [
   {
     id: "inboxes.off-by-default",
-    says: "With the flag off, no route of the experiment answers, as no path the host never had does, and a space takes no write of an account its policy does not let write, as before."
+    says: "With the flag off, each of the experiment's methods answers exactly as a method the host never had does, and a space takes no write of an account its policy does not let write, as before."
+  },
+  {
+    id: "inboxes.methods",
+    says: "The experiment is called by three XRPC methods of a test namespace of its own, `test.cumulus.inbox.putInbox`, `closeInbox` and `listAdvertised`, and by no plain route: each answers as its lexicon describes, refusing only with errors it names; an app's OAuth session as the group calls the two procedures with the permission that changes the space, `space:<type>?manage=update`, and no `rpc:` permission, as it calls `com.atproto.space.updateSpace`."
+  },
+  {
+    id: "inboxes.methods-input",
+    says: "Input or parameters a method's lexicon does not describe are refused as `InvalidRequest`, saying where and what is wrong, before anyone is asked who calls."
   },
   {
     id: "inboxes.admin-level",

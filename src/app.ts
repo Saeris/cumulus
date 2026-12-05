@@ -16,13 +16,13 @@ import {
   searchActors
 } from "./absent";
 import {
-  CLOSE,
+  CLOSE_INBOX,
   closeInbox,
-  LIST,
+  LIST_ADVERTISED,
+  PUT_INBOX,
+  putInbox,
   readBack,
-  readingBack,
-  SET,
-  setInbox
+  readingBack
 } from "./experimental/inboxes";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
@@ -995,6 +995,35 @@ const procedures: Readonly<Record<string, Method>> = {
     )
 };
 
+/** The host's methods with an experiment's of its own (`src/experimental/inboxes.ts`), in a test namespace, as they are answered while `EXPERIMENTAL_GROUP_INBOXES` is on. With it off, each is a method the host never had. */
+const withInboxes: readonly [
+  queries: Readonly<Record<string, Method>>,
+  procedures: Readonly<Record<string, Method>>
+] = [
+  {
+    ...queries,
+    // A group's inboxes it advertises, to anyone: each with its type and the collections it takes.
+    [LIST_ADVERTISED]: async (c) => {
+      const { did } = await groupNamed(
+        c,
+        String(queryOf(c, LIST_ADVERTISED)["group"])
+      );
+
+      return c.json({
+        inboxes: await answered(groupObject(c.env, did).advertisedInboxes())
+      });
+    }
+  },
+  {
+    ...procedures,
+    [PUT_INBOX]: async (c, config) =>
+      c.json(await putInbox(c.env, config, c.req.raw.headers, await input(c))),
+
+    [CLOSE_INBOX]: async (c, config) =>
+      c.json(await closeInbox(c.env, config, c.req.raw.headers, await input(c)))
+  }
+];
+
 export const app = new Hono<{ Bindings: Env }>();
 
 app.onError((cause) => failure(cause));
@@ -1158,46 +1187,6 @@ app.get("/img/:did/:cid", async (c) =>
   )
 );
 
-// An experiment of this host's own, no part of the spec (`src/experimental/inboxes.ts`): answered only while `EXPERIMENTAL_GROUP_INBOXES` is on, and otherwise as a path the host never had.
-app.use("/experimental/*", async (c, next) => {
-  if (configFrom(c.env).groupInboxes) {
-    await next();
-
-    return;
-  }
-
-  return c.notFound();
-});
-
-app.post(SET, async (c) =>
-  c.json(
-    await setInbox(c.env, configFrom(c.env), c.req.raw.headers, await input(c))
-  )
-);
-
-app.post(CLOSE, async (c) =>
-  c.json(
-    await closeInbox(
-      c.env,
-      configFrom(c.env),
-      c.req.raw.headers,
-      await input(c)
-    )
-  )
-);
-
-// A group's inboxes it advertises, to anyone: each with its type and the collections it takes.
-app.get(LIST, async (c) => {
-  const { did } = await groupNamed(
-    c,
-    param(new URL(c.req.url).searchParams, "group")
-  );
-
-  return c.json({
-    inboxes: await answered(groupObject(c.env, did).advertisedInboxes())
-  });
-});
-
 app.get("/.well-known/atproto-did", async (c) => {
   const name = hostName(new URL(c.req.url).host);
   const group = await hostObject(c.env).find(name);
@@ -1210,15 +1199,18 @@ app.get("/.well-known/atproto-did", async (c) => {
 app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
   const nsid = c.req.param("nsid");
   const config = configFrom(c.env);
-  const method = c.req.method === "GET" ? queries[nsid] : procedures[nsid];
+  const [gets, posts] = config.groupInboxes
+    ? withInboxes
+    : [queries, procedures];
+  const method = c.req.method === "GET" ? gets[nsid] : posts[nsid];
 
   if (method !== undefined) {
     return method(c, config);
   }
 
   const expected =
-    queries[nsid] === undefined
-      ? procedures[nsid] === undefined
+    gets[nsid] === undefined
+      ? posts[nsid] === undefined
         ? undefined
         : "POST"
       : "GET";

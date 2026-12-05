@@ -1,0 +1,71 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.inbox.listAdvertised",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "The inboxes a group advertises, in order of their space's URI: how an account outside the group finds where to write to it, and what each inbox is for. An inbox the group does not advertise is not listed, and nothing says it exists. An experiment of the cumulus group host, answered only where its group inboxes experiment is turned on; elsewhere this method is unknown (MethodNotImplemented). No auth: anyone may ask.",
+      "parameters": {
+        "type": "params",
+        "required": ["group"],
+        "properties": {
+          "group": {
+            "type": "string",
+            "format": "at-identifier",
+            "description": "The group, by its DID or its handle."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["inboxes"],
+          "properties": {
+            "inboxes": {
+              "type": "array",
+              "items": { "type": "ref", "ref": "#inbox" },
+              "description": "Every inbox the group advertises; none, if it advertises none."
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "RepoNotFound",
+          "description": "No group of that DID or handle is here."
+        },
+        {
+          "name": "RepoTakendown",
+          "description": "The group is taken down."
+        },
+        {
+          "name": "RepoDeactivated",
+          "description": "The group is switched off."
+        }
+      ]
+    },
+    "inbox": {
+      "type": "object",
+      "description": "One of the group's spaces that is an inbox, as the group advertises it.",
+      "required": ["space", "spaceType", "collections"],
+      "properties": {
+        "space": {
+          "type": "string",
+          "format": "space-ref",
+          "description": "The inbox's space, written in as any space is: a record in one's own repo there, at one's own PDS, which tells the group's host (com.atproto.space.notifyRepoUpdate)."
+        },
+        "spaceType": {
+          "type": "string",
+          "format": "nsid",
+          "description": "The space's type, which says what kind of inbox it is."
+        },
+        "collections": {
+          "type": "array",
+          "items": { "type": "string", "format": "nsid" },
+          "description": "The kinds of record the inbox is for."
+        }
+      }
+    }
+  }
+}

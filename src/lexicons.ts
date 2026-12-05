@@ -1,5 +1,5 @@
 /**
- * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
+ * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0), and an experiment's own under `src/experimental/lexicons/`. As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
  */
 import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
@@ -115,6 +115,10 @@ import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
 import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
 import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
 import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
+// An experiment's own methods, in a test namespace of its own (`src/experimental/inboxes.ts`).
+import inboxClose from "./experimental/lexicons/test/cumulus/inbox/closeInbox.json";
+import inboxListAdvertised from "./experimental/lexicons/test/cumulus/inbox/listAdvertised.json";
+import inboxPut from "./experimental/lexicons/test/cumulus/inbox/putInbox.json";
 import { invalid, type XrpcError } from "./xrpc";
 
 /** The most JSON input a method reads, as the reference host reads it. */
@@ -231,7 +235,10 @@ const DOCS = [
   strongRef,
   submitAppeal,
   submitReport,
-  updateSubject
+  updateSubject,
+  inboxClose,
+  inboxListAdvertised,
+  inboxPut
 ];
 
 export const lexicons = compileLexicons(DOCS);
