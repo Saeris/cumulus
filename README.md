@@ -176,7 +176,7 @@ Of the 32 lexicons, as `spec/coverage.ts` has them:
 - 11 methods: 11 implemented
 - 2 files of shared definitions: 2 implemented
 
-Of 179 claims, 164 bind the host, 9 apps and 6 members' PDSes. Of the host's, 160 are verified and 4 pending, 1 of which the host fails: it has what the claim is about but does otherwise, and `fails` says what it does instead and the evidence. At 25 the reference host differs from the spec. By section:
+Of 179 claims, 164 bind the host, 9 apps and 6 members' PDSes. Of the host's, 160 are verified and 4 pending, 1 of which the host fails: it has what the claim is about but does otherwise, and `fails` says what it does instead and the evidence. At 26 the reference host differs from the spec. By section:
 
 - Atmosphere Groups specification: 6 of 6 verified
 - Group hosts: 12 of 15 verified, 1 failed

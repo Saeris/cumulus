@@ -862,7 +862,9 @@ export class Group {
   }
 
   /**
-   * Makes `writes` to the group's repo in `space` as one revision: `allow` asked of them as made (puts resolved), then, in one transaction, the records kept, the group's own digest kept in the space's writer set (its authority keeps it at once), the host's index of members told of each membership made or deleted, and `meaning` done. Whether a revision was made: a put of what is there makes none.
+   * Makes `writes` to the group's repo in `space` as one revision: `allow` asked of them as made (puts resolved), then, in one transaction, the records kept, the group's own digest kept in the space's writer set (its authority keeps it at once), the host's index of members told of each membership made or deleted, the invite to whoever a membership is written for spent, and `meaning` done. Whether a revision was made: a put of what is there makes none.
+   *
+   * An invite is spent by the membership it leads to, however that membership is written (`requestJoin` redeeming it, or a member approving a request by writing it), and by any membership written or deleted for its invitee after: so none outlives their first membership, and none admits them again once they are put out. It goes from the host's list, which redeems it, in the membership's own transaction; its record goes from their inbox after (`#takeBack`).
    *
    * In a space `elsewhere`, someone else's (an invitee's inbox), the space's authority is owed word of the commit instead, as the reference's `tell_authority` owes it: the write is made whether or not word of it lands.
    */
@@ -895,7 +897,8 @@ export class Group {
       }
     }
 
-    return this.#transaction(() => {
+    const spent: Invite[] = [];
+    const made = this.#transaction(() => {
       const commit = this.#spaces.apply(prepared);
 
       if (elsewhere) {
@@ -905,23 +908,40 @@ export class Group {
       }
 
       if (space === membersSpace(group)) {
+        const memberships = prepared.made.filter(
+          (write) => write.collection === collection("membership")
+        );
+
         this.#repo.queue(
-          prepared.made
-            .filter(
-              (write) =>
-                write.collection === collection("membership") &&
-                write.action !== "update"
-            )
+          memberships
+            .filter((write) => write.action !== "update")
             .map((write) =>
               memberEntry(rkeyDid(write.rkey), write.action === "create")
             )
         );
+
+        for (const write of memberships) {
+          const invite = this.#invites.to(rkeyDid(write.rkey));
+
+          if (invite !== undefined) {
+            this.#invites.forget(invite.invitee);
+            this.#repo.queue([inviteEntry(invite.invitee, false)]);
+            spent.push(invite);
+          }
+        }
       }
 
       meaning?.(prepared.made);
 
       return [...prepared.made];
     });
+
+    for (const invite of spent) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each out of its invitee's inbox in turn
+      await this.#takeBack(group, invite);
+    }
+
+    return made;
   }
 
   /**
@@ -2388,13 +2408,9 @@ export class Group {
       );
     }
 
-    // An invite is approval given before: redeemed whatever the policy, and taken back once they are a member.
+    // An invite is approval given before: redeemed whatever the policy, and spent by the membership it leads to (`#write`).
     if (waiting !== undefined) {
-      const admitted = await this.#admit(group, me);
-
-      await this.#takeBack(group, waiting);
-
-      return { status: "admitted", membership: admitted };
+      return { status: "admitted", membership: await this.#admit(group, me) };
     }
 
     const policy = field(

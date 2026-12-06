@@ -1536,7 +1536,9 @@ export const claims: readonly Claim[] = [
       "| `requestJoin` | member service auth | — | Creates a private join request, or redeems an invite, for a non-member. |",
     clause: "or redeems an invite, for a non-member",
     binds: "host",
-    status: verified("at-a-glance.spec.ts")
+    status: verified("at-a-glance.spec.ts"),
+    differs:
+      "The spec says no more of how long an invite lasts than that deleting it revokes it. The reference host spends an invite only when requestJoin redeems it (group_join.rs), so one waiting survives a membership written for its invitee another way, a member approving their request, and their being put out after, when requestJoin redeems it whatever the join policy. cumulus spends an invite with any membership written for its invitee, created, changed or deleted, in that membership's transaction (src/group.ts #write): so it redeems only for someone who has never been a member since it was sent, and none admits someone put out (src/__tests__/invites.spec.ts)."
   },
   {
     id: "glance.method-cancel-join-request",
