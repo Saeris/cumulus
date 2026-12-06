@@ -322,6 +322,39 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@atcute/space@npm:^0.1.0":
+  version: 0.1.0
+  resolution: "@atcute/space@npm:0.1.0"
+  dependencies:
+    "@atcute/cbor": "npm:^2.3.8"
+    "@atcute/cid": "npm:^2.5.0"
+    "@atcute/crypto": "npm:^3.0.0"
+    "@atcute/lexicons": "npm:^3.0.0"
+    "@atcute/multibase": "npm:^1.2.5"
+    "@atcute/star": "npm:^0.2.1"
+    "@atcute/uint8array": "npm:^1.2.1"
+  peerDependencies:
+    "@atcute/cbor": ^2.0.0
+    "@atcute/cid": ^2.0.0
+    "@atcute/crypto": ^3.0.0
+    "@atcute/lexicons": ^3.0.0
+  checksum: 10/3a918a0ce50eabe732b0e132499380718a399969a411d0509c91427d2f7bf0eaf332fb4ec2fff4857210e41b0907e4683c9f61434b8b68d177872e3727995951
+  languageName: node
+  linkType: hard
+
+"@atcute/star@npm:^0.2.1":
+  version: 0.2.1
+  resolution: "@atcute/star@npm:0.2.1"
+  dependencies:
+    "@atcute/cbor": "npm:^2.3.8"
+    "@atcute/uint8array": "npm:^1.2.1"
+    "@atcute/varint": "npm:^2.0.3"
+  peerDependencies:
+    "@atcute/cbor": ^2.0.0
+  checksum: 10/1607e6830ee5848e0e341b25cb7a7b426a838754326048c6eaed32ac0ef54c5d45e0d98be04d7dc933f927b8f606c23bb6bc346b70b6f7f51108f62f12e72e18
+  languageName: node
+  linkType: hard
+
 "@atcute/tid@npm:^1.1.1, @atcute/tid@npm:^1.1.4":
   version: 1.1.4
   resolution: "@atcute/tid@npm:1.1.4"
@@ -376,6 +409,13 @@ __metadata:
   version: 2.0.2
   resolution: "@atcute/varint@npm:2.0.2"
   checksum: 10/c7c313bb666bfb5f66b2429e9a4fb6f722b308de73cbbc778181c111e80efe55eee572de13589d349f78c2cc310abc75427ecf0abb44bb1275d51d26558cd3c5
+  languageName: node
+  linkType: hard
+
+"@atcute/varint@npm:^2.0.3":
+  version: 2.0.3
+  resolution: "@atcute/varint@npm:2.0.3"
+  checksum: 10/f48477388b583b9172058507f221ec2d72d047da53117d90ff07a9a59f48371eb1fdb13cb43204cd50eeb28ec3b85ab5192ff6224c83e6f093adc91077612f61
   languageName: node
   linkType: hard
 
@@ -3519,6 +3559,7 @@ __metadata:
     "@atcute/mst": "npm:^1.1.1"
     "@atcute/multibase": "npm:^1.2.5"
     "@atcute/repo": "npm:^2.0.0"
+    "@atcute/space": "npm:^0.1.0"
     "@atcute/tid": "npm:^1.1.4"
     "@atcute/uint8array": "npm:^1.2.1"
     "@atproto/crypto": "npm:^0.5.9"

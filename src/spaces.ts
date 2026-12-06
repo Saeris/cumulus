@@ -1,10 +1,11 @@
 /**
- * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy, of a kind `src/space-policy.ts` names, and a memberspace's member list; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atproto/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
+ * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy, of a kind `src/space-policy.ts` names, and a memberspace's member list; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atcute/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
  *
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
 import { toBase64 } from "@atcute/multibase";
-import { LtHash, MAX_RECORD_SIZE } from "@atproto/space";
+import { EMPTY_SPACE_REPO_HASH, LtHash } from "@atcute/space/lthash";
+import { MAX_RECORD_SIZE } from "@atcute/space/repo";
 import type { BlobRow } from "./blobs";
 import { POLICY, spaceAt } from "./rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
@@ -83,7 +84,7 @@ export const SCHEMA = `
 `;
 
 /** The digest of an empty repo: the commit of a writer that holds nothing. */
-export const EMPTY_DIGEST: Uint8Array = new LtHash().digest();
+export const EMPTY_DIGEST: Uint8Array = EMPTY_SPACE_REPO_HASH;
 
 /** A record of the group's in a space, as kept. */
 export interface SpaceRecord {
@@ -414,7 +415,7 @@ export class Spaces {
       : {
           space,
           rev: text(row["rev"]),
-          data: new LtHash(blob(row["state"])).digest()
+          data: new LtHash(blob(row["state"])).digestSync()
         };
   }
 
@@ -574,7 +575,7 @@ export class Spaces {
       hash.state()
     );
 
-    return { space, rev, data: hash.digest() };
+    return { space, rev, data: hash.digestSync() };
   }
 
   /** The revision the last change to `space`'s writer set was made at, if any was. */
@@ -858,7 +859,7 @@ export class Spaces {
       hash.state()
     );
 
-    return { space, rev, data: hash.digest() };
+    return { space, rev, data: hash.digestSync() };
   }
 
   /** Forgets every space here, what the group wrote in each, their writer sets, and the requests waiting: the group is gone. */

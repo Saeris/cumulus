@@ -6,6 +6,7 @@ import {
   toBase16,
   toBase64
 } from "@atcute/multibase";
+import { LtHash } from "@atcute/space/lthash";
 import { concat, encodeUtf8 } from "@atcute/uint8array";
 import { verifySignature } from "@atproto/crypto";
 import { toBase64 as lexBase64 } from "@atproto/lex-data";
@@ -15,7 +16,6 @@ import {
   createDelegationToken,
   createRecordMacHeaders,
   createSpaceCredential,
-  LtHash,
   parseMacRequest,
   readRepoStar,
   readSpaceMetaStar,
@@ -168,14 +168,14 @@ describe("what the host puts on the wire for a space", () => {
     const hash = setHash(await records());
 
     // The digest is the SHA-256 of the state the host keeps, so the one holds the other to the same bytes.
-    expect(toBase16(hash.digest())).toBe(
+    expect(toBase16(hash.digestSync())).toBe(
       "b688daca1ba26e28e6d8deba56ec830dc8e437f45a250e3813f3369ebad8f9b3"
     );
     // Kept, and read again from what was kept.
-    expect(toBase16(new LtHash(hash.state()).digest())).toBe(
-      toBase16(hash.digest())
+    expect(toBase16(new LtHash(hash.state()).digestSync())).toBe(
+      toBase16(hash.digestSync())
     );
-    expect(toBase16(new LtHash().digest())).toBe(
+    expect(toBase16(new LtHash().digestSync())).toBe(
       "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad"
     );
   });
@@ -190,7 +190,7 @@ describe("what the host puts on the wire for a space", () => {
           repo: GROUP,
           space: SPACE,
           rev: REV,
-          data: setHash(kept).digest()
+          data: setHash(kept).digestSync()
         } as never,
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records, as the host keeps them
         kept as never
@@ -245,7 +245,7 @@ describe("what the host puts on the wire for a space", () => {
         {
           did: GROUP,
           repoRev: REV,
-          data: setHash(await records()).digest(),
+          data: setHash(await records()).digestSync(),
           spaceRev: "3mfhc5l2yxk2f"
         }
       ]
@@ -266,7 +266,7 @@ describe("what the host puts on the wire for a space", () => {
   });
 
   it("answers a commit as the same JSON", async () => {
-    const data = setHash(await records()).digest();
+    const data = setHash(await records()).digestSync();
 
     expect({
       ver: 1,
@@ -326,7 +326,7 @@ describe("what the host puts on the wire for a space", () => {
           repo: GROUP,
           space: SPACE,
           rev: REV,
-          data: setHash(await records()).digest()
+          data: setHash(await records()).digestSync()
         } as never,
         { ...commit, keyShare: KEY_SHARE, sharedSecret: secret }
       ).headers

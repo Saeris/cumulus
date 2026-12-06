@@ -21,6 +21,7 @@
     "@atcute/lexicons": "^3.0.0",
     "@atcute/mst": "^1.1.1",
     "@atcute/multibase": "^1.2.5",
+    "@atcute/space": "^0.1.0",
     "@atcute/tid": "^1.1.4",
     "@atcute/uint8array": "^1.2.1",
     "@atproto/crypto": "^0.5.9",
