@@ -20,25 +20,22 @@ import {
   admit,
   create,
   eventually,
-  fromPds,
   inboxOf,
   makeGroup,
   makeInbox,
   manage,
-  mayRead,
   membersOf,
   membership,
   metaOf,
-  readRepo,
   spaceOf,
   update,
   writeAs,
   writeOwn,
-  writers,
   type Answer,
   type Group,
   type Token
 } from "./spec/groups";
+import { fromPds, mayRead, readRepo, writers } from "./spec/readers";
 import { WORKER } from "./worker-host";
 
 /**

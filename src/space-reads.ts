@@ -28,8 +28,8 @@ import {
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
-import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
+import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./rbac";
 import { acting } from "./resource";
 import { answered, invalid, page, param, XrpcError } from "./xrpc";

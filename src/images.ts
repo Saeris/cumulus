@@ -6,7 +6,7 @@
 import { blobKey } from "./blobs";
 import type { Config, Env } from "./config";
 import { consoleCaller } from "./console";
-import { groupObject, hostObject } from "./groups";
+import { groupObject, hostObject } from "./objects";
 
 /** The kinds of image a page is given, as the reference's `IMAGES`. */
 const IMAGES: readonly string[] = [

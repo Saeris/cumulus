@@ -8,14 +8,13 @@ import {
   didDocument,
   makeGroup,
   manage,
-  mayRead,
   membersOf,
   metaOf,
   query,
-  readRecord,
   spaceOf,
   type Group
 } from "./groups";
+import { mayRead, readRecord } from "./readers";
 import { claim } from "./claim";
 
 /**

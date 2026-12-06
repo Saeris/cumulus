@@ -3,10 +3,10 @@
  */
 import { isNsid } from "@atcute/lexicons/syntax";
 import { actorView } from "./did-resolver";
-import { groupObject } from "./groups";
 import { isInbox } from "./invites";
 import { checkInput } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
+import { groupObject } from "./objects";
 import { spaceAt } from "./rbac";
 import { answered } from "./xrpc";
 

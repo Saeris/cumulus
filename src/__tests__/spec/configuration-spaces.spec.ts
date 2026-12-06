@@ -9,15 +9,13 @@ import {
   create,
   makeGroup,
   manage,
-  mayRead,
   membersOf,
   metaOf,
-  readRecord,
-  readRepo,
   spaceOf,
   writeAs,
   type Group
 } from "./groups";
+import { mayRead, readRecord, readRepo } from "./readers";
 import { claim } from "./claim";
 
 /**

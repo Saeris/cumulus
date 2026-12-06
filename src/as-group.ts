@@ -5,7 +5,7 @@ import type { Config, Env } from "./config";
 import { random, sha256 } from "./dpop";
 import { groupNotFound } from "./group";
 import { tokenFor } from "./grants";
-import { groupObject, hostObject } from "./groups";
+import { groupObject, hostObject } from "./objects";
 import { checkInput } from "./lexicons";
 import { isInbox } from "./invites";
 import { spaceAt } from "./rbac";

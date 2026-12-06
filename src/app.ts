@@ -36,13 +36,8 @@ import {
   logout,
   switchTo
 } from "./console";
-import {
-  checkAddress,
-  CREATE_GROUP,
-  createGroup,
-  groupObject,
-  hostObject
-} from "./groups";
+import { checkAddress, CREATE_GROUP, createGroup } from "./groups";
+import { groupObject, hostObject } from "./objects";
 import {
   activateAccount,
   activateArriving,

@@ -8,10 +8,9 @@ import {
 } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
-import type { GroupDO } from "./group-do";
 import { groupHandle, isGroupAddress } from "./handles";
-import type { HostDO } from "./host-do";
 import { checkInput } from "./lexicons";
+import { groupObject, hostObject } from "./objects";
 import { genesis, publish, tombstone } from "./plc";
 import { answered, invalid, XrpcError } from "./xrpc";
 
@@ -42,14 +41,6 @@ export const joinPolicy = (
 
   throw invalid(`joinPolicy is open, approval or invite, not ${asked}`);
 };
-
-export const hostObject = (env: Env): DurableObjectStub<HostDO> =>
-  env.HOST.get(env.HOST.idFromName("host"));
-
-export const groupObject = (
-  env: Env,
-  did: string
-): DurableObjectStub<GroupDO> => env.GROUP.get(env.GROUP.idFromName(did));
 
 /**
  * Makes the group's account: its handle held, its keys, its `did:plc` published with the host's rotation key, and an empty repo, its first events sequenced. Its DID.

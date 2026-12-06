@@ -57,7 +57,6 @@ import {
   confirm,
   create,
   eventually,
-  fromPds,
   inboxOf,
   invite,
   LABEL,
@@ -65,24 +64,27 @@ import {
   makeGroup,
   makeInbox,
   manage,
-  mayRead,
   membersOf,
   metaOf,
   query,
-  reader,
-  readerFor,
-  readRecord,
-  readRepo,
   recordIn,
   redeem,
   requestJoin,
   spaceOf,
   writeAs,
   writeOwn,
-  writers,
   type Answer,
   type Group
 } from "./groups";
+import {
+  fromPds,
+  mayRead,
+  reader,
+  readerFor,
+  readRecord,
+  readRepo,
+  writers
+} from "./readers";
 
 /**
  * "Migration": a group moving between two cumulus hosts in one sandbox, each with keys and storage of its own, by the standard account migration flow alone, driven as a migration tool drives it over the sandbox's network: the group's service auth from its old host for `createAccount` at the new one; its repos, spaces and files carried across; the PLC operation the old host signs submitted by the new one to the sandbox's directory, under the directory's own rules; the group switched on there and off here. Then each party that knew the group is asked what it does now.

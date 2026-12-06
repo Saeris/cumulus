@@ -6,7 +6,7 @@
 import type { Config, Env } from "./config";
 import { DpopError, dpopNonce, sha256, verifyProof, type Proof } from "./dpop";
 import { groupOfToken, type Grant } from "./grants";
-import { groupObject } from "./groups";
+import { groupObject } from "./objects";
 import { Permissions } from "./scopes";
 import { answered, OAUTH_ERRORS, TokenRefusalError, XrpcError } from "./xrpc";
 

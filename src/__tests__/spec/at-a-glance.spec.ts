@@ -27,23 +27,20 @@ import {
   makeGroup,
   makeInbox,
   manage,
-  mayRead,
   membersOf,
   membership,
   metaOf,
   query,
-  readRecord,
-  readRepo,
   recordIn,
   remove,
   requestJoin,
   spaceOf,
   update,
   writeAs,
-  writers,
   type Answer,
   type Group
 } from "./groups";
+import { mayRead, readRecord, readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /**

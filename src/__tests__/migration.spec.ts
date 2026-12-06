@@ -31,18 +31,17 @@ import {
   membership,
   metaOf,
   query,
-  readRepo,
   recordIn,
   requestJoin,
   spaceOf,
   update,
   writeAs,
   writeOwn,
-  writers,
   admit,
   type Answer,
   type Group
 } from "./spec/groups";
+import { readRepo, writers } from "./spec/readers";
 
 /**
  * A group leaving this host by the standard account migration flow, as the spec has it: every call the flow makes of the account's old host, answered for a session as the group, as far as the approving member's roles let it, asked again at each call, and what each serves. The host it moves to taking it in is rrival.spec.ts's, and a whole move between two hosts spec/migration.spec.ts's.

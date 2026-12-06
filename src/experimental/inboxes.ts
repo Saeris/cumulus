@@ -7,7 +7,7 @@ import { SpacePermission } from "@atproto/oauth-scopes";
 import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import type { Config, Env } from "../config";
-import { groupObject } from "../groups";
+import { groupObject } from "../objects";
 import { acting } from "../resource";
 import { WRITES, type SpaceAt } from "../scopes";
 import { holdsAnything, type Writer } from "../spaces";

@@ -15,7 +15,6 @@ import {
   type Proof
 } from "./dpop";
 import { groupOfToken, tokenFor, type ClientAuth } from "./grants";
-import { groupObject, hostObject } from "./groups";
 import {
   authenticateClient,
   clientOf,
@@ -23,6 +22,7 @@ import {
   registered,
   type Client
 } from "./oauth-clients";
+import { groupObject, hostObject } from "./objects";
 import type { Parameters, Pushed, Spend } from "./requests";
 import { XrpcError } from "./xrpc";
 

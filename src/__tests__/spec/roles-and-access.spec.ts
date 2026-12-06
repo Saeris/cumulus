@@ -17,19 +17,16 @@ import {
   eventually,
   makeGroup,
   manage,
-  mayRead,
   membersOf,
   membership,
   metaOf,
-  readRecord,
-  readRepo,
   spaceOf,
   update,
   writeAs,
   writeOwn,
-  writers,
   type Group
 } from "./groups";
+import { mayRead, readRecord, readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /**

@@ -15,8 +15,8 @@ import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import type { Config, Env } from "./config";
 import { resolveDid, resolveHandle } from "./did-resolver";
 import { hmac, random, sha256 } from "./dpop";
-import { hostObject } from "./groups";
 import { CLIENT_ASSERTION_TYPE } from "./oauth-clients";
+import { hostObject } from "./objects";
 
 /** The cookies, as named before `__Host-`: the session, a sign-in under way, and the other accounts a browser is signed in to. */
 const SESSION = "group_host_session";

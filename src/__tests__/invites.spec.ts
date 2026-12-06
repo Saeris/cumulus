@@ -16,14 +16,13 @@ import {
   makeInbox,
   membersOf,
   membership,
-  readRepo,
   redeem,
   remove,
   writeAs,
-  writers,
   type Answer,
   type Group
 } from "./spec/groups";
+import { readRepo, writers } from "./spec/readers";
 
 /**
  * A group invites someone by writing an `org.atgrp.invite` in its own repo in their inbox, a space of theirs at their own PDS, and the host keeps its own list of what it sent, which is what redeems an invite. These drive it as members' apps do, over the network, against people on both PDS engines, and check what the host answers against its lexicons: what the reference host does (`group_invites.rs`, `group_join.rs`, `space.rs`), where the spec leaves it to the host.

@@ -29,16 +29,13 @@ import {
   admit,
   didDocument,
   makeGroup,
-  mayRead,
   membersOf,
   metaOf,
   query,
-  readerFor,
-  readRecord,
   writeOwn,
-  writers,
   type Group
 } from "./groups";
+import { mayRead, readerFor, readRecord, writers } from "./readers";
 import { compiledWorking } from "./lexicons";
 import { claim } from "./claim";
 

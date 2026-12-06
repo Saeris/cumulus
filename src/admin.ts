@@ -3,9 +3,9 @@
  *
  * Only an account is taken down here. A record's content in the group's spaces is the group's own `!takedown` labels' to take out. A group is switched off (`deactivated`) by its own stewards, as it moves to another host (`src/migration.ts`), not by the host's operators; a takedown and being switched off are kept apart, so lifting one never lifts the other.
  */
-import { groupObject, hostObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { signedIn, type Asking } from "./membership";
+import { groupObject, hostObject } from "./objects";
 import { answered, invalid, XrpcError } from "./xrpc";
 
 const ADMIN = "com.atproto.admin";
