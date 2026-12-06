@@ -16,6 +16,12 @@ import {
   createCommitMacHeaders,
   createRecordMacHeaders
 } from "@atcute/space/mac";
+import { readSpaceMeta, writeSpaceMeta } from "@atcute/space/meta";
+import {
+  readSpaceRepo,
+  serializeSpaceRecord,
+  writeSpaceRepoStream
+} from "@atcute/space/repo";
 import {
   CLOCK_SKEW_SEC,
   createDelegationToken,
@@ -23,15 +29,6 @@ import {
   parseSpaceToken,
   spaceHostAud
 } from "@atcute/space/token";
-import {
-  readRepoStar,
-  readSpaceMetaStar,
-  serializeRecord,
-  SpaceError,
-  writeRepoStar,
-  writeSpaceMetaStar
-} from "@atproto/space";
-import { commitToJson } from "@getcirrus/spaces";
 import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
@@ -1473,7 +1470,7 @@ export class GroupDO extends DurableObject<Env> {
 
     const chunks: Uint8Array[] = [];
 
-    for await (const chunk of writeRepoStar(
+    for await (const chunk of writeSpaceRepoStream(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
       { ver: 1, repo: group, space, rev: head.rev, data: head.data } as never,
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records the host kept, by their paths
@@ -1572,9 +1569,7 @@ export class GroupDO extends DurableObject<Env> {
         scope,
         space
       );
-      const chunks: Uint8Array[] = [];
-
-      for await (const chunk of writeSpaceMetaStar({
+      return writeSpaceMeta({
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space of the group's
         space: space as never,
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a policy the host kept, as JSON
@@ -1586,11 +1581,7 @@ export class GroupDO extends DurableObject<Env> {
         })),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- writers by their DIDs
         writers: writers as never
-      })) {
-        chunks.push(chunk);
-      }
-
-      return concat(chunks);
+      });
     });
   }
 
@@ -1822,10 +1813,10 @@ export class GroupDO extends DurableObject<Env> {
     return answer(async () =>
       this.#serially(async () => {
         this.#arriving();
-        let archive: Awaited<ReturnType<typeof readSpaceMetaStar>>;
+        let archive: Awaited<ReturnType<typeof readSpaceMeta>>;
 
         try {
-          archive = await readSpaceMetaStar([star]);
+          archive = await readSpaceMeta(star);
         } catch (cause) {
           throw new XrpcError(
             400,
@@ -1854,19 +1845,19 @@ export class GroupDO extends DurableObject<Env> {
         let commit: { repo: string; space: string; rev: string };
 
         try {
-          const repo = await readRepoStar([star]);
+          await using repo = await readSpaceRepo(star);
 
           commit = repo.commit;
 
           for await (const record of repo.records) {
-            // oxlint-disable-next-line eslint/no-await-in-loop -- each record encoded in turn, as the archive streams them
-            const encoded = await serializeRecord(
+            const encoded = serializeSpaceRecord(
               record.collection,
               record.rkey,
-              record.record
+              record.value
             );
+            const cid = CID.toString(encoded.cid);
 
-            if (encoded.cid.toString() !== record.cid.toString()) {
+            if (cid !== CID.toString(record.cid)) {
               throw invalid(
                 `${record.collection}/${record.rkey} is not canonical DRISL`
               );
@@ -1877,7 +1868,7 @@ export class GroupDO extends DurableObject<Env> {
             records.push({
               collection: record.collection,
               rkey: record.rkey,
-              cid: encoded.cid.toString(),
+              cid,
               bytes,
               value: decode(bytes)
             });
@@ -1890,9 +1881,7 @@ export class GroupDO extends DurableObject<Env> {
           throw new XrpcError(
             400,
             "InvalidRepoFile",
-            cause instanceof SpaceError || cause instanceof Error
-              ? cause.message
-              : String(cause)
+            cause instanceof Error ? cause.message : String(cause)
           );
         }
 
@@ -2184,7 +2173,10 @@ export class GroupDO extends DurableObject<Env> {
           data: head.data
         };
 
-        return { json: commitToJson(made), commit: made };
+        return {
+          json: { ...made, data: { $bytes: toBase64(made.data) } },
+          commit: made
+        };
       };
 
       switch (asked.kind) {

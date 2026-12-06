@@ -1,3 +1,4 @@
+import * as CID from "@atcute/cid";
 import { Secp256k1PrivateKey, verifySigWithDidKey } from "@atcute/crypto";
 import {
   fromBase16,
@@ -15,6 +16,12 @@ import {
   parseMacRequest,
   RECORD_MAC_PROFILE
 } from "@atcute/space/mac";
+import { readSpaceMeta, writeSpaceMeta } from "@atcute/space/meta";
+import {
+  readSpaceRepo,
+  serializeSpaceRecord,
+  writeSpaceRepoStream
+} from "@atcute/space/repo";
 import {
   createDelegationToken,
   createSpaceCredential,
@@ -22,14 +29,6 @@ import {
 } from "@atcute/space/token";
 import { concat, decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import { verifySignature } from "@atproto/crypto";
-import { toBase64 as lexBase64 } from "@atproto/lex-data";
-import {
-  readRepoStar,
-  readSpaceMetaStar,
-  serializeRecord,
-  writeRepoStar,
-  writeSpaceMetaStar
-} from "@atproto/space";
 import {
   afterEach,
   beforeEach,
@@ -198,15 +197,14 @@ describe("what the host puts on the wire for a space", () => {
   it("writes a repo's archive to the same bytes, and reads them back to the same records", async () => {
     const kept = await records();
     const star = await collect(
-      writeRepoStar(
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit, as the host makes it
+      writeSpaceRepoStream(
         {
           ver: 1,
           repo: GROUP,
           space: SPACE,
           rev: REV,
           data: setHash(kept).digestSync()
-        } as never,
+        },
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records, as the host keeps them
         kept as never
       )
@@ -215,20 +213,19 @@ describe("what the host puts on the wire for a space", () => {
     expect(toBase64(star)).toBe(REPO_ARCHIVE);
 
     // As `GroupDO.importSpaceRepo` reads an archive: each record encoded again, to the CID it came with.
-    const read = await readRepoStar([fromBase64(REPO_ARCHIVE)]);
+    await using read = await readSpaceRepo(fromBase64(REPO_ARCHIVE));
     const found: string[] = [];
 
     for await (const record of read.records) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- as the host reads them, in turn
-      const encoded = await serializeRecord(
+      const encoded = serializeSpaceRecord(
         record.collection,
         record.rkey,
-        record.record
+        record.value
       );
 
-      expect(encoded.cid.toString()).toBe(record.cid.toString());
+      expect(CID.toString(encoded.cid)).toBe(CID.toString(record.cid));
       found.push(
-        `${record.collection}/${record.rkey} ${encoded.cid.toString()}`
+        `${record.collection}/${record.rkey} ${CID.toString(encoded.cid)}`
       );
     }
 
@@ -266,11 +263,11 @@ describe("what the host puts on the wire for a space", () => {
       ]
     };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space's meta, as `GroupDO.exportSpaceMeta` hands it over
-    const star = await collect(writeSpaceMetaStar(meta as never));
+    const star = await writeSpaceMeta(meta as never);
 
     expect(toBase64(star)).toBe(META_ARCHIVE);
 
-    const read = await readSpaceMetaStar([fromBase64(META_ARCHIVE)]);
+    const read = await readSpaceMeta(fromBase64(META_ARCHIVE));
 
     expect(read).toMatchObject({
       space: SPACE,
@@ -288,7 +285,7 @@ describe("what the host puts on the wire for a space", () => {
       repo: GROUP,
       space: SPACE,
       rev: REV,
-      data: { $bytes: lexBase64(data) }
+      data: { $bytes: toBase64(data) }
     }).toEqual({
       ver: 1,
       repo: GROUP,

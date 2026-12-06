@@ -48,7 +48,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/cid@npm:^2.3.0, @atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.4.2, @atcute/cid@npm:^2.5.0":
+"@atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.4.2, @atcute/cid@npm:^2.5.0":
   version: 2.5.0
   resolution: "@atcute/cid@npm:2.5.0"
   dependencies:
@@ -355,7 +355,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/tid@npm:^1.1.1, @atcute/tid@npm:^1.1.4":
+"@atcute/tid@npm:^1.1.4":
   version: 1.1.4
   resolution: "@atcute/tid@npm:1.1.4"
   dependencies:
@@ -1915,24 +1915,6 @@ __metadata:
     "@atproto/syntax": "npm:^0.8.0"
     jose: "npm:^6.1.3"
   checksum: 10/bb8f6fb508edbef7844096dcfe574ae521a5aee5bc1c3396a01205d90785ce782416c2f8c64edee8917a736062d8579215634e642fb84c458d316de29e78338a
-  languageName: node
-  linkType: hard
-
-"@getcirrus/spaces@npm:0.3.0":
-  version: 0.3.0
-  resolution: "@getcirrus/spaces@npm:0.3.0"
-  dependencies:
-    "@atcute/cid": "npm:^2.3.0"
-    "@atcute/lexicons": "npm:^1.2.6"
-    "@atcute/tid": "npm:^1.1.1"
-    "@atproto/crypto": "npm:^0.5.9"
-    "@atproto/lex-cbor": "npm:^0.1.11"
-    "@atproto/lex-data": "npm:^0.1.11"
-    "@atproto/lex-json": "npm:^0.1.11"
-    "@atproto/space": "npm:^0.1.0"
-    hono: "npm:^4.11.3"
-    jose: "npm:^5.2.0"
-  checksum: 10/aa9a63420f1dc91bb42bc677d9cb9a6d56051c2e8cfa537c1e8b01bc8dc9cc2a8761f2c874bbf173579f044fa6ff6144731f67bd3ce355cb8f631102eaad9f47
   languageName: node
   linkType: hard
 
@@ -3573,7 +3555,6 @@ __metadata:
     "@atproto/space": "npm:^0.1.0"
     "@cloudflare/workers-types": "npm:^5.20261119.1"
     "@getcirrus/oauth-provider": "npm:0.8.0"
-    "@getcirrus/spaces": "npm:0.3.0"
     "@saeris/configs": "npm:^1.7.0"
     "@saeris/terrarium": "npm:^0.12.0"
     "@saeris/valicon": "npm:^0.5.0"
@@ -5269,7 +5250,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hono@npm:^4.11.3, hono@npm:^4.13.23":
+"hono@npm:^4.13.23":
   version: 4.13.23
   resolution: "hono@npm:4.13.23"
   checksum: 10/70ed92d48f651450e151fc2bfd67a0ba70bccff77e874cb6bf0bd528a9b74b62e3cc3b7a9fb1e2a8e18f058f9ebf2f953f6bebee2f43c2b18529836cf8465f80
