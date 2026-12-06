@@ -5,13 +5,28 @@ import { isDid, isNsid, isRecordKey } from "@atcute/lexicons/syntax";
 import { spaceUri } from "./rbac";
 import { integer, text } from "./sql";
 
-export const MODERATION_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS mod_subject (
+/** The table of subjects in the queue, as `name`: each `open` or `resolved`, as `Queued["status"]` has it. */
+const subjectTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
     subject TEXT PRIMARY KEY,
-    status TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
+`;
+
+/** The queue's subjects as they were kept before their status was checked: made again as `subjectTable` has it, a status neither (none was ever written) kept as `open`, as it was read, so a subject that may want a moderator's look is not hidden as resolved. */
+const SUBJECT_STATUS = `
+  DROP TABLE IF EXISTS mod_subject_status;
+  ${subjectTable("mod_subject_status")}
+  INSERT INTO mod_subject_status (subject, status, created_at, updated_at)
+    SELECT subject, CASE status WHEN 'resolved' THEN 'resolved' ELSE 'open' END, created_at, updated_at FROM mod_subject;
+  DROP TABLE mod_subject;
+  ALTER TABLE mod_subject_status RENAME TO mod_subject;
+`;
+
+export const MODERATION_SCHEMA = `
+  ${subjectTable("mod_subject")}
   CREATE TABLE IF NOT EXISTS mod_tag (
     subject TEXT NOT NULL,
     tag TEXT NOT NULL,
@@ -159,9 +174,19 @@ const list = (value: SqlStorageValue | undefined): string[] => {
     : [];
 };
 
+const statusOf = (value: SqlStorageValue | undefined): Queued["status"] => {
+  const status = text(value);
+
+  if (status !== "open" && status !== "resolved") {
+    throw new TypeError(`a subject held the status ${status}`);
+  }
+
+  return status;
+};
+
 const queuedOf = (row: Record<string, SqlStorageValue>): Queued => ({
   subject: text(row["subject"]),
-  status: text(row["status"]) === "resolved" ? "resolved" : "open",
+  status: statusOf(row["status"]),
   createdAt: integer(row["created_at"]),
   updatedAt: integer(row["updated_at"]),
   reports: integer(row["reports"]),
@@ -216,6 +241,16 @@ export class Moderation {
   constructor(sql: SqlStorage) {
     this.#sql = sql;
     sql.exec(MODERATION_SCHEMA);
+
+    const [subjects] = sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'mod_subject'"
+      )
+      .toArray();
+
+    if (!text(subjects?.["sql"]).includes("CHECK")) {
+      sql.exec(SUBJECT_STATUS);
+    }
   }
 
   /**

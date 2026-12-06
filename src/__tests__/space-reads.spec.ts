@@ -498,6 +498,84 @@ describe("reading a group's spaces with a credential", () => {
     }
   });
 
+  /**
+   * Every commit sends the word owed, and so does the alarm, each without waiting on the others: one sending what another is sending already would tell a syncer of the same change twice, and a syncer that counts or forwards what it is told would count or forward it twice. Word being sent is held by its sender until it is delivered, or its hold lapses.
+   */
+  it("tells a syncer of each change once, while another commit sends what is owed as the first is still being sent", async () => {
+    const heard: unknown[] = [];
+    const held = Promise.withResolvers<undefined>();
+    const answer = Promise.withResolvers<undefined>();
+    const unmount = sandbox.terrarium.mount(
+      "slow-syncer.test",
+      async (request) => {
+        const body = await request.json<Record<string, unknown>>();
+
+        if (request.url.endsWith("com.atproto.space.confirmRegistration")) {
+          return Response.json({ challenge: body["challenge"] });
+        }
+
+        heard.push(body["update"]);
+
+        // The first word it is told is answered when the test says.
+        if (heard.length === 1) {
+          held.resolve(undefined);
+          await answer.promise;
+        }
+
+        return Response.json({});
+      }
+    );
+
+    try {
+      const authorized = await sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space: membersOf(group),
+            credentialKey: await (
+              await P256PrivateKeyExportable.createKeypair()
+            ).exportPublicKey("did"),
+            delegationToken: await fromPds(alice)(membersOf(group)),
+            notify: { endpoint: "https://slow-syncer.test", token: "slow" }
+          })
+        }
+      );
+
+      expect(authorized.status).toBe(200);
+
+      const steward = await groupToken(sandbox, alice, group, membersOf(group));
+      /** A role written as the group: a commit, of which the syncer is owed word. */
+      const role = async (displayName: string) =>
+        asGroup(sandbox, steward, "com.atproto.space.putRecord", {
+          body: {
+            repo: group,
+            space: membersOf(group),
+            collection: "org.atgrp.role",
+            rkey: "greeters",
+            record: { $type: "org.atgrp.role", displayName }
+          }
+        });
+      // Its answer waits on the word it sends.
+      const first = role("Greeters");
+
+      await held.promise;
+      // Another commit, while the first's word is being sent: it sends its own.
+      expect((await role("Welcomers")).status).toBe(200);
+      answer.resolve(undefined);
+      expect((await first).status).toBe(200);
+
+      expect(heard).toHaveLength(2);
+      expect(new Set(heard.map((update) => JSON.stringify(update))).size).toBe(
+        2
+      );
+    } finally {
+      answer.resolve(undefined);
+      unmount();
+    }
+  });
+
   it("revokes the credential of a member put out: the reader they had reads no more", async () => {
     const bobs = reader(members, fromPds(bob));
 

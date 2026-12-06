@@ -47,6 +47,7 @@ import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
 import {
   Credentials,
   REGISTRATIONS_AT_MOST,
+  SENDING_FOR_MS,
   type Registration
 } from "./credentials";
 import { spaceAt } from "./rbac";
@@ -383,7 +384,7 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
+  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
   async #sendNotices(): Promise<void> {
     const group = this.#repo.owner();
     const now = Date.now();
@@ -393,13 +394,16 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     for (
-      let due = this.#credentials.due(now, BATCH);
-      due.length > 0;
-      due = this.#credentials.due(now, BATCH)
+      let claimed = this.#credentials.claim(now, BATCH);
+      claimed.length > 0;
+      claimed = this.#credentials.claim(now, BATCH)
     ) {
+      // Should this object stop before it settles them, the alarm takes them again once their lease lapses.
+      // oxlint-disable-next-line eslint/no-await-in-loop -- before each round is sent
+      await this.#rearm(now + SENDING_FOR_MS);
       // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
       await Promise.all(
-        due.map(async (notice) => {
+        claimed.map(async (notice) => {
           const told = await deliverNotice(
             this.env,
             group,
@@ -410,7 +414,7 @@ export class GroupDO extends DurableObject<Env> {
           if (told === "retry" && notice.retries && notice.deliverBy > now) {
             this.#credentials.later(notice, now);
           } else {
-            this.#credentials.done(notice.id);
+            this.#credentials.done(notice);
           }
         })
       );
