@@ -1,7 +1,7 @@
 /**
  * Vitest's global setup: builds the Worker once per run, as `yarn build` does (`wrangler deploy --dry-run --outdir dist`), so the tests that run the built bundle, as a sandbox runs a group host that is a Worker (`groupHost.worker`), run the code under test and not a bundle left from before.
  *
- * The entries only the tests run (`startSandbox({ entry })`) are bundled beside it, once each: each sandbox starts from the bundle this gives it (`inject`), rather than bundling the Worker again.
+ * The entries only the tests run (`startSandbox({ entry })`) are bundled beside it, once each, and the Worker's options are read from `wrangler.jsonc` here, as wrangler reads them: each sandbox starts from what this gives it (`inject`), rather than bundling the Worker again and importing all of wrangler in every test file.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { TestProject } from "vite-plus/test/node";
+import type { unstable_getMiniflareWorkerOptions } from "wrangler";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
@@ -28,6 +29,10 @@ declare module "vitest" {
   export interface ProvidedContext {
     /** The path of each Worker entry's bundled script, by the entry ({@link MAIN} or one of the tests' own). */
     bundles: Record<string, string>;
+    /** The Worker's options, as wrangler reads them from `wrangler.jsonc` for Miniflare. */
+    workerOptions: ReturnType<
+      typeof unstable_getMiniflareWorkerOptions
+    >["workerOptions"];
   }
 }
 
@@ -72,8 +77,14 @@ export const setup = async (
         ] as const
     )
   );
+  const { unstable_getMiniflareWorkerOptions: workerOptionsOf } =
+    await import("wrangler");
 
   project.provide("bundles", Object.fromEntries(bundles));
+  project.provide(
+    "workerOptions",
+    workerOptionsOf(join(ROOT, "wrangler.jsonc")).workerOptions
+  );
 
   return async () => {
     await rm(dir, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 /**
  * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { dirname } from "node:path";
 import { decode, decodeFirst } from "@atcute/cbor";
 import {
   P256PrivateKeyExportable,
@@ -23,7 +23,6 @@ import {
   type Request as WorkerRequest
 } from "miniflare";
 import { inject } from "vite-plus/test";
-import { unstable_getMiniflareWorkerOptions } from "wrangler";
 import { genesis } from "../plc";
 import { MAIN } from "./build";
 
@@ -64,7 +63,6 @@ export default {
   }
 };
 `;
-const ROOT = resolvePath(import.meta.dirname, "../..");
 
 /** A group host as the tests reach it, through a sandbox: where it is, its DID (the audience of service auth for its methods), the domain its groups' handles are under, and the sandbox's accounts. This file's own host, or one of a Terrarium sandbox's (`terrariumHost`). */
 export interface HostReach {
@@ -175,9 +173,7 @@ export const startSandbox = async ({
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
-  const {
-    workerOptions: { modulesRules: _rules, ...workerOptions }
-  } = unstable_getMiniflareWorkerOptions(join(ROOT, "wrangler.jsonc"));
+  const { modulesRules: _rules, ...workerOptions } = inject("workerOptions");
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
   const miniflare = new Miniflare(
     convertV4MiniflareOptions({
