@@ -5,16 +5,16 @@ import { ROOT } from "./lexicons";
 import { standing } from "./standing";
 
 /**
- * The README says where cumulus stands against the spec, and a number that was true when it was written goes stale the moment a claim is verified. So the section is written from the registers, and this fails, showing the paragraphs it should hold, until the README says what they say.
+ * The conformance document (`docs/conformance.md`, once the README's Conformance section) says where cumulus stands against the spec, and a number that was true when it was written goes stale the moment a claim is verified. So the section is written from the registers, and this fails, showing the paragraphs it should hold, until the document says what they say.
  */
 
-describe("the README's Conformance section", () => {
+describe("the conformance document's Where it stands section", () => {
   it("says where cumulus stands as the registers do", () => {
-    const readme = readFileSync(join(ROOT, "README.md"), "utf8").replaceAll(
-      "\r\n",
-      "\n"
-    );
+    const conformance = readFileSync(
+      join(ROOT, "docs/conformance.md"),
+      "utf8"
+    ).replaceAll("\r\n", "\n");
 
-    expect(readme).toContain(standing());
+    expect(conformance).toContain(standing());
   });
 });

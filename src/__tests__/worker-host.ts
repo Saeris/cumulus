@@ -1,5 +1,5 @@
 /**
- * The built bundle as a sandbox's group host: Terrarium's `groupHost.worker`, as the README tells anyone to run it, at `https://groups.terrarium.test` with its groups' handles under `.groups.test`. The bundle is built once per run, by the global setup (`build.ts`).
+ * The built bundle as a sandbox's group host: Terrarium's `groupHost.worker`, as the README's Getting started tells anyone to run it, at `https://groups.terrarium.test` with its groups' handles under `.groups.test`. The bundle is built once per run, by the global setup (`build.ts`).
  */
 import type { GroupHostClient, GroupHostWorker } from "@saeris/terrarium";
 import { BUNDLE } from "./build";

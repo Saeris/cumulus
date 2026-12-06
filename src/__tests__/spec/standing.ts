@@ -1,11 +1,11 @@
 /**
- * Where cumulus stands against the spec, as the README's Conformance section says it, written from the registers alone (`spec/coverage.ts`, `spec/claims.ts`, `spec/flows.ts`), so the README's numbers are the registers' and `readme.spec.ts` fails once they no longer are.
+ * Where cumulus stands against the spec, as `docs/conformance.md` says it, written from the registers alone (`spec/coverage.ts`, `spec/claims.ts`, `spec/flows.ts`), so the document's numbers are the registers' and `readme.spec.ts` fails once they no longer are.
  */
 import { claims } from "../../../spec/claims";
 import { coverage, type Kind } from "../../../spec/coverage";
 import { flows } from "../../../spec/flows";
 
-/** Each kind, as the README counts it: singular and plural. */
+/** Each kind, as `docs/conformance.md` counts it: singular and plural. */
 const KINDS: readonly (readonly [Kind, string, string])[] = [
   ["space type", "space type", "space types"],
   ["record", "record", "records"],
