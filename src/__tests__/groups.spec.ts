@@ -6,9 +6,9 @@ import {
 import type { DidDocument } from "@atcute/identity";
 import {
   getAtprotoHandle,
+  getAtprotoKemVerificationMaterial,
   getAtprotoVerificationMaterial,
-  getPdsEndpoint,
-  getVerificationMaterial
+  getPdsEndpoint
 } from "@atcute/identity";
 import { WellKnownHandleResolver } from "@atcute/identity-resolver";
 import { fromUint8Array, verifyRecord } from "@atcute/repo";
@@ -144,11 +144,10 @@ describe("the host", () => {
           `did:key:${getAtprotoVerificationMaterial(doc)!.publicKeyMultibase}`
         ).type
       ).toBe("secp256k1");
-      expect(getVerificationMaterial(doc, "#atproto_kem")).toBeDefined();
+      expect(getAtprotoKemVerificationMaterial(doc)).toBeDefined();
       expect(
-        getPublicKeyFromDidController(
-          getVerificationMaterial(doc, "#atproto_kem")!
-        ).type
+        getPublicKeyFromDidController(getAtprotoKemVerificationMaterial(doc)!)
+          .type
       ).toBe("p256");
     });
 
