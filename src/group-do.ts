@@ -2471,7 +2471,7 @@ export class GroupDO extends DurableObject<Env> {
       : undefined;
   }
 
-  /** A delegation token the group signs for one of its spaces, for a grant whose member reads it now: kept as the grant's, so what it buys ends with the grant or its member's reading. */
+  /** A delegation token the group signs for a space, for a grant whose member reads it now: one of its own, which their roles read; or another account's, for one whose roles let them act as the group anywhere, as the reference has it from v0.14.0, for that space's host. Kept as the grant's, so what it buys ends with the grant or its member's reading. */
   async delegationToken(asked: {
     readonly member: string;
     readonly grant: string;
@@ -2479,10 +2479,12 @@ export class GroupDO extends DurableObject<Env> {
   }): Promise<Answer<string>> {
     return answer(async () => {
       const group = this.#active();
+      const at = spaceAt(asked.space);
+      const ours = at?.authority === group;
 
       if (
-        spaceAt(asked.space)?.authority !== group ||
-        this.#group.policy(asked.space) === undefined
+        at === undefined ||
+        (ours && this.#group.policy(asked.space) === undefined)
       ) {
         throw new XrpcError(
           400,
@@ -2491,14 +2493,18 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      if (!this.#group.memberReads(asked.space, asked.member)) {
+      if (
+        ours
+          ? !this.#group.memberReads(asked.space, asked.member)
+          : !this.#group.actsAnywhere(asked.member)
+      ) {
         throw new XrpcError(403, "NotAuthorized", "you do not read this space");
       }
 
       const token = await createDelegationToken({
         iss: asDid(group),
         sub: asSpace(asked.space),
-        aud: spaceHostAud(asDid(group)),
+        aud: spaceHostAud(asDid(at.authority)),
         keypair: await this.#repo.signer()
       });
       const { payload } = parseSpaceToken("delegation", token);

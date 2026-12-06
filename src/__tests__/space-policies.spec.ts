@@ -11,6 +11,7 @@ import {
   call,
   create,
   makeGroup,
+  makeInbox,
   manage,
   membersOf,
   metaOf,
@@ -657,6 +658,116 @@ describe("a group's spaces under atproto's own policies", () => {
     // As atproto has it: the lasting way out is the member list's.
     await expect(notify(frank, open)).resolves.toMatchObject({ status: 200 });
     await expect(writers(sandbox, open, dave)).resolves.toContain(frank.did);
+  });
+
+  // An inbox is answered in the writer's own, as atproto's inboxes work: the club writes its own repo in an outsider's space, at their PDS, which decides whether to take it.
+  it("writes as the club in another account's space for a member whose roles act as it anywhere, as an account on a PDS does, and invites as before", async () => {
+    const answer = "com.example.calendar.answer";
+    const erins = spaceOf(erin.did, INBOX);
+    const scope = `atproto space:${INBOX}?authority=*&collection=${answer}&action=read&action=create`;
+    const write = async (
+      session: { token: string; key: Parameters<typeof asGroup>[1]["key"] },
+      space = erins,
+      collection = answer
+    ) =>
+      asGroup(sandbox, session, "com.atproto.space.createRecord", {
+        body: {
+          repo: club.did,
+          space,
+          collection,
+          record: { $type: collection, answer: "yes" }
+        }
+      });
+
+    ok("Erin's own inbox", await makeInbox(sandbox, erin, INBOX));
+
+    // Alice's roles write every collection of the club's repo (`repo:*`), as acting as it anywhere asks: her app is given the scope, and writes there.
+    const alices = await groupSession(sandbox, alice, club.did, scope);
+
+    expect(String(alices.body["scope"]).split(" ")).toContain(
+      `space:${INBOX}?authority=*&collection=${answer}&action=read&action=create`
+    );
+    await expect(write(alices)).resolves.toMatchObject({ status: 200 });
+
+    // Erin's PDS was told, and takes the club among the inbox's writers; Erin reads its answer there, in the club's repo at its host, with a credential from her own PDS.
+    await expect
+      .poll(async () => writers(sandbox, erins, erin), { timeout: 10_000 })
+      .toContain(club.did);
+    await expect(
+      readRepo(sandbox, erins, club.did, erin).then((read) => [
+        ...read.values()
+      ])
+    ).resolves.toMatchObject([{ $type: answer, answer: "yes" }]);
+
+    // The club's session lists the space it writes in, and is given a delegation for it to that space's own host.
+    const listed = await asGroup(
+      sandbox,
+      alices,
+      "com.atproto.space.listSpaces",
+      {
+        params: { spaceDid: erin.did }
+      }
+    );
+
+    expect(listed.body["spaces"]).toMatchObject([{ space: erins }]);
+
+    const delegation = await asGroup(
+      sandbox,
+      alices,
+      "com.atproto.space.getDelegationToken",
+      { params: { space: erins } }
+    );
+    const [, payload = ""] = String(delegation.body["token"]).split(".");
+
+    expect(
+      JSON.parse(Buffer.from(payload, "base64url").toString())
+    ).toMatchObject({
+      iss: club.did,
+      sub: erins,
+      aud: `${erin.did}#atproto_pds`
+    });
+
+    // Bob, whose roles don't act as the club anywhere, is given no such scope; Dave, made an admin, writes there, and writes no more once he isn't one, his roles asked again at each write.
+    const bobs = await groupSession(sandbox, bob, club.did, scope);
+
+    await expect(write(bobs)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "ScopeMissing" }
+    });
+
+    const roles = async (held: string[]) =>
+      writeAs(sandbox, alice, club.did, membersOf(club.did), [
+        {
+          $type: "com.atproto.space.applyWrites#update",
+          collection: "org.atgrp.membership",
+          rkey: dave.did,
+          value: {
+            $type: "org.atgrp.membership",
+            roles: held,
+            createdAt: new Date().toISOString()
+          }
+        }
+      ]);
+
+    ok("Dave an admin", await roles(["member", "admin"]));
+
+    const daves = await groupSession(sandbox, dave, club.did, scope);
+
+    await expect(write(daves)).resolves.toMatchObject({ status: 200 });
+    ok("Dave a member again", await roles(["member"]));
+    await expect(write(daves)).resolves.toMatchObject({
+      status: 403,
+      body: { error: "Forbidden" }
+    });
+
+    // Invites are as they were: a person's inbox for invites takes nothing of the club's but an invite.
+    ok("Erin's inbox for invites", await makeInbox(sandbox, erin));
+    await expect(
+      write(alices, spaceOf(erin.did, "org.atgrp.inbox"), answer)
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
   });
 
   /** Word of a write of `repo`'s in `space`, its digest `data`, given the club's object as the host gives it once the repo's own PDS has proved who it is: its answer. */

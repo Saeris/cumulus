@@ -563,7 +563,7 @@ export const authorizeSpaceSync = async (
   );
 };
 
-/** A delegation token the group signs for one of its spaces, to a session as the group whose scope reads it, for a member who reads it now. */
+/** A delegation token the group signs for a space, to a session as the group whose scope reads it, for a member who reads it now: one of the group's own, or another account's, for that space's host (`GroupDO.delegationToken`). */
 export const getDelegationToken = async (
   env: Env,
   config: Config,
@@ -580,7 +580,7 @@ export const getDelegationToken = async (
   const space = param(params, "space");
   const at = spaceAt(space);
 
-  if (at?.authority !== token.group) {
+  if (at === undefined) {
     throw new XrpcError(400, "SpaceNotFound", "the group has no such space");
   }
 

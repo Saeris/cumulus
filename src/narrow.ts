@@ -331,12 +331,13 @@ const repoCollections = (scope: string): readonly string[] | undefined =>
  * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks or an `rpc:` permission for it, checked again at each call;
  * - `space:T?…&manage=…`, managing spaces of type `T`, for roles that may do each to the group's spaces across it, or by a space's own policy, one of type `T`;
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
+ * - `space:T?authority=…`, of another authority than the group, or any (`*`): the group's own repo in others' spaces, for roles with `repo:*`, who may act as the group anywhere, as an account on a PDS does (from the reference's v0.14.0);
  * - `space:*?…`, made into one scope for each of the group's spaces the roles read;
  * - `space:T?…`, where some space of the group's of type `T` lets the roles write each collection asked for, as asked; or read it, if reading is all it asks; and a scope that only reads where the group has no such space yet, as each credential asks again;
  * - `identity:` and `account:`, for roles whose own permissions grant all each asks (the admin role every group starts with grants `identity:*` and `account:status?action=manage`, what the standard migration flow asks of the account it moves);
  * - `blob:`, beside anything above that writes.
  *
- * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and any space scope for another authority.
+ * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and a space scope for another authority to roles without `repo:*`.
  */
 export const narrow = (
   held: Holding,
@@ -352,6 +353,11 @@ export const narrow = (
     const theirs = sets.get(scope);
     const space = spaceScope(scope);
     const ours = space !== undefined && forGroup(space, group);
+    // Spaces of others, as any space of a type: the group's own repo there, for roles that may act as the group anywhere.
+    const beyond =
+      space !== undefined &&
+      space.authority !== "self" &&
+      space.authority !== group;
     const rpc = rpcPermission(scope);
     const repoAsked = repoCollections(scope);
     const identity = identityPermission(scope);
@@ -377,7 +383,12 @@ export const narrow = (
       continue;
     }
 
-    if (ours && space.kind === "*" && space.manage.length === 0) {
+    if (
+      ours &&
+      space.kind === "*" &&
+      space.manage.length === 0 &&
+      !(beyond && everything)
+    ) {
       each.push(anyKind(group, space, rooms));
       continue;
     }
@@ -418,6 +429,8 @@ export const narrow = (
       keep =
         actions.has("invite") &&
         space.collections.every((collection) => collection === `${NS}.invite`);
+    } else if (beyond && everything) {
+      keep = true;
     } else if (ours) {
       keep = rooms.some((room) => isOf(space, room))
         ? rooms.some((room) => allows(space, room))

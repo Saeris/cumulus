@@ -1243,6 +1243,11 @@ export class Group {
       return this.#writeInvite(group, member, at, writes, token);
     }
 
+    // Another account's space, where the group writes its own repo, as any account writes its own there.
+    if (at !== undefined && at.authority !== group) {
+      return this.#writeElsewhere(group, member, space, at, writes, token);
+    }
+
     if (policy === undefined || at === undefined) {
       throw bad("SpaceNotFound", "the group has no such space");
     }
@@ -2330,7 +2335,7 @@ export class Group {
     );
   }
 
-  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. */
+  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox for roles that may invite, and any other for roles that may act as the group anywhere, as writing there asks. Each as far as the session's scope reads it. */
   #readsOwn(
     group: string,
     member: string,
@@ -2345,7 +2350,22 @@ export class Group {
 
     return at.authority === group
       ? this.memberReads(uri, member) || this.mayManage(uri, member, "update")
-      : isInbox(at) && this.#may(group, member, "invite");
+      : isInbox(at)
+        ? this.#may(group, member, "invite")
+        : this.#anywhere(group, member);
+  }
+
+  /** Whether `member`'s roles let them act as the group anywhere, as an account on a PDS acts: write every collection of its repo (`repo:*`), as the reference's `may_issue` has it, which gates its app passwords, service auth for other services, and writing its own repo in other accounts' spaces. */
+  #anywhere(group: string, member: string): boolean {
+    return repoCollectionsFor(
+      this.grants(group),
+      this.roles(group, member)
+    ).includes("*");
+  }
+
+  /** Whether `member`'s roles let them act as the group anywhere (`#anywhere`). */
+  actsAnywhere(member: string): boolean {
+    return this.#anywhere(this.#group().did, member);
   }
 
   /** Refuses a session `member` signed in, its scope `scope`, a read of the group's own repo in `uri` it may not make (`#readsOwn`): `RepoNotFound` where the group has no repo, as a PDS answers. */
@@ -2356,7 +2376,7 @@ export class Group {
       at !== undefined &&
       (at.authority === group
         ? this.policy(uri) !== undefined
-        : isInbox(at) && this.#spaces.head(uri) !== undefined);
+        : this.#spaces.head(uri) !== undefined);
 
     if (!has) {
       throw bad("RepoNotFound", `the group has no repo in ${uri}`);
@@ -2530,7 +2550,7 @@ export class Group {
   }
 
   /**
-   * Keeps the repo of a group arriving from another host in one of its spaces, as that host exported it (`com.atproto.space.getRepo`), as a PDS's `com.atproto.space.importRepo` takes one: its records and their CIDs, at the revision they had there, in a space of its own, made here first (`importSpaceMeta`), or one elsewhere it writes in, an invitee's inbox. Its commit.
+   * Keeps the repo of a group arriving from another host in one of its spaces, as that host exported it (`com.atproto.space.getRepo`), as a PDS's `com.atproto.space.importRepo` takes one: its records and their CIDs, at the revision they had there, in a space of its own, made here first (`importSpaceMeta`), or one elsewhere it writes in, an invitee's inbox or another account's space. Its commit.
    */
   importSpaceRepo(
     commit: {
@@ -2553,9 +2573,8 @@ export class Group {
 
     if (
       at === undefined ||
-      (at.authority === account.did
-        ? this.#spaces.policy(commit.space) === undefined
-        : !isInbox(at))
+      (at.authority === account.did &&
+        this.#spaces.policy(commit.space) === undefined)
     ) {
       throw bad(
         "SpaceNotFound",
@@ -2819,6 +2838,51 @@ export class Group {
     }
 
     return invite;
+  }
+
+  /**
+   * Makes `writes` in the group's own repo in `space`, another account's space (not a person's inbox, where it writes invites alone), as `member`, as the reference has it from v0.14.0: each as far as the token's scope reaches, for a member whose roles let them act as the group anywhere now (`#anywhere`), within the host's rules for what it keeps. The space's authority is owed word of it, as an invitee's PDS is of an invite: whether it takes the write is its own to say.
+   */
+  async #writeElsewhere(
+    group: string,
+    member: string,
+    space: string,
+    at: SpaceAt,
+    writes: readonly Write[],
+    token: TokenWrite | undefined
+  ): Promise<readonly Made[]> {
+    const permissions =
+      token === undefined
+        ? undefined
+        : new Permissions(token.scope.split(" "), group);
+
+    return this.#write(group, space, writes, {
+      elsewhere: true,
+      allow: (made) => {
+        for (const write of made) {
+          if (
+            !(permissions?.space(at, write.collection, write.action) ?? true)
+          ) {
+            throw scopeMissing(
+              `space:${at.spaceType}?collection=${write.collection}&action=${write.action}`
+            );
+          }
+
+          if (!this.#anywhere(group, member)) {
+            throw token === undefined
+              ? forbidden(
+                  `${member} may not write ${write.collection} as the group`
+                )
+              : noLonger(write.collection);
+          }
+        }
+
+        guard(group, space, made, (cid) => this.#spaces.uploaded(cid));
+      },
+      meaning: (made) => {
+        this.#wrote(member, token, space, made);
+      }
+    });
   }
 
   /**
