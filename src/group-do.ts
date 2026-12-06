@@ -96,6 +96,7 @@ import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
 import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
+import { PublicWrites } from "./public-writes";
 import {
   Spaces,
   writerUpdate,
@@ -248,7 +249,8 @@ export class GroupDO extends DurableObject<Env> {
         this.#oweAuthority(commit);
       },
       new Moderation(ctx.storage.sql),
-      this.#activity
+      this.#activity,
+      new PublicWrites(ctx.storage.sql)
     );
     ctx.storage.sql.exec(arrivalTable("arrival"));
 

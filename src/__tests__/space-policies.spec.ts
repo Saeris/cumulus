@@ -2,6 +2,7 @@ import * as TID from "@atcute/tid";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, groupToken } from "./as-group";
+import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../public-writes";
 import { groupSession } from "./oauth-app";
 import { expectSpecPolicy } from "./spec/conforms";
 import { serviceAuth, startSandbox, type Sandbox } from "./sandbox";
@@ -656,5 +657,111 @@ describe("a group's spaces under atproto's own policies", () => {
     // As atproto has it: the lasting way out is the member list's.
     await expect(notify(frank, open)).resolves.toMatchObject({ status: 200 });
     await expect(writers(sandbox, open, dave)).resolves.toContain(frank.did);
+  });
+
+  /** Word of a write of `repo`'s in `space`, its digest `data`, given the club's object as the host gives it once the repo's own PDS has proved who it is: its answer. */
+  const told = async (
+    space: string,
+    repo: string,
+    data: Buffer = Buffer.alloc(32, 7)
+  ): Promise<unknown> =>
+    sandbox.call(
+      "GROUP",
+      club.did,
+      "notifyRepoUpdate",
+      space,
+      repo,
+      TID.now(),
+      new Uint8Array(data)
+    );
+
+  // Every reader of a space reads every writer's repo at its own host: one anyone may write in would cost its readers without bound.
+  it("keeps at most a hundred writers holding something in a space anyone may write in, and never refuses one its list lets in", async () => {
+    const busy = spaceOf(club.did, INBOX, "busy");
+
+    ok(
+      "a busy inbox",
+      await makeSpace("busy", { $type: MEMBER, publicWrite: true })
+    );
+
+    for (let writer = 0; writer < WRITERS_AT_MOST; writer++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each writer in turn
+      await expect(
+        told(busy, `did:web:writer-${String(writer)}.test`)
+      ).resolves.toEqual({});
+    }
+
+    // One more is refused, while those it holds write on.
+    const refused = {
+      refused: {
+        status: 403,
+        error: "Forbidden",
+        message: `the space holds as many writers as it keeps: ${String(WRITERS_AT_MOST)}`
+      }
+    };
+
+    await expect(told(busy, "did:web:one-more.test")).resolves.toEqual(refused);
+    await expect(told(busy, "did:web:writer-0.test")).resolves.toEqual({});
+
+    // A writer whose repo there is empty again holds no place, and the next is let in.
+    await expect(
+      told(
+        busy,
+        "did:web:writer-1.test",
+        Buffer.from("5aAKqZkayKXuMQmETYSlVYO9IFcq0//NQnkvPDaxg60", "base64")
+      )
+    ).resolves.toEqual({});
+    await expect(told(busy, "did:web:one-more.test")).resolves.toEqual({});
+    await expect(told(busy, "did:web:and-another.test")).resolves.toEqual(
+      refused
+    );
+
+    // One the club names on its list is the club's choice, not a stranger's: let in however full it is.
+    ok(
+      "a listed writer",
+      await putMembers(busy, [
+        { did: "did:web:listed.test", read: false, write: true }
+      ])
+    );
+    await expect(told(busy, "did:web:listed.test")).resolves.toEqual({});
+  });
+
+  // Nobody outside the club may write in its open spaces without bound, nor wear down one by spreading over many.
+  it("takes at most so many writes of one account by publicWrite alone in an hour, across the club's spaces", async () => {
+    const eager = spaceOf(club.did, INBOX, "eager");
+    const [, most, per] = WRITES_AT_MOST[0]!;
+
+    ok(
+      "an eager inbox",
+      await makeSpace("eager", { $type: MEMBER, publicWrite: true })
+    );
+
+    for (let write = 0; write < most; write++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each write in turn
+      await expect(told(eager, "did:web:eager.test")).resolves.toEqual({});
+    }
+
+    await expect(told(eager, "did:web:eager.test")).resolves.toMatchObject({
+      refused: {
+        status: 429,
+        error: "RateLimitExceeded",
+        message: expect.stringContaining(
+          `took ${String(most)} writes of this repo in the last ${per}: write again after `
+        ) as unknown
+      }
+    });
+
+    // Counted together: the club's main inbox refuses the next too, while anyone else writes on, and the same account listed in a space writes there as its list says.
+    await expect(told(inbox, "did:web:eager.test")).resolves.toMatchObject({
+      refused: { status: 429 }
+    });
+    await expect(told(eager, "did:web:patient.test")).resolves.toEqual({});
+    ok(
+      "the eager account listed",
+      await putMembers(eager, [
+        { did: "did:web:eager.test", read: false, write: true }
+      ])
+    );
+    await expect(told(eager, "did:web:eager.test")).resolves.toEqual({});
   });
 });

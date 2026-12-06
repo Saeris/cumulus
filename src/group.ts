@@ -49,6 +49,7 @@ import {
   type Grant,
   type Writes
 } from "./rbac";
+import type { PublicWrites } from "./public-writes";
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type JsonValue, type Write } from "./repo/records";
 import { manageScope, ownScopes, scopesFor } from "./group-tokens";
@@ -609,8 +610,9 @@ export class Group {
   readonly #owe: (commit: SpaceCommit) => void;
   readonly #moderation: Moderation;
   readonly #activity: Activity;
+  readonly #publicWrites: PublicWrites;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. `publicWrites` counts the writes its spaces take by `publicWrite` alone, which this host limits. */
   constructor(
     repo: Repo,
     spaces: Spaces,
@@ -619,7 +621,8 @@ export class Group {
     invites: Invites,
     owe: (commit: SpaceCommit) => void,
     moderation: Moderation,
-    activity: Activity
+    activity: Activity,
+    publicWrites: PublicWrites
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -629,6 +632,7 @@ export class Group {
     this.#owe = owe;
     this.#moderation = moderation;
     this.#activity = activity;
+    this.#publicWrites = publicWrites;
   }
 
   /** Logs each of `made`, written with a grant `member` let in (`token`; nothing without one), in `space` (none for the public repo), in the reference's words. */
@@ -1104,6 +1108,7 @@ export class Group {
     this.#transaction(() => {
       this.#invites.forgetAll();
       this.#moderation.forget();
+      this.#publicWrites.forget();
       this.#spaces.forget();
       this.#repo.forget();
     });
@@ -1114,6 +1119,7 @@ export class Group {
     this.#transaction(() => {
       this.#invites.forgetAll();
       this.#moderation.forget();
+      this.#publicWrites.forget();
       this.#spaces.forget();
       this.#repo.discard();
     });
@@ -3036,7 +3042,7 @@ export class Group {
   // ── The writer set ─────────────────────────────────────────────────
 
   /**
-   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space's policy lets the repo write there (`#takesWrites`), unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
+   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space's policy lets the repo write there (`#takesWrites`) and this host's limits on a space anyone may write in let it (`src/public-writes.ts`), unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
    */
   notifyRepoUpdate(
     space: string,
@@ -3071,6 +3077,22 @@ export class Group {
     }
 
     this.#transaction(() => {
+      // A write its `publicWrite` alone lets in, the member list naming nobody it is of, within this host's own limits on such a space (`src/public-writes.ts`).
+      if (
+        repo !== account.did &&
+        kept.kind === "member" &&
+        kept.publicWrite &&
+        this.#spaces.member(space, repo) === undefined
+      ) {
+        this.#publicWrites.admit(
+          repo,
+          this.#spaces
+            .writers(space)
+            .filter((writer) => writer.did !== account.did),
+          Date.now()
+        );
+      }
+
       this.#spaces.recordWriter(space, repo, rev, data);
     });
   }
