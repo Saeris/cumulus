@@ -51,7 +51,7 @@ describe.each(VENDORED)("$what", ({ repository, dir, sync, lock }) => {
 });
 
 describe("the vendored example apps", () => {
-  it("are the reference host's at its tag v0.9.0, the version cumulus follows", () => {
-    expect(examplesLock.tag).toBe("v0.9.0");
+  it("are the reference host's at its tag v0.14.0, the version cumulus follows", () => {
+    expect(examplesLock.tag).toBe("v0.14.0");
   });
 });

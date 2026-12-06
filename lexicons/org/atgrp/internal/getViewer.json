@@ -17,7 +17,7 @@
             "actor": {
               "type": "ref",
               "ref": "org.atgrp.internal.defs#actorView",
-              "description": "Who is asking, with the handle their DID document names and canCreateGroup; absent when no one is."
+              "description": "Who is asking, with the handle their DID document names and canCreateGroup, whether this host starts groups for them; absent when no one is."
             },
             "accounts": {
               "type": "array",

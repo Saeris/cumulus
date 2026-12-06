@@ -88,7 +88,7 @@
         },
         {
           "name": "NotAllowed",
-          "description": "This host only lets the people it names start groups, and the caller isn't one."
+          "description": "This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first."
         }
       ]
     }

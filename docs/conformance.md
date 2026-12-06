@@ -61,9 +61,13 @@ Conformance tests are titled by the claim they verify (`spec.one-to-one: There i
 
 Cumulus aims to be wire-compatible with Bluesky's reference host, [`bluesky-social/group-host`](https://github.com/bluesky-social/group-host): the same routes, lexicons and error names, so the reference's console and clients work against it. Which of its versions that means differs by part:
 
-- **v0.9.0** for its lexicons and its example apps. The `org.atgrp.*` lexicons under `lexicons/` are the reference's at v0.9.0, beside atproto's own (see [NOTICE](../NOTICE)), with one addition of Cumulus's own: a member's view in `org.atgrp.internal.defs` says whether they have confirmed (`accepted`), and its `memberCount` counts the roster, for the roster difference below. Its two example apps are vendored at that tag in `examples/upstream`, which `vendored.spec.ts` holds as "the version Cumulus follows".
-- **v0.14.0**, in part, for spaces. As the reference has it from v0.14.0, a group keeps spaces under atproto's own policies (`com.atproto.personalspace.policy` and `com.atproto.memberspace.policy`) beside its own, which is how it keeps an inbox, and writes its own repo in another account's space for a member whose roles act as it anywhere. What of v0.14.0 is missing is under [Known gaps](#known-gaps).
-- **v0.8.0** for the console, the reference's web app, which the tests and CI build to draw its pages against Cumulus (see [Contributing](../CONTRIBUTING.md#the-reference-console)).
+Cumulus follows its **v0.14.0**, for its lexicons, its example apps and its console:
+
+- The `org.atgrp.*` lexicons under `lexicons/` are the reference's at v0.14.0, those of them this host answers or checks, beside atproto's own (see [NOTICE](../NOTICE)), with one addition of Cumulus's own: a member's view in `org.atgrp.internal.defs` says whether they have confirmed (`accepted`), and its `memberCount` counts the roster, for the roster difference below.
+- Its two example apps are vendored at that tag in `examples/upstream`, which `vendored.spec.ts` holds as "the version Cumulus follows".
+- Its console, the reference's web app, is built at that tag by the tests and CI to draw its pages against Cumulus (see [Contributing](../CONTRIBUTING.md#the-reference-console)).
+
+As the reference has it from v0.14.0, a group keeps spaces under atproto's own policies (`com.atproto.personalspace.policy` and `com.atproto.memberspace.policy`) beside its own, which is how it keeps an inbox, and writes its own repo in another account's space for a member whose roles act as it anywhere. What of v0.14.0 is missing is under [Known gaps](#known-gaps).
 
 ## Where it differs from the reference host
 

@@ -47,6 +47,14 @@
               },
               "description": "What each permission set the app asked for, and each a group would give in place of one, is called, and says it is for, in its own words."
             },
+            "spaces": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#space"
+              },
+              "description": "Each type of space the scopes asked for, and those a group would give in their place, name, as its lexicon declares it. A type whose lexicon doesn't resolve, or isn't a space's, is left out."
+            },
             "loginHint": {
               "type": "string",
               "description": "The group the app named, if it named one."
@@ -161,6 +169,32 @@
         },
         "text": {
           "type": "string"
+        }
+      }
+    },
+    "space": {
+      "type": "object",
+      "description": "A type of space, as its lexicon declares it.",
+      "required": [
+        "nsid",
+        "collections"
+      ],
+      "properties": {
+        "nsid": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "title": {
+          "type": "string",
+          "description": "What its lexicon calls it."
+        },
+        "collections": {
+          "type": "array",
+          "items": {
+            "type": "ref",
+            "ref": "org.atgrp.internal.defs#collectionRef"
+          },
+          "description": "The collections its lexicon says its spaces hold: those a scope for it that names no collection writes."
         }
       }
     }
