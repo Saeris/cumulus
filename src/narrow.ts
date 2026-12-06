@@ -4,21 +4,19 @@
  * The standard's permission sets (`org.atgrp.authManageBasic`, `authManageMembers`, `authModerate`, `authManageAdmin`, and `authParticipate`) are read from the spec's own lexicons, each an upper bound, of which the parts the roles grant are kept, under a set's name when they make up a whole one. Other apps' sets are read as they publish them (`src/permission-sets.ts`), their repo and rpc parts kept as `repo:` and `rpc:` scopes would be.
  */
 import {
-  AccountPermission,
-  BlobPermission,
-  IdentityPermission,
-  RepoPermission,
-  RpcPermission,
-  SpacePermission
-} from "@atproto/oauth-scopes";
-import {
   NS,
   Permissions,
   WRITES,
+  accountPermission,
+  blobPermission,
+  identityPermission,
   included,
   otherInclude,
   permissionSetOf,
+  repoPermission,
+  rpcPermission,
   scopesOf,
+  spacePermission,
   type OtherSets,
   type PermissionSet
 } from "./scopes";
@@ -84,7 +82,7 @@ interface SpaceScope {
 
 /** `scope`, if it is a space scope, as atproto reads one. */
 const spaceScope = (scope: string): SpaceScope | undefined => {
-  const space = SpacePermission.fromString(scope);
+  const space = spacePermission(scope);
 
   if (space === null) {
     return undefined;
@@ -272,7 +270,7 @@ const parts = (
   const out: string[] = [];
 
   for (const scope of scopesOf(set.permissions)) {
-    const rpc = RpcPermission.fromString(scope);
+    const rpc = rpcPermission(scope);
 
     if (rpc !== null) {
       if (rpc.lxm.every((lxm) => mayGive(lxm, actions, calls))) {
@@ -320,7 +318,7 @@ const parts = (
 
 /** The collections `scope` names, if it is a repo scope. */
 const repoCollections = (scope: string): readonly string[] | undefined =>
-  RepoPermission.fromString(scope)?.collection;
+  repoPermission(scope)?.collection;
 
 /**
  * The scopes of `requested` a member holding `held` may give an app acting as the group, in the order asked, each once:
@@ -354,10 +352,10 @@ export const narrow = (
     const theirs = sets.get(scope);
     const space = spaceScope(scope);
     const ours = space !== undefined && forGroup(space, group);
-    const rpc = RpcPermission.fromString(scope);
+    const rpc = rpcPermission(scope);
     const repoAsked = repoCollections(scope);
-    const identity = IdentityPermission.fromString(scope);
-    const account = AccountPermission.fromString(scope);
+    const identity = identityPermission(scope);
+    const account = accountPermission(scope);
 
     if (tier !== undefined) {
       each.push(parts(tier, actions, calls, rooms));
@@ -451,7 +449,7 @@ export const narrow = (
   requested.forEach((scope, index) => {
     const gives = [...(each[index] ?? [])];
 
-    if (anyWrite && BlobPermission.fromString(scope) !== null) {
+    if (anyWrite && blobPermission(scope) !== null) {
       gives.push(scope);
     }
 
