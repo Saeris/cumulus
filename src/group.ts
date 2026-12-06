@@ -9,12 +9,6 @@ import { SpacePermission } from "@atproto/oauth-scopes";
 import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
-import {
-  WRITING_ELSEWHERE,
-  writingScopes,
-  type InboxSettings,
-  type Inboxes
-} from "./experimental/inboxes";
 import { checkRecord } from "./lexicons";
 import {
   bookOf,
@@ -600,9 +594,8 @@ export class Group {
   readonly #owe: (commit: SpaceCommit) => void;
   readonly #moderation: Moderation;
   readonly #activity: Activity;
-  readonly #inboxes: Inboxes | undefined;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. `inboxes`, the group's inboxes, is given only while the experiment `EXPERIMENTAL_GROUP_INBOXES` is on (`src/experimental/inboxes.ts`). */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. */
   constructor(
     repo: Repo,
     spaces: Spaces,
@@ -611,8 +604,7 @@ export class Group {
     invites: Invites,
     owe: (commit: SpaceCommit) => void,
     moderation: Moderation,
-    activity: Activity,
-    inboxes?: Inboxes
+    activity: Activity
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -622,7 +614,6 @@ export class Group {
     this.#owe = owe;
     this.#moderation = moderation;
     this.#activity = activity;
-    this.#inboxes = inboxes;
   }
 
   /** Logs each of `made`, written with a grant `member` let in (`token`; nothing without one), in `space` (none for the public repo), in the reference's words. */
@@ -987,11 +978,7 @@ export class Group {
         $type: collection("role"),
         displayName: "Admin",
         description: "Runs the group.",
-        // With the experiment on, writing as the group in other accounts' spaces besides (`src/experimental/inboxes.ts`).
-        permissions:
-          this.#inboxes === undefined
-            ? ADMIN_PERMISSIONS
-            : [...ADMIN_PERMISSIONS, WRITING_ELSEWHERE],
+        permissions: ADMIN_PERMISSIONS,
         canAssign: ["*"]
       }),
       create(collection("role"), "member", {
@@ -1099,19 +1086,6 @@ export class Group {
 
   // ── Writing as the group ───────────────────────────────────────────
 
-  /** Whether `did` may stay in the writer set of the group's space at `uri` under `policy`: by their roles, or, in an inbox, by its settings (`src/experimental/inboxes.ts`). */
-  #keepsWriter(
-    group: string,
-    uri: string,
-    policy: Policy,
-    did: string
-  ): boolean {
-    return (
-      policy.writesOwn(this.roles(group, did)) ||
-      (this.#inboxes?.keeps(uri, did) ?? false)
-    );
-  }
-
   /** Takes `member` out of the writer set of each of the group's spaces they may write in no more; with `all`, of each one. */
   #pruneWriter(group: string, member: string, all: boolean): void {
     for (const uri of this.#spaces.uris()) {
@@ -1120,7 +1094,7 @@ export class Group {
       if (
         all ||
         policy === undefined ||
-        !this.#keepsWriter(group, uri, policy, member)
+        !policy.writesOwn(this.roles(group, member))
       ) {
         this.#spaces.removeWriter(uri, member);
       }
@@ -1145,15 +1119,6 @@ export class Group {
     // Someone's inbox, where the group writes its invite to them.
     if (at !== undefined && at.authority !== group && isInbox(at)) {
       return this.#writeInvite(group, member, at, writes, token);
-    }
-
-    // Another account's space, of another type, with the experiment on.
-    if (
-      at !== undefined &&
-      at.authority !== group &&
-      this.#inboxes !== undefined
-    ) {
-      return this.#writeElsewhere(group, member, space, at, writes, token);
     }
 
     if (policy === undefined || at === undefined) {
@@ -1372,37 +1337,6 @@ export class Group {
       return {
         scope: invitingScope(at),
         collections: [INVITE],
-        repoCollections: []
-      };
-    }
-
-    // Another account's space, of another type, with the experiment on: what the member's roles grant across the group writes there, and nothing else.
-    if (
-      at !== undefined &&
-      at.authority !== group &&
-      this.#inboxes !== undefined
-    ) {
-      const scopes = writingScopes(
-        heldBy(this.grants(group), this.roles(group, member)),
-        group,
-        at
-      );
-
-      if (scopes.length === 0) {
-        throw forbidden(
-          "no role of yours may write as the group in this space"
-        );
-      }
-
-      return {
-        scope: ["atproto", ...scopes].join(" "),
-        collections: [
-          ...new Set(
-            scopes.flatMap(
-              (scope) => SpacePermission.fromString(scope)?.collection ?? []
-            )
-          )
-        ],
         repoCollections: []
       };
     }
@@ -1907,7 +1841,7 @@ export class Group {
         if (
           !writer.removed &&
           writer.did !== group &&
-          !this.#keepsWriter(group, uri, next, writer.did)
+          !next.writesOwn(this.roles(group, writer.did))
         ) {
           this.#spaces.removeWriter(uri, writer.did);
         }
@@ -1915,11 +1849,10 @@ export class Group {
     });
   }
 
-  /** Ends the group's space at `uri`: its state and the group's repo in it, an inbox no more, and `also` in the same transaction. */
+  /** Ends the group's space at `uri`: its state and the group's repo in it, and `also` in the same transaction. */
   #end(uri: string, also?: () => void): void {
     this.#transaction(() => {
       this.#spaces.delete(uri);
-      this.#inboxes?.set(uri, undefined);
       also?.();
     });
   }
@@ -1979,69 +1912,6 @@ export class Group {
     return true;
   }
 
-  // ── Inboxes, an experiment (`src/experimental/inboxes.ts`) ─────────
-
-  /**
-   * Makes the group's space at `uri` an inbox on `settings`, or no inbox with none, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, as `updateSpace` asks: an admin's act, as changing who may write anywhere is. Never the meta or members space. No space is an inbox while the experiment is off. Whoever it no longer lets write, and its policy does not, is taken out of its writer set: someone blocked stays out, whatever they write after.
-   */
-  setInbox(
-    member: string,
-    token: TokenWrite,
-    uri: string,
-    settings: InboxSettings | undefined
-  ): void {
-    const group = this.#active();
-    const { at, policy } = this.#own(group, uri);
-    const inboxes = this.#inboxes;
-
-    if (inboxes === undefined) {
-      throw bad("SpaceNotFound", "no space here is an inbox");
-    }
-
-    if (uri === metaSpace(group) || uri === membersSpace(group)) {
-      throw invalid("the meta and members spaces are no inboxes");
-    }
-
-    if (!new Permissions(token.scope.split(" "), group).manages(at, "update")) {
-      throw scopeMissing(`space:${at.spaceType}?manage=update`);
-    }
-
-    if (!this.mayManage(uri, member, "update")) {
-      throw notAuthorized("no role of yours may change this space");
-    }
-
-    this.#transaction(() => {
-      inboxes.set(uri, settings);
-
-      for (const writer of this.#spaces.writers(uri)) {
-        if (
-          !writer.removed &&
-          writer.did !== group &&
-          !this.#keepsWriter(group, uri, policy, writer.did)
-        ) {
-          this.#spaces.removeWriter(uri, writer.did);
-        }
-      }
-    });
-  }
-
-  /** The group's inboxes it advertises, each with its type and the collections it takes: none while the experiment is off. */
-  advertisedInboxes(): Array<{
-    space: string;
-    spaceType: string;
-    collections: string[];
-  }> {
-    this.#active();
-
-    return (this.#inboxes?.advertised() ?? []).map(
-      ({ space, collections }) => ({
-        space,
-        spaceType: spaceAt(space)?.spaceType ?? "",
-        collections
-      })
-    );
-  }
-
   // ── Moving to another host ─────────────────────────────────────────
 
   /** Refuses `member` unless the permissions their roles grant across the group, now, do what `holds` asks: as each call of the standard migration flow asks again of the member whose approval its session acts on. */
@@ -2090,7 +1960,7 @@ export class Group {
     );
   }
 
-  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. Never its repo in another account's space of another type, which the experiment writes (`src/experimental/inboxes.ts`): not read back, listed or moved to another host. */
+  /** Whether a session `member` signed in, holding `held`, reads the group's own repo in `uri`: one of the group's spaces, which their roles read or may change, as `getSpace` asks; or a space elsewhere it has a repo in, an invitee's inbox, for roles that may invite, as writing there asks. Either as far as the session's scope reads it. */
   #readsOwn(
     group: string,
     member: string,
@@ -2582,55 +2452,6 @@ export class Group {
   }
 
   /**
-   * Makes `writes` in the group's repo in `space`, another account's space of another type than a person's inbox (an inbox of theirs, say), as `member`, an experiment (`src/experimental/inboxes.ts`): each as far as the token's scope reaches, and as far as the permissions their roles grant across the group reach there now (`space:<type>?authority=*&collection=…&action=create`). The space's authority is owed word of it, as an invitee's PDS is of an invite: whether it takes the write is its own to say.
-   */
-  async #writeElsewhere(
-    group: string,
-    member: string,
-    space: string,
-    at: SpaceAt,
-    writes: readonly Write[],
-    token: TokenWrite | undefined
-  ): Promise<readonly Made[]> {
-    const permissions =
-      token === undefined
-        ? undefined
-        : new Permissions(token.scope.split(" "), group);
-
-    return this.#write(group, space, writes, {
-      elsewhere: true,
-      allow: (made) => {
-        const held = new Permissions(
-          heldBy(this.grants(group), this.roles(group, member)),
-          group
-        );
-
-        for (const write of made) {
-          if (
-            permissions !== undefined &&
-            !permissions.space(at, write.collection, write.action)
-          ) {
-            throw scopeMissing(
-              `space:${at.spaceType}?collection=${write.collection}&action=${write.action}`
-            );
-          }
-
-          if (!held.space(at, write.collection, write.action)) {
-            throw token === undefined
-              ? forbidden(
-                  `${member} may not write ${write.collection} as the group`
-                )
-              : noLonger(write.collection);
-          }
-        }
-      },
-      meaning: (made) => {
-        this.#wrote(member, token, space, made);
-      }
-    });
-  }
-
-  /**
    * Writes an invite in the group's repo in someone's inbox, or deletes one, as `member`, as the reference's `write_invite` has it: one write at a time, of an `org.atgrp.invite` at a TID, as far as the token's scope reaches and for a member whose roles hold `invite` now. The invitee's PDS, the inbox's authority, is owed word of it.
    *
    * A group has one invite to each person at a time. Written while one waits, it is that one answered, unless it is written at that one's key, which replaces it. An invite is for someone not yet a member, and lapses, if it does, at a time still to come. Deleted, it is taken back, which revokes it. The host's own list of invites, which redeems them, keeps in step.
@@ -2851,7 +2672,7 @@ export class Group {
   // ── The writer set ─────────────────────────────────────────────────
 
   /**
-   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused. In an inbox, an account its policy does not let write is kept as its settings admit them (`src/experimental/inboxes.ts`).
+   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
    */
   notifyRepoUpdate(
     space: string,
@@ -2878,17 +2699,7 @@ export class Group {
     // Nothing writes in the spaces of a group switched off; the group itself always may.
     const may =
       account.status === "active" &&
-      (repo === account.did ||
-        policy.writesOwn(this.roles(account.did, repo)) ||
-        (this.#inboxes?.admit(
-          space,
-          repo,
-          this.#spaces
-            .writers(space)
-            .filter((writer) => writer.did !== account.did),
-          Date.now()
-        ) ??
-          false));
+      (repo === account.did || policy.writesOwn(this.roles(account.did, repo)));
 
     if (!may) {
       throw forbidden("the repo may not write in this space");

@@ -50,11 +50,7 @@ export const getGroupAuth = async (
 
   const at = spaceAt(space);
 
-  // Another account's space of another type, with the experiment on (`src/experimental/inboxes.ts`), where the group writes as far as the member's roles grant it across the group.
-  if (
-    at === undefined ||
-    (at.authority !== group && !isInbox(at) && !config.groupInboxes)
-  ) {
+  if (at === undefined || (at.authority !== group && !isInbox(at))) {
     throw invalid("not one of this group's spaces");
   }
 

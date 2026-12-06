@@ -7,7 +7,7 @@ import type { Account } from "@saeris/terrarium";
 import type { HostReach } from "../sandbox";
 import { session } from "./groups";
 
-/** Every collection the conformance tests read in a group's spaces, and the experiment's tests in inboxes (`../group-inboxes.spec.ts`), of any shape: the host's records are checked against the spec's lexicons, not here. */
+/** Every collection the conformance tests read in a group's spaces, and the tests of spaces under atproto's own policies (`../space-policies.spec.ts`), of any shape: the host's records are checked against the spec's lexicons, not here. */
 const COLLECTIONS = [
   "org.atgrp.about",
   "org.atgrp.config",

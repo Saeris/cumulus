@@ -25,8 +25,6 @@ export interface Env {
   readonly PDS_CRAWLERS?: string;
   /** Who runs this host, comma-separated DIDs: who may take a group down and put it back. */
   readonly HOST_ADMINS?: string;
-  /** An experiment of this host's own, no part of the spec: `true` lets a group's spaces be inboxes that accounts outside it write in, and a group write in other accounts' public-write spaces (`src/experimental/inboxes.ts`). Off unless it is `true`. */
-  readonly EXPERIMENTAL_GROUP_INBOXES?: string;
   /** Secret: the K256 key it signs its groups' PLC operations with, as hex. */
   readonly PLC_ROTATION_KEY?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
@@ -42,7 +40,6 @@ export interface Config {
   readonly groupFounders: readonly string[];
   readonly crawlers: readonly string[];
   readonly hostAdmins: readonly string[];
-  readonly groupInboxes: boolean;
   readonly rotationKey: string;
   readonly signingKey: string;
 }
@@ -97,7 +94,6 @@ export const configFrom = (env: Env): Config => {
     // A service's URL is one with or without its trailing slash.
     crawlers: list(env.PDS_CRAWLERS).map((url) => url.replace(/\/+$/u, "")),
     hostAdmins: list(env.HOST_ADMINS),
-    groupInboxes: env.EXPERIMENTAL_GROUP_INBOXES === "true",
     rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
     signingKey: hex("SIGNING_KEY", env.SIGNING_KEY)
   };

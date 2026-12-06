@@ -133,8 +133,6 @@ export interface SandboxOptions {
   readonly entry?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
-  /** Variables of this host's beside those set here, such as `EXPERIMENTAL_GROUP_INBOXES`: none when left out. */
-  readonly vars?: Readonly<Record<string, string>>;
 }
 
 export const startSandbox = async ({
@@ -143,8 +141,7 @@ export const startSandbox = async ({
   founders,
   admins,
   entry = MAIN,
-  groupHost,
-  vars
+  groupHost
 }: SandboxOptions): Promise<Sandbox> => {
   // Bundled once per run, by the global setup.
   const script = inject("bundles")[entry];
@@ -200,7 +197,6 @@ export const startSandbox = async ({
                 .map((name) => accounts[name]?.did ?? name)
                 .join(",")
             }),
-            ...vars,
             PLC_ROTATION_KEY: await rotation.exportPrivateKey("rawHex"),
             SIGNING_KEY: await signing.exportPrivateKey("rawHex")
           },

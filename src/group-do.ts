@@ -93,7 +93,6 @@ import { narrow } from "./narrow";
 import { concrete, type OtherSet } from "./scopes";
 import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
-import { Inboxes, type InboxSettings } from "./experimental/inboxes";
 import { Invites } from "./invites";
 import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
@@ -243,8 +242,7 @@ export class GroupDO extends DurableObject<Env> {
         this.#oweAuthority(commit);
       },
       new Moderation(ctx.storage.sql),
-      this.#activity,
-      configFrom(env).groupInboxes ? new Inboxes(ctx.storage.sql) : undefined
+      this.#activity
     );
     ctx.storage.sql.exec(arrivalTable("arrival"));
 
@@ -2580,25 +2578,6 @@ export class GroupDO extends DurableObject<Env> {
 
       return undefined;
     });
-  }
-
-  /** Makes a space an inbox, or no inbox, as `Group.setInbox` has it (an experiment: `src/experimental/inboxes.ts`). */
-  async setInbox(
-    member: string,
-    token: TokenWrite,
-    space: string,
-    settings: InboxSettings | undefined
-  ): Promise<Answer<undefined>> {
-    return this.#changing(() => {
-      this.#group.setInbox(member, token, space, settings);
-
-      return undefined;
-    });
-  }
-
-  /** The inboxes the group advertises, as `Group.advertisedInboxes` has them. */
-  advertisedInboxes(): Answer<ReturnType<Group["advertisedInboxes"]>> {
-    return answerNow(() => this.#group.advertisedInboxes());
   }
 
   async requestJoin(

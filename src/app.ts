@@ -15,7 +15,6 @@ import {
   revokeConnectedApp,
   searchActors
 } from "./absent";
-import { CLOSE, closeInbox, LIST, SET, setInbox } from "./experimental/inboxes";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
@@ -110,7 +109,6 @@ import {
   spaceRead
 } from "./space-reads";
 import {
-  answered,
   checkEncoding,
   failure,
   inactive,
@@ -1158,46 +1156,6 @@ app.get("/img/:did/:cid", async (c) =>
     c.req.param("cid")
   )
 );
-
-// An experiment of this host's own, no part of the spec (`src/experimental/inboxes.ts`): answered only while `EXPERIMENTAL_GROUP_INBOXES` is on, and otherwise as a path the host never had.
-app.use("/experimental/*", async (c, next) => {
-  if (configFrom(c.env).groupInboxes) {
-    await next();
-
-    return;
-  }
-
-  return c.notFound();
-});
-
-app.post(SET, async (c) =>
-  c.json(
-    await setInbox(c.env, configFrom(c.env), c.req.raw.headers, await input(c))
-  )
-);
-
-app.post(CLOSE, async (c) =>
-  c.json(
-    await closeInbox(
-      c.env,
-      configFrom(c.env),
-      c.req.raw.headers,
-      await input(c)
-    )
-  )
-);
-
-// A group's inboxes it advertises, to anyone: each with its type and the collections it takes.
-app.get(LIST, async (c) => {
-  const { did } = await groupNamed(
-    c,
-    param(new URL(c.req.url).searchParams, "group")
-  );
-
-  return c.json({
-    inboxes: await answered(groupObject(c.env, did).advertisedInboxes())
-  });
-});
 
 app.get("/.well-known/atproto-did", async (c) => {
   const name = hostName(new URL(c.req.url).host);
