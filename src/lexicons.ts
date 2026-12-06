@@ -104,6 +104,7 @@ import spaceAuthorizeSpaceSync from "../lexicons/upstream/com/atproto/space/auth
 import spaceCreateRecord from "../lexicons/upstream/com/atproto/space/createRecord.json";
 import spaceCreateSpace from "../lexicons/upstream/com/atproto/space/createSpace.json";
 import spaceDefs from "../lexicons/upstream/com/atproto/space/defs.json";
+import spaceClearRecords from "../lexicons/upstream/com/atproto/space/clearRecords.json";
 import spaceDeleteRecord from "../lexicons/upstream/com/atproto/space/deleteRecord.json";
 import spaceDeleteSpace from "../lexicons/upstream/com/atproto/space/deleteSpace.json";
 import spaceExportSpaceMeta from "../lexicons/upstream/com/atproto/space/exportSpaceMeta.json";
@@ -201,6 +202,7 @@ const DOCS = [
   spaceCreateRecord,
   spaceCreateSpace,
   spaceDefs,
+  spaceClearRecords,
   spaceDeleteRecord,
   spaceDeleteSpace,
   spaceExportSpaceMeta,

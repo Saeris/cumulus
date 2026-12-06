@@ -366,6 +366,32 @@ export const spaceApplyWrites = async (
   };
 };
 
+/** Clears the group's own repo in the space `body` names, as `token` reaches and its member's roles now let them, as `Group.clear` has it: as atproto's PDS answers `clearRecords` for an account, and the reference host for the group. */
+export const spaceClearRecords = async (
+  env: Env,
+  config: Config,
+  headers: Headers,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const token = await writer(
+    env,
+    config,
+    headers,
+    "com.atproto.space.clearRecords",
+    body
+  );
+
+  await answered(
+    groupObject(env, token.group).clearWithToken(
+      token.grant.member,
+      text(body, "space"),
+      { scope: token.grant.scope, clientId: token.grant.clientId }
+    )
+  );
+
+  return {};
+};
+
 // ── The group's public repo ──────────────────────────────────────────
 
 /** What a body asks of the repo as it stands: the commit it must be at, and the record its first write's path must hold (`null` for none). */

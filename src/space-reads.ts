@@ -4,7 +4,7 @@
  * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `getBlob`, a file the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request; and `getRecord`, `listRecords`, `getLatestCommit` and `listRepoOps` for a session acting as the group, of its own repo in a space it reads, as a PDS answers its account's own session there, with a MAC only if one is asked (the reference's from v0.14.0, `space_api.rs` `asked`).
  * - `authorizeSpaceSync`, which gives such a credential; `listWriters`, the writer set, to a credential for the authority; and, to a session as the group, `getDelegationToken` (a delegation the group signs, to buy a credential as any reader does) and `getSpace`.
  *
- * The credential is checked here, in the Worker; whether it has been revoked since is the group's object's to say, as it answers.
+ * The credential is checked here, in the Worker; whether it has been revoked since is the group's object's to say, as it answers. A space's authority elsewhere, such as an invitee's PDS, says which of the credentials it issued are revoked (`notifyCredentialsRevoked`), as atproto's PDS takes word of it, so the group's repo there reads to none of them again.
  */
 import { getAtprotoVerificationMaterial } from "@atcute/identity";
 import {
@@ -24,7 +24,11 @@ import {
   RECORD_MAC_PROFILE,
   type SpaceMacProfile
 } from "@atcute/space/mac";
-import { spaceHostAud, verifySpaceToken } from "@atcute/space/token";
+import {
+  SPACE_CREDENTIAL_MAX_AGE_SEC,
+  spaceHostAud,
+  verifySpaceToken
+} from "@atcute/space/token";
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
@@ -33,6 +37,7 @@ import { bySession } from "./migration";
 import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./rbac";
 import { acting } from "./resource";
+import { serviceCaller } from "./service-auth";
 import { answered, invalid, page, param, XrpcError } from "./xrpc";
 
 /** A MAC a reader asked for: its label, the key share to agree a secret with, and its parameters, as `parseMacRequest` reads them. */
@@ -495,6 +500,65 @@ export const listWriters = async (
       limit: page(params, 100, 1000)
     })
   );
+};
+
+/**
+ * A space's authority elsewhere says credentials it issued for its space are revoked, as atproto's PDS takes word of it (`notifyCredentialsRevoked`): by the authority's own service auth (its DID as the issuer, not a service of it, `Forbidden`), for a group here as the audience (`Forbidden` for any other), whose repo in that space then reads to none of them, until they would have lapsed. Kept for a group switched off or taken down too, as a PDS keeps it for any account it holds.
+ */
+export const notifyCredentialsRevoked = async (
+  env: Env,
+  config: Config,
+  authorization: string | undefined,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "com.atproto.space.notifyCredentialsRevoked";
+  // The audience is the repo hosted here, asked after the issuer, as the reference PDS asks it.
+  let audience = "";
+  const issuer = await serviceCaller(authorization, {
+    lxm,
+    serviceDid: config.serviceDid,
+    plcUrl: config.plcUrl,
+    atproto: true,
+    audience: (aud) => {
+      audience = aud;
+
+      return undefined;
+    }
+  });
+
+  checkInput(lxm, body);
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
+  const input = body as { space: string; credentials: string[] };
+  const at = spaceAt(input.space);
+
+  if (at === undefined) {
+    throw invalid(`not a space: ${input.space}`);
+  }
+
+  if (issuer !== at.authority) {
+    throw new XrpcError(
+      403,
+      "Forbidden",
+      "Revocation issuer is not the space authority"
+    );
+  }
+
+  if ((await hostObject(env).find(audience))?.did !== audience) {
+    throw new XrpcError(
+      403,
+      "Forbidden",
+      "Revocation audience does not match a repo hosted here"
+    );
+  }
+
+  await groupObject(env, audience).credentialsRevoked(
+    input.space,
+    input.credentials,
+    Date.now() + SPACE_CREDENTIAL_MAX_AGE_SEC * 1000
+  );
+
+  return {};
 };
 
 /** The longest token a syncer registers with, in bytes. */

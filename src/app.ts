@@ -107,6 +107,7 @@ import {
   repoPutRecord,
   spaceApplyWrites,
   spaceCreateRecord,
+  spaceClearRecords,
   spaceDeleteRecord,
   spacePutRecord,
   uploadBlob
@@ -117,6 +118,7 @@ import {
   getDelegationToken,
   getSpace,
   listWriters,
+  notifyCredentialsRevoked,
   spaceRead
 } from "./space-reads";
 import {
@@ -861,6 +863,16 @@ const procedures: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "com.atproto.space.clearRecords": async (c, config) =>
+    c.json(
+      await spaceClearRecords(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, DELETE_AT_MOST)
+      )
+    ),
+
   "com.atproto.space.applyWrites": async (c, config) =>
     c.json(
       await spaceApplyWrites(
@@ -988,6 +1000,16 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.space.authorizeSpaceSync": async (c, config) =>
     c.json(await authorizeSpaceSync(c.env, config, await input(c))),
+
+  "com.atproto.space.notifyCredentialsRevoked": async (c, config) =>
+    c.json(
+      await notifyCredentialsRevoked(
+        c.env,
+        config,
+        c.req.header("authorization"),
+        await input(c)
+      )
+    ),
 
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
     c.json(await notifyRepoUpdate(asking(c, config), await input(c))),

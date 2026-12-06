@@ -1017,6 +1017,21 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** Clears the group's own repo in `space` with a token `member` approved, as `Group.clear` has it. */
+  async clearWithToken(
+    member: string,
+    space: string,
+    token: TokenWrite
+  ): Promise<Answer<readonly Made[]>> {
+    return this.#changing(async () => {
+      const made = await this.#group.clear(member, space, token);
+
+      this.#endGrantReads();
+
+      return made;
+    });
+  }
+
   /** Writes `writes` to the group's public repo as one commit with a token `member` approved, as `Group.writePublic` has it. */
   async writePublic(
     member: string,
@@ -2289,6 +2304,15 @@ export class GroupDO extends DurableObject<Env> {
         }
       }
     });
+  }
+
+  /** Keeps `jtis`, credentials another space's authority issued for `space` and says are revoked, as revoked until `until`, when they would have lapsed: the group's repo there reads to none of them. */
+  credentialsRevoked(
+    space: string,
+    jtis: readonly string[],
+    until: number
+  ): void {
+    this.#credentials.revoke(space, jtis, until);
   }
 
   /** A page of the writer set of `space`, for a credential (`jti`) for this group as its authority. */

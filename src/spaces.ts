@@ -513,14 +513,18 @@ export class Spaces {
   }
 
   /**
-   * Keeps `prepared` as one revision of the group's repo in its space: its records, its ops, and its set hash and revision moved. Its commit. Run in the transaction that keeps whatever the writes mean beside them.
+   * Keeps `prepared` as one revision of the group's repo in its space: its records, its ops, and its set hash and revision moved. Its commit. A `fresh` one starts the repo's op log over, keeping no op from before it nor its own, as clearing a repo does (atproto's `clearRecords`): a syncer asking for ops from before it reads the repo whole. Run in the transaction that keeps whatever the writes mean beside them.
    */
-  apply({ space, made, changes }: Prepared): SpaceCommit {
+  apply({ space, made, changes }: Prepared, fresh = false): SpaceCommit {
     const [row] = this.#sql
       .exec("SELECT rev, state FROM space_repo WHERE space = ?", space)
       .toArray();
     const hash = new LtHash(row === undefined ? undefined : blob(row["state"]));
     const rev = nextRev(row === undefined ? undefined : text(row["rev"]));
+
+    if (fresh) {
+      this.#sql.exec("DELETE FROM space_op WHERE space = ?", space);
+    }
 
     changes.forEach(({ collection, rkey, cid, bytes }, index) => {
       const prev = this.record(space, collection, rkey)?.cid;
@@ -547,6 +551,10 @@ export class Spaces {
           bytes,
           rev
         );
+      }
+
+      if (fresh) {
+        return;
       }
 
       this.#sql.exec(

@@ -212,6 +212,8 @@ export interface TokenWrite {
   readonly clientId: string;
   /** Deletes of what isn't there change nothing, as `deleteRecord` and `putRecord` make them. */
   readonly ensure?: boolean | undefined;
+  /** A commit that starts the repo's op log over, as clearing it does (`clearRecords`). */
+  readonly fresh?: boolean | undefined;
 }
 
 export const groupNotFound = (): XrpcError =>
@@ -910,6 +912,47 @@ export class Group {
     return this.#spaces.listRecords(...asked);
   }
 
+  /**
+   * Clears the group's own repo in `space` as `member`, with a token, as atproto's `com.atproto.space.clearRecords` clears an account's and the reference host the group's (from v0.13.0): each record deleted as a delete through `applyWrites` would be, as far as the token's scope reaches and the member's roles let them now, all or none, so in the meta and members spaces, which hold the group itself, what its roles may not delete is refused; in its own spaces, the records the host keeps from a space's configuration (its published policy and members) and its index stay. One commit, which starts the repo's op log over. In someone's inbox, its invite there taken back, one write at a time as an inbox takes them. What was deleted.
+   */
+  async clear(
+    member: string,
+    space: string,
+    token: TokenWrite
+  ): Promise<readonly Made[]> {
+    const group = this.#active();
+    const at = spaceAt(space);
+    const own = at?.authority === group;
+    const kept = [
+      "com.atproto.space.policy",
+      "com.atproto.memberspace.member",
+      collection("space")
+    ];
+    const deletes = this.#spaces
+      .allRecords(space)
+      .filter((record) => !own || !kept.includes(record.collection))
+      .map(({ collection: name, rkey }): Write => ({
+        action: "delete",
+        collection: name,
+        rkey
+      }));
+
+    if (at !== undefined && !own && isInbox(at)) {
+      const made: Made[] = [];
+
+      for (const write of deletes) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- an inbox takes one invite write at a time
+        made.push(...(await this.writeAs(member, space, [write], token)));
+      }
+
+      return made;
+    }
+
+    return deletes.length === 0
+      ? []
+      : this.writeAs(member, space, deletes, { ...token, fresh: true });
+  }
+
   allSpaceRecords(space: string): ReturnType<Spaces["allRecords"]> {
     return this.#spaces.allRecords(space);
   }
@@ -965,11 +1008,13 @@ export class Group {
     {
       allow,
       meaning,
-      elsewhere = false
+      elsewhere = false,
+      fresh = false
     }: {
       allow?: (made: readonly Made[]) => void;
       meaning?: (made: readonly Made[]) => void;
       elsewhere?: boolean;
+      fresh?: boolean;
     } = {}
   ): Promise<Made[]> {
     const prepared = await this.#spaces.prepare(space, writes, elsewhere);
@@ -989,7 +1034,7 @@ export class Group {
 
     const spent: Invite[] = [];
     const made = this.#transaction(() => {
-      const commit = this.#spaces.apply(prepared);
+      const commit = this.#spaces.apply(prepared, fresh);
 
       if (elsewhere) {
         this.#owe(commit);
@@ -1279,6 +1324,7 @@ export class Group {
     const going = new Map<string, JsonValue>();
 
     return this.#write(group, space, asked, {
+      fresh: token?.fresh === true,
       allow: (made) => {
         for (const write of made) {
           const label =
@@ -2903,6 +2949,7 @@ export class Group {
 
     return this.#write(group, space, writes, {
       elsewhere: true,
+      fresh: token?.fresh === true,
       allow: (made) => {
         for (const write of made) {
           if (
