@@ -278,7 +278,10 @@ describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
           "com.atproto.space.updateSpace",
           { space: membersOf(riders.did), policy }
         )
-      ).resolves.toMatchObject({ status: 400 });
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "UnsupportedPolicy" }
+      });
     }
 
     // What each space publishes is the group's policy itself, not a baseline policy that holds or wraps it.

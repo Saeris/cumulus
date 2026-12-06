@@ -1933,7 +1933,10 @@ export class Group {
       (uri === metaSpace(group) || uri === membersSpace(group)) &&
       policy.kind !== "group"
     ) {
-      throw invalid(`the meta and members spaces are kept under ${POLICY}`);
+      throw bad(
+        "UnsupportedPolicy",
+        `the meta and members spaces are kept under ${POLICY} alone`
+      );
     }
 
     const next = this.#view(policy, at);

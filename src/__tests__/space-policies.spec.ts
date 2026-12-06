@@ -322,7 +322,7 @@ describe("a group's spaces under atproto's own policies", () => {
       )
     ).resolves.toMatchObject({
       status: 400,
-      body: { error: "InvalidRequest" }
+      body: { error: "UnsupportedPolicy" }
     });
   });
 
