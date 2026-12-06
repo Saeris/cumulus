@@ -21,11 +21,13 @@ import {
   createDelegationToken,
   createSpaceCredential,
   parseSpaceToken,
+  spaceHostAud
+} from "@atcute/space/token";
+import {
   readRepoStar,
   readSpaceMetaStar,
   serializeRecord,
   SpaceError,
-  spaceHostAud,
   writeRepoStar,
   writeSpaceMetaStar
 } from "@atproto/space";
@@ -2331,7 +2333,8 @@ export class GroupDO extends DurableObject<Env> {
    */
   async authorizeSync(asked: {
     readonly space: string;
-    readonly credentialKey: string;
+    /** A P-256 `did:key`, as the Worker checked it. */
+    readonly credentialKey: `did:key:${string}`;
     readonly delegation?:
       | {
           readonly iss: string;
@@ -2447,7 +2450,7 @@ export class GroupDO extends DurableObject<Env> {
       const credential = await createSpaceCredential({
         iss: asDid(group),
         sub: asSpace(space),
-        keyId: asDid(asked.credentialKey),
+        keyId: asked.credentialKey,
         keypair: await this.#repo.signer()
       });
       const { payload } = parseSpaceToken("credential", credential);

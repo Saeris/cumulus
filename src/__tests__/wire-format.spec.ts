@@ -4,7 +4,8 @@ import {
   fromBase64,
   fromBase64Url,
   toBase16,
-  toBase64
+  toBase64,
+  toBase64Url
 } from "@atcute/multibase";
 import { LtHash } from "@atcute/space/lthash";
 import {
@@ -14,16 +15,18 @@ import {
   parseMacRequest,
   RECORD_MAC_PROFILE
 } from "@atcute/space/mac";
-import { concat, encodeUtf8 } from "@atcute/uint8array";
-import { verifySignature } from "@atproto/crypto";
-import { toBase64 as lexBase64 } from "@atproto/lex-data";
 import {
   createDelegationToken,
   createSpaceCredential,
+  spaceHostAud
+} from "@atcute/space/token";
+import { concat, decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
+import { verifySignature } from "@atproto/crypto";
+import { toBase64 as lexBase64 } from "@atproto/lex-data";
+import {
   readRepoStar,
   readSpaceMetaStar,
   serializeRecord,
-  spaceHostAud,
   writeRepoStar,
   writeSpaceMetaStar
 } from "@atproto/space";
@@ -39,7 +42,7 @@ import { decapsulated, importKem } from "../kem";
 import { encodeRecord } from "../repo/records";
 
 /**
- * What the host puts on the wire for a space, byte for byte, from fixed inputs: a repo's set hash and its digest, a repo's archive and a space's meta archive, the commit as `getLatestCommit` answers it, the MACs over a record and a commit, and a credential and a delegation token. Readers on other hosts parse and check these bytes, so changing the libraries under the host must not move one of them: the values below were captured from the host as it was built on `@atproto/space`, `@getcirrus/spaces` and `@atproto/crypto`, and whatever it is built on since must give them again. Each library is called here as the host calls it. A token's signature may be made with a random nonce, so it is checked by two implementations instead of compared.
+ * What the host puts on the wire for a space, byte for byte, from fixed inputs: a repo's set hash and its digest, a repo's archive and a space's meta archive, the commit as `getLatestCommit` answers it, the MACs over a record and a commit, and a credential and a delegation token. Readers on other hosts parse and check these bytes, so changing the libraries under the host must not move one of them: the values below were captured from the host as it was built on `@atproto/space`, `@getcirrus/spaces` and `@atproto/crypto`, and whatever it is built on since must give them again. Each library is called here as the host calls it. A token's signature may be made with a random nonce, so it is checked by two implementations instead of compared, and its `jti` is random, so its form is checked and the rest compared.
  */
 
 const GROUP = "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -148,7 +151,10 @@ const collect = async (
   return concat(all);
 };
 
-/** `jwt`'s header and payload, which must be the same bytes, and its signature, checked by `@atcute/crypto` and `@atproto/crypto` both. */
+/** A `jti` as each library makes one, 16 random bytes as hex, given the bytes 0 to 15. */
+const JTI = "000102030405060708090a0b0c0d0e0f";
+
+/** `jwt`'s header and payload, which must be the same bytes, its `jti` aside, and its signature, checked by `@atcute/crypto` and `@atproto/crypto` both. A `jti` is 16 random bytes, and `@atcute/space` takes them from `node:crypto` under Node, where no test can fix them, so its form is checked and the bytes 0 to 15 put in its place. */
 const signed = async (jwt: string): Promise<string> => {
   const [header = "", payload = "", signature = ""] = jwt.split(".");
   const input = encodeUtf8(`${header}.${payload}`);
@@ -162,7 +168,14 @@ const signed = async (jwt: string): Promise<string> => {
     verifySignature(key, input, sig, { jwtAlg: "ES256K" })
   ).resolves.toBe(true);
 
-  return `${header}.${payload}`;
+  const claims: Record<string, unknown> = JSON.parse(
+    decodeUtf8From(fromBase64Url(payload))
+  );
+
+  expect(claims["jti"]).toMatch(/^[\da-f]{32}$/u);
+
+  // In its place among the claims, as each library writes them.
+  return `${header}.${toBase64Url(encodeUtf8(JSON.stringify({ ...claims, jti: JTI })))}`;
 };
 
 describe("what the host puts on the wire for a space", () => {
@@ -346,22 +359,10 @@ describe("what the host puts on the wire for a space", () => {
         now: new Date("2026-12-01T00:00:00Z"),
         toFake: ["Date"]
       });
-      // The `jti`s: the same bytes every time.
-      vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the bytes asked for
-        const bytes = new Uint8Array((array as Uint8Array).buffer);
-
-        bytes.forEach((_, index) => {
-          bytes[index] = index;
-        });
-
-        return array;
-      });
     });
 
     afterEach(() => {
       vi.useRealTimers();
-      vi.restoreAllMocks();
     });
 
     it("issues a credential with the same header and claims", async () => {

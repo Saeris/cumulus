@@ -3,8 +3,8 @@
  */
 import { getPdsEndpoint } from "@atcute/identity";
 import { toBase64Url } from "@atcute/multibase";
+import { spaceHostAud } from "@atcute/space/token";
 import { encodeUtf8 } from "@atcute/uint8array";
-import { spaceHostAud } from "@atproto/space";
 import { configFrom, type Env } from "./config";
 import type { Notice, Registration } from "./credentials";
 import { random } from "./dpop";
