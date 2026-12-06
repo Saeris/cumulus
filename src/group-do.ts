@@ -19,7 +19,6 @@ import {
   createDelegationToken,
   createRecordMacHeaders,
   createSpaceCredential,
-  decapsulate,
   parseSpaceToken,
   readRepoStar,
   readSpaceMetaStar,
@@ -96,6 +95,7 @@ import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
 import { Inboxes, type InboxSettings } from "./experimental/inboxes";
 import { Invites } from "./invites";
+import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
 import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
 import {
@@ -2112,8 +2112,8 @@ export class GroupDO extends DurableObject<Env> {
     asked: MacAsked,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
-    const sharedSecret = decapsulate(
-      await P256Keypair.import(this.#repo.kemKey()),
+    const sharedSecret = await decapsulated(
+      await this.#repo.kem(),
       asDid(asked.keyShare)
     );
     const params = { ...asked, keyShare: asDid(asked.keyShare), sharedSecret };

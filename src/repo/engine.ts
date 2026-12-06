@@ -36,6 +36,7 @@ import {
   type RepoOp,
   type Unsequenced
 } from "../events";
+import { importKem, type Kem } from "../kem";
 import { checkRecord } from "../lexicons";
 import { invalid, XrpcError } from "../xrpc";
 import { writeCar } from "./car";
@@ -216,6 +217,7 @@ export class Repo {
   readonly #transaction: <T>(run: () => T) => T;
   readonly #blobs: BlobKeeper;
   #key: Secp256k1PrivateKey | undefined;
+  #kem: Kem | undefined;
 
   constructor(
     sql: SqlStorage,
@@ -270,6 +272,7 @@ export class Repo {
       accountEvent(account.did, new Date().toISOString(), "deleted")
     ]);
     this.#key = undefined;
+    this.#kem = undefined;
   }
 
   /** The account's takedown, as an operator applied it: its reference, if it is taken down. */
@@ -374,6 +377,13 @@ export class Repo {
     return blob(row?.["kem_key"]);
   }
 
+  /** The account's KEM key, imported once for as long as the account keeps it, to agree a MAC's secret with a syncer's key share (`src/kem.ts`). */
+  async kem(): Promise<Kem> {
+    this.#kem ??= await importKem(this.kemKey());
+
+    return this.#kem;
+  }
+
   /** The account's signing key: what signs its commits, and its space credentials and delegation tokens. */
   async signer(): Promise<Secp256k1PrivateKey> {
     return this.#signingKey();
@@ -452,6 +462,7 @@ export class Repo {
       this.queue(events);
     });
     this.#key = key;
+    this.#kem = undefined;
 
     return { cid: commit.cid, rev, data, block: commit.block };
   }
@@ -484,6 +495,7 @@ export class Repo {
     }
 
     this.#key = undefined;
+    this.#kem = undefined;
   }
 
   /**
