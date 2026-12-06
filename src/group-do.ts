@@ -38,6 +38,7 @@ import { identityEvent } from "./events";
 import { integer, text } from "./sql";
 import {
   nextOperation,
+  PLC_MS,
   submit,
   withdraw,
   type Change,
@@ -123,14 +124,34 @@ const invalidGrant = (message: string): XrpcError =>
 /** How long a code waits on its client, as the reference has it. */
 const CODE_MS = 60_000;
 
-/** A group arriving from another host, while it does: the hash of the session `createAccount` gave, when the arrival lapses unless the directory names this host by then, and whether it does. */
-const ARRIVAL_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS arrival (
+/**
+ * Where a group arriving from another host stands, kept in its arrival's row (`arrival.state`):
+ * - `waiting`: its account made switched off (`arrive`), its PLC operation not sent to the directory by this host.
+ * - `submitting`: its operation sent (`submitPlcOperation`), kept so before it goes, and no answer heard: none yet, or none ever, the request having timed out or this object having stopped. The directory may have taken it.
+ * - `submitted`: the directory took it, or names this host as it holds the group: the group is this host's, and only switching it on (`activateArrived`) ends its arrival.
+ *
+ * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
+ */
+type ArrivalState = "waiting" | "submitting" | "submitted";
+
+/** A group arriving from another host, while it does: the hash of the session `createAccount` gave, when the arrival lapses unless the directory names this host by then, and where it stands (`ArrivalState`). */
+const arrivalTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     token_hash TEXT NOT NULL,
     lapses_at INTEGER NOT NULL,
-    submitted INTEGER NOT NULL DEFAULT 0
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'submitting', 'submitted'))
   );
+`;
+
+/** The arrival as it was kept before it stood in a state, `submitted` or not: made again as `arrivalTable` has it, `submitted` if it was, `waiting` if not. */
+const ARRIVAL_STATES = `
+  DROP TABLE IF EXISTS arrival_states;
+  ${arrivalTable("arrival_states")}
+  INSERT INTO arrival_states (id, token_hash, lapses_at, state)
+    SELECT id, token_hash, lapses_at, CASE submitted WHEN 1 THEN 'submitted' ELSE 'waiting' END FROM arrival;
+  DROP TABLE arrival;
+  ALTER TABLE arrival_states RENAME TO arrival;
 `;
 
 /**
@@ -225,7 +246,18 @@ export class GroupDO extends DurableObject<Env> {
       this.#activity,
       configFrom(env).groupInboxes ? new Inboxes(ctx.storage.sql) : undefined
     );
-    ctx.storage.sql.exec(ARRIVAL_SCHEMA);
+    ctx.storage.sql.exec(arrivalTable("arrival"));
+
+    const [arrival] = ctx.storage.sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'arrival'"
+      )
+      .toArray();
+
+    if (!text(arrival?.["sql"]).includes("state")) {
+      ctx.storage.sql.exec(ARRIVAL_STATES);
+    }
+
     ctx.storage.sql.exec(SIGNED_SCHEMA);
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
@@ -497,12 +529,6 @@ export class GroupDO extends DurableObject<Env> {
 
     if (sweep !== undefined) {
       await this.#rearm(sweep);
-    }
-
-    const arrival = this.#arrival();
-
-    if (arrival !== undefined && !arrival.submitted) {
-      await this.#rearm(arrival.lapsesAt);
     }
   }
 
@@ -1063,11 +1089,18 @@ export class GroupDO extends DurableObject<Env> {
 
   /** Whether the group's DID document names this host as it holds the group, as a PDS checks an account's before switching it on (`validDid`): this host's rotation key among its rotation keys, this host as its PDS, and the group's signing and KEM keys here as its own. */
   async #validDid(did: string): Promise<boolean> {
+    return (await this.#namesHere(did)) ?? false;
+  }
+
+  /** `#validDid`'s answer, or none if the directory gave no document (it refused, or failed): not reached in time is thrown. */
+  async #namesHere(did: string): Promise<boolean | undefined> {
     const config = configFrom(this.env);
-    const response = await fetch(`${config.plcUrl}/${did}/data`);
+    const response = await fetch(`${config.plcUrl}/${did}/data`, {
+      signal: AbortSignal.timeout(PLC_MS)
+    });
 
     if (!response.ok) {
-      return false;
+      return undefined;
     }
 
     const doc = await response.json<{
@@ -1546,25 +1579,61 @@ export class GroupDO extends DurableObject<Env> {
   // ── A group arriving from another host ─────────────────────────────
   // The arriving host's half of the standard account migration flow (`src/migration.ts`): the account made switched off, its repos, spaces and files taken in, its PLC operation submitted, and it switched on, each by the session `createAccount` gave, which lasts the arrival and no longer.
 
-  /** The arrival under way here, if the group is arriving: its session's hash, when it lapses unless the directory names this host by then, and whether it does. */
+  /** The arrival under way here, if the group is arriving: its session's hash, when it lapses unless the directory names this host by then, and where it stands. */
   #arrival():
-    | { tokenHash: string; lapsesAt: number; submitted: boolean }
+    | { tokenHash: string; lapsesAt: number; state: ArrivalState }
     | undefined {
     const [row] = this.ctx.storage.sql
-      .exec("SELECT token_hash, lapses_at, submitted FROM arrival")
+      .exec("SELECT token_hash, lapses_at, state FROM arrival")
       .toArray();
+    const state = row === undefined ? undefined : text(row["state"]);
 
-    return row === undefined
+    if (
+      state !== undefined &&
+      state !== "waiting" &&
+      state !== "submitting" &&
+      state !== "submitted"
+    ) {
+      throw new TypeError(`an arrival held the state ${state}`);
+    }
+
+    return row === undefined || state === undefined
       ? undefined
       : {
           tokenHash: text(row["token_hash"]),
           lapsesAt: integer(row["lapses_at"]),
-          submitted: integer(row["submitted"]) === 1
+          state
         };
   }
 
+  /** Moves the arrival from `from` to `to`, as `ArrivalState` has it: refused loudly if it is not in `from`. */
+  #moveArrival(from: ArrivalState, to: ArrivalState): void {
+    if (
+      this.ctx.storage.sql.exec(
+        "UPDATE arrival SET state = ? WHERE state = ?",
+        to,
+        from
+      ).rowsWritten !== 1
+    ) {
+      throw new Error(
+        `an arrival ${this.#arrival()?.state ?? "gone"} is not ${from}, to become ${to}`
+      );
+    }
+  }
+
+  /** The arrival is `submitted`, from `from`: the network told its identity changed (`#identity`), as a PDS tells it once the directory takes an account's operation. */
+  #submitted(from: ArrivalState, did: string, handle: string): void {
+    this.ctx.storage.transactionSync(() => {
+      if (from !== "submitted") {
+        this.#moveArrival(from, "submitted");
+      }
+
+      this.#repo.queue([identityEvent(did, handle, new Date().toISOString())]);
+    });
+  }
+
   /** The arrival under way here, or `InvalidRequest`: the group is here already, switched on, or was never brought here. */
-  #arriving(): { tokenHash: string; lapsesAt: number; submitted: boolean } {
+  #arriving(): { tokenHash: string; lapsesAt: number; state: ArrivalState } {
     const arrival = this.#arrival();
 
     if (arrival === undefined) {
@@ -1622,7 +1691,7 @@ export class GroupDO extends DurableObject<Env> {
         arrival === undefined ||
         did === undefined ||
         arrival.tokenHash !== tokenHash ||
-        (!arrival.submitted && arrival.lapsesAt <= now)
+        (arrival.state === "waiting" && arrival.lapsesAt <= now)
       ) {
         throw new XrpcError(
           401,
@@ -1673,16 +1742,46 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Ends an arrival whose session has lapsed before the directory named this host: what a move abandoned leaves here, so it squats on no DID and no handle. Once the directory names this host the group is this host's, and only switching it on ends its arrival. */
+  /** Ends an arrival whose session has lapsed while the directory does not name this host: what a move abandoned leaves here, so it squats on no DID and no handle. Decided in the serial section, after any send of its operation in flight has settled, and only once the directory has said it does not name this host: an arrival it names is the host's, `submitted`, and only switching it on ends it. Sets the alarm for when it is next to be looked at. */
   async #lapseArrival(now: number): Promise<void> {
-    const arrival = this.#arrival();
+    const next = await this.#serially(async (): Promise<number | undefined> => {
+      const arrival = this.#arrival();
+      const account = this.#repo.account();
 
-    if (
-      arrival !== undefined &&
-      !arrival.submitted &&
-      arrival.lapsesAt <= now
-    ) {
-      await this.#serially(async () => this.#discardArrival(true));
+      if (arrival === undefined || arrival.state === "submitted") {
+        return undefined;
+      }
+
+      if (arrival.lapsesAt > now || account === undefined) {
+        return arrival.lapsesAt;
+      }
+
+      let named: boolean | undefined;
+
+      try {
+        named = await this.#namesHere(account.did);
+      } catch (cause) {
+        // oxlint-disable-next-line no-console -- said in the log; the alarm asks again
+        console.error("asking the directory of a lapsed arrival failed", cause);
+      }
+
+      if (named === undefined) {
+        return now + WITHDRAW_RETRY_MS;
+      }
+
+      if (named) {
+        this.#submitted(arrival.state, account.did, account.handle);
+
+        return undefined;
+      }
+
+      await this.#discardArrival(true);
+
+      return undefined;
+    });
+
+    if (next !== undefined) {
+      await this.#rearm(next);
     }
   }
 
@@ -1922,14 +2021,33 @@ export class GroupDO extends DurableObject<Env> {
       // Asked here, before the directory names this host, as after that the old host cannot take the group back.
       this.#mayTakeIn(asked.founders);
 
-      await submit(configFrom(this.env).plcUrl, account.did, op.output);
+      // Kept before it goes, as the directory may take it whether or not its answer comes back: an arrival `submitting` is never forgotten while the directory may name this host.
+      const { state } = this.#arriving();
 
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec("UPDATE arrival SET submitted = 1");
-        this.#repo.queue([
-          identityEvent(account.did, account.handle, new Date().toISOString())
-        ]);
-      });
+      if (state === "waiting") {
+        this.#moveArrival("waiting", "submitting");
+      }
+
+      try {
+        await submit(configFrom(this.env).plcUrl, account.did, op.output);
+      } catch (cause) {
+        // Refused by the directory, which so did not take it: waiting again, as before this send. Not answered, it may have: left `submitting`.
+        if (
+          state === "waiting" &&
+          cause instanceof XrpcError &&
+          cause.error === "InvalidRequest"
+        ) {
+          this.#moveArrival("submitting", "waiting");
+        }
+
+        throw cause;
+      }
+
+      this.#submitted(
+        state === "submitted" ? "submitted" : "submitting",
+        account.did,
+        account.handle
+      );
 
       return undefined;
     });

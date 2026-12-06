@@ -15,6 +15,22 @@ export class GroupDO extends Base {
     await this.alarm();
   }
 
+  /** The alarm `lapse` started. */
+  #lapsing: Promise<void> | undefined;
+
+  /** The arrival under way here lapsed, as if a day had passed, and the alarm started on it, as the runtime starts it then: answered as soon as the alarm has started, so a test may let go what it waits on; `lapsed` answers once it is done. */
+  lapse(): void {
+    this.ctx.storage.sql.exec(
+      "UPDATE arrival SET lapses_at = ?",
+      Date.now() - 1
+    );
+    this.#lapsing = this.alarm();
+  }
+
+  async lapsed(): Promise<void> {
+    await this.#lapsing;
+  }
+
   /** The tables of word owed and of the moderation queue's subjects made again as an object kept them before their kinds and statuses were checked, with `notices` and `subjects` in them, then read as this object reads them when it starts, twice: what they hold after, what is claimed of the word owed, and what the schema says to a status no subject may have. */
   keptBefore(
     notices: readonly { kind: string; nextAt: number }[],

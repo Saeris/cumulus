@@ -12,6 +12,7 @@ import {
   consent,
   CREATE_ACCOUNT,
   move,
+  ok,
   MOVING,
   sessionGet,
   type Hosts
@@ -51,6 +52,7 @@ describe("a group arriving here from another host", () => {
     sandbox = await startSandbox({
       accounts: ["alice", "bob"],
       founders: ["alice"],
+      entry: "src/__tests__/alarm-host.ts",
       groupHost: { worker: WORKER }
     });
     source = terrariumHost(sandbox.terrarium, sandbox.accounts, "groups");
@@ -151,6 +153,73 @@ describe("a group arriving here from another host", () => {
     // The group goes on where it was.
     await expect(
       query(source, "com.atproto.sync.getRepoStatus", { did: stray.did }).then(
+        async (answer) => answer.json()
+      )
+    ).resolves.toMatchObject({ active: true });
+  });
+
+  /**
+   * An arrival lapses only while the directory does not name this host: once it does, forgetting the group, its keys and its place in the host's registry would leave the directory naming a host that has none of it, and nobody could act for the group. Its operation may be at the directory as it lapses, and taken a moment later.
+   */
+  it("keeps an arrival whose operation the directory takes as it lapses, so the directory never names a host that forgot the group", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const late = await makeGroup(source, "alice", "late");
+    const moving = await move(
+      hosts,
+      late,
+      await groupSession(source, alice, late.did, MOVING),
+      "late.cumulus.test",
+      "signed"
+    );
+    const sent = Promise.withResolvers<undefined>();
+    const taken = Promise.withResolvers<undefined>();
+
+    // The directory takes the group's operation when the test says.
+    sandbox.intercept = async (request) => {
+      if (request.method === "POST" && request.url.endsWith(`/${late.did}`)) {
+        sent.resolve(undefined);
+        await taken.promise;
+      }
+
+      return undefined;
+    };
+
+    try {
+      const submitting = arriving(
+        sandbox,
+        moving.token,
+        "com.atproto.identity.submitPlcOperation",
+        { json: { operation: moving.operation } }
+      );
+
+      await sent.promise;
+      // The day passes while the directory has the operation, and the alarm runs.
+      await sandbox.call("GROUP", late.did, "lapse");
+      taken.resolve(undefined);
+      ok("submitPlcOperation", await answerOf(await submitting));
+      await sandbox.call("GROUP", late.did, "lapsed");
+    } finally {
+      taken.resolve(undefined);
+      sandbox.intercept = undefined;
+    }
+
+    // The directory names this host, which still holds the group: it is switched on here.
+    await expect(plcData(sandbox, late.did)).resolves.toMatchObject({
+      services: { atproto_pds: { endpoint: sandbox.url } }
+    });
+    ok(
+      "activateAccount",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.server.activateAccount",
+          { json: {} }
+        )
+      )
+    );
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", { did: late.did }).then(
         async (answer) => answer.json()
       )
     ).resolves.toMatchObject({ active: true });

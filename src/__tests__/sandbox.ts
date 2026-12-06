@@ -110,8 +110,12 @@ export interface Sandbox extends HostReach {
   readonly signingKey: string;
   /** Every `requestCrawl` the host has sent the relay. */
   readonly crawls: unknown[];
-  /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. */
-  intercept: ((request: Request) => Response | undefined) | undefined;
+  /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. One it answers in time, a promise, holds the request until then: a directory that takes an operation when a test says. */
+  intercept:
+    | ((
+        request: Request
+      ) => Response | undefined | Promise<Response | undefined>)
+    | undefined;
   /** A method of one of the host's Durable Objects, called as the host's own code calls it, over RPC: the object `name` names in `namespace`. */
   call<T>(
     namespace: "GROUP" | "HOST",
@@ -243,7 +247,7 @@ export const startSandbox = async ({
               });
             }
 
-            const intercepted = hooks.intercept?.(
+            const intercepted = await hooks.intercept?.(
               new Request(request.url, { method: request.method })
             );
 
