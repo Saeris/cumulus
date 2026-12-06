@@ -35,6 +35,7 @@ import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import type { Founding } from "./founders";
+import { Preferences } from "./preferences";
 import { integer, text } from "./sql";
 import {
   nextOperation,
@@ -224,6 +225,7 @@ export class GroupDO extends DurableObject<Env> {
   readonly #blobs: Blobs;
   readonly #credentials: Credentials;
   readonly #activity: Activity;
+  readonly #preferences: Preferences;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -238,6 +240,7 @@ export class GroupDO extends DurableObject<Env> {
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
     this.#activity = new Activity(ctx.storage.sql);
+    this.#preferences = new Preferences(ctx.storage.sql);
     this.#group = new Group(
       this.#repo,
       new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
@@ -571,6 +574,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs.forget();
       this.#credentials.forget();
       this.#activity.forget();
+      this.#preferences.forget();
     });
   }
 
@@ -1014,6 +1018,43 @@ export class GroupDO extends DurableObject<Env> {
       this.#endGrantReads();
 
       return made;
+    });
+  }
+
+  /** Refuses `member` unless their roles still let an app call another service as the group (`repo:*`), as Bluesky's AppView's preferences ask. */
+  #mayPrefer(member: string): void {
+    this.#active();
+
+    if (!this.#group.actsAnywhere(member)) {
+      throw new XrpcError(
+        403,
+        "Forbidden",
+        "the member who signed this app in may no longer call other services as the group"
+      );
+    }
+  }
+
+  /** The group's preferences in Bluesky's apps, to a token `member` approved (`src/preferences.ts`). */
+  preferences(member: string): Answer<unknown[]> {
+    return answerNow(() => {
+      this.#mayPrefer(member);
+
+      return this.#preferences.all();
+    });
+  }
+
+  /** Puts `preferences` as the group's in Bluesky's apps, in place of those kept, with a token `member` approved. */
+  putPreferences(
+    member: string,
+    preferences: readonly unknown[]
+  ): Answer<undefined> {
+    return answerNow(() => {
+      this.#mayPrefer(member);
+      this.ctx.storage.transactionSync(() => {
+        this.#preferences.put(preferences);
+      });
+
+      return undefined;
     });
   }
 
@@ -1759,6 +1800,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#credentials.forget();
       this.#grants.forget();
       this.#activity.forget();
+      this.#preferences.forget();
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
     await this.#dropFiles(did);

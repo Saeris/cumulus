@@ -99,6 +99,7 @@ import {
   submitReport,
   updateSubject
 } from "./moderating";
+import { getPreferences, putPreferences } from "./preferences";
 import { recordJson } from "./repo/records";
 import {
   repoApplyWrites,
@@ -437,6 +438,10 @@ const queries: Readonly<Record<string, Method>> = {
 
   "com.atproto.sync.subscribeRepos": async (c) =>
     hostObject(c.env).fetch(c.req.raw),
+
+  // A group's preferences in Bluesky's apps (`src/preferences.ts`), as the reference keeps them from v0.12.0.
+  "app.bsky.actor.getPreferences": async (c, config) =>
+    c.json(await getPreferences(c.env, config, c.req.raw.headers)),
 
   "com.atproto.server.getSession": async (c, config) =>
     c.json(await getSession(c.env, config, c.req.raw.headers)),
@@ -862,6 +867,17 @@ const procedures: Readonly<Record<string, Method>> = {
         await input(c, DELETE_AT_MOST)
       )
     ),
+
+  "app.bsky.actor.putPreferences": async (c, config) => {
+    await putPreferences(
+      c.env,
+      config,
+      c.req.raw.headers,
+      await input(c, DELETE_AT_MOST)
+    );
+
+    return c.body(null, 200);
+  },
 
   "com.atproto.space.clearRecords": async (c, config) =>
     c.json(
