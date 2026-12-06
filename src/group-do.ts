@@ -34,6 +34,7 @@ import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
+import type { Founding } from "./founders";
 import { integer, text } from "./sql";
 import {
   nextOperation,
@@ -1713,11 +1714,14 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Refuses to take in an arriving group whose members space is not here yet (`GroupNotFound`), or, where this host starts groups only for some (`founders`), none of whom is among those its roles let configure it (`NotAllowed`): who may bring a group here is who may start one, as a group's founder is its first admin, read from the group's own records since the service auth that brought it names the group and no person. */
-  #mayTakeIn(founders: readonly string[]): void {
+  /** Refuses to take in an arriving group whose members space is not here yet (`GroupNotFound`), or, where this host starts groups only for its founders (`founding`), none of whom is among those its roles let configure it (`NotAllowed`): who may bring a group here is who may start one, as a group's founder is its first admin, read from the group's own records since the service auth that brought it names the group and no person. */
+  #mayTakeIn(founding: Founding): void {
     this.#group.ensure();
 
-    if (founders.length > 0 && !this.#group.configuredByAny(founders)) {
+    if (
+      founding.kind === "founders" &&
+      !this.#group.configuredByAny(founding.founders)
+    ) {
       throw new XrpcError(
         403,
         "NotAllowed",
@@ -1972,7 +1976,7 @@ export class GroupDO extends DurableObject<Env> {
     asked: {
       readonly rotationKey: string;
       readonly publicUrl: string;
-      readonly founders: readonly string[];
+      readonly founding: Founding;
     }
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
@@ -2026,7 +2030,7 @@ export class GroupDO extends DurableObject<Env> {
       }
 
       // Asked here, before the directory names this host, as after that the old host cannot take the group back.
-      this.#mayTakeIn(asked.founders);
+      this.#mayTakeIn(asked.founding);
 
       // Kept before it goes, as the directory may take it whether or not its answer comes back: an arrival `submitting` is never forgotten while the directory may name this host.
       const { state } = this.#arriving();
@@ -2061,11 +2065,9 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Switches on a group arriving from another host, as `com.atproto.server.activateAccount` switches on an account a PDS took in: only once its repo is here and its DID document names this host as it holds the group, so two hosts never both act for it; never while it is taken down; and, where this host starts groups only for some (`founders`), only if one of them is among those the group's roles let configure it, as a group's founder is its first admin. Then its `#account`, `#identity` and `#sync` events, what it keeps beside its records made again from them (`Group.settleArrival`), and its arrival ended, the session that brought it with it.
+   * Switches on a group arriving from another host, as `com.atproto.server.activateAccount` switches on an account a PDS took in: only once its repo is here and its DID document names this host as it holds the group, so two hosts never both act for it; never while it is taken down; and, where this host starts groups only for its founders (`founding`), only if one of them is among those the group's roles let configure it, as a group's founder is its first admin. Then its `#account`, `#identity` and `#sync` events, what it keeps beside its records made again from them (`Group.settleArrival`), and its arrival ended, the session that brought it with it.
    */
-  async activateArrived(
-    founders: readonly string[]
-  ): Promise<Answer<undefined>> {
+  async activateArrived(founding: Founding): Promise<Answer<undefined>> {
     return this.#changing(async () => {
       this.#arriving();
 
@@ -2087,7 +2089,7 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      this.#mayTakeIn(founders);
+      this.#mayTakeIn(founding);
 
       this.ctx.storage.transactionSync(() => {
         this.#repo.activateArrived(blocks);

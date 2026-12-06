@@ -18,6 +18,16 @@ import {
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
+import {
+  addFounder,
+  createInviteCode,
+  disableInviteCode,
+  listFounders,
+  listInviteCodes,
+  redeemAdmission,
+  redeemInviteCode,
+  removeFounder
+} from "./founders";
 import { authorize, par, revoke, serverMetadata, token } from "./oauth";
 import {
   approveAuthorization,
@@ -200,7 +210,7 @@ const queries: Readonly<Record<string, Method>> = {
     c.json({
       did: config.serviceDid,
       availableUserDomains: [config.handleDomain],
-      inviteCodeRequired: true,
+      inviteCodeRequired: config.inviteRequired,
       blobUploadLimit: 50 * 1024 * 1024,
       links: {},
       contact: {}
@@ -588,6 +598,22 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "org.atgrp.internal.listInviteCodes": async (c, config) =>
+    c.json(
+      await listInviteCodes(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listInviteCodes")
+      )
+    ),
+
+  "org.atgrp.internal.listFounders": async (c, config) =>
+    c.json(
+      await listFounders(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listFounders")
+      )
+    ),
+
   "org.atgrp.internal.getGroup": async (c, config) =>
     c.json(
       await getGroup(
@@ -971,6 +997,25 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
     c.json(await declineInvite(asking(c, config), await input(c))),
+
+  // Who this host starts groups for (`src/founders.ts`), as the reference has it from v0.10.0.
+  "org.atgrp.internal.redeemInviteCode": async (c, config) =>
+    c.json(await redeemInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.redeemAdmission": async (c, config) =>
+    c.json(await redeemAdmission(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.createInviteCode": async (c, config) =>
+    c.json(await createInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.disableInviteCode": async (c, config) =>
+    c.json(await disableInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.addFounder": async (c, config) =>
+    c.json(await addFounder(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.removeFounder": async (c, config) =>
+    c.json(await removeFounder(asking(c, config), await input(c))),
 
   // The reference's own, for what this host doesn't have (`src/absent.ts`): each refused but the first, which disconnects what isn't connected.
   "org.atgrp.internal.revokeConnectedApp": async (c, config) =>

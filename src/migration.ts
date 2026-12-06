@@ -24,6 +24,7 @@ import { fromBase16, toBase64 } from "@atcute/multibase";
 import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
+import { founding } from "./founders";
 import { sha256 } from "./dpop";
 import { groupOfToken, tokenFor } from "./grants";
 import type { GroupDO } from "./group-do";
@@ -668,7 +669,7 @@ export const submitPlcOperation = async (
       {
         rotationKey: await rotationDid(config),
         publicUrl: config.publicUrl,
-        founders: config.groupFounders
+        founding: await founding(env, config)
       }
     )
   );
@@ -676,7 +677,7 @@ export const submitPlcOperation = async (
   return {};
 };
 
-/** Switches the arriving group on, as `com.atproto.server.activateAccount` switches on an account a PDS took in, as `GroupDO.activateArrived` has it, by who this host starts groups for (`GROUP_FOUNDERS`). */
+/** Switches the arriving group on, as `com.atproto.server.activateAccount` switches on an account a PDS took in, as `GroupDO.activateArrived` has it, by who this host starts groups for (`founding`). */
 export const activateArriving = async (
   env: Env,
   config: Config,
@@ -684,7 +685,7 @@ export const activateArriving = async (
 ): Promise<Record<string, never>> => {
   const { group } = await arriving(env, config, headers);
 
-  await answered(group.activateArrived(config.groupFounders));
+  await answered(group.activateArrived(await founding(env, config)));
 
   return {};
 };

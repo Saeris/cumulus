@@ -13,6 +13,14 @@ import defs from "../lexicons/org/atgrp/defs.json";
 import denyJoinRequest from "../lexicons/org/atgrp/denyJoinRequest.json";
 import createGroup from "../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../lexicons/org/atgrp/internal/defs.json";
+import redeemInviteCode from "../lexicons/org/atgrp/internal/redeemInviteCode.json";
+import createInviteCode from "../lexicons/org/atgrp/internal/createInviteCode.json";
+import disableInviteCode from "../lexicons/org/atgrp/internal/disableInviteCode.json";
+import listInviteCodes from "../lexicons/org/atgrp/internal/listInviteCodes.json";
+import addFounder from "../lexicons/org/atgrp/internal/addFounder.json";
+import removeFounder from "../lexicons/org/atgrp/internal/removeFounder.json";
+import listFounders from "../lexicons/org/atgrp/internal/listFounders.json";
+import redeemAdmission from "../lexicons/org/atgrp/internal/redeemAdmission.json";
 import declineInvite from "../lexicons/org/atgrp/internal/declineInvite.json";
 import getActorGroups from "../lexicons/org/atgrp/internal/getActorGroups.json";
 import getActorInvites from "../lexicons/org/atgrp/internal/getActorInvites.json";
@@ -129,6 +137,14 @@ import { invalid, type XrpcError } from "./xrpc";
 export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
+  redeemInviteCode,
+  createInviteCode,
+  disableInviteCode,
+  listInviteCodes,
+  addFounder,
+  removeFounder,
+  listFounders,
+  redeemAdmission,
   getGroupAuth,
   approveAuthorization,
   declineAuthorization,

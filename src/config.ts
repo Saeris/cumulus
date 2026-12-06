@@ -19,8 +19,12 @@ export interface Env {
   readonly HANDLE_DOMAIN?: string;
   /** Where the console is; the public URL unless set. */
   readonly CONSOLE_URL?: string;
-  /** Who this host starts groups for, comma-separated DIDs: anyone when it names none. */
+  /** Whether this host starts groups only for its founders: `true` (or `on`) unless `false` (or `off`), for anyone, as the reference's `INVITE_REQUIRED`. */
+  readonly INVITE_REQUIRED?: string;
+  /** Founders by this host's own setting, comma-separated DIDs, beside those admitted: none when it names none. Only where an invite is required. */
   readonly GROUP_FOUNDERS?: string;
+  /** The apps whose word makes someone a founder (`redeemAdmission`), comma-separated DIDs, as the reference's `FOUNDER_ISSUERS`: none unless set. */
+  readonly FOUNDER_ISSUERS?: string;
   /** The relays asked to read its firehose, comma-separated. */
   readonly PDS_CRAWLERS?: string;
   /** Who runs this host, comma-separated DIDs: who may take a group down and put it back. */
@@ -37,7 +41,9 @@ export interface Config {
   readonly plcUrl: string;
   readonly handleDomain: string;
   readonly consoleUrl: string;
+  readonly inviteRequired: boolean;
   readonly groupFounders: readonly string[];
+  readonly founderIssuers: readonly string[];
   readonly crawlers: readonly string[];
   readonly hostAdmins: readonly string[];
   readonly rotationKey: string;
@@ -63,6 +69,19 @@ const hex = (name: string, value: string | undefined): string => {
   return value.toLowerCase();
 };
 
+/** A setting that is on (`true`, `on`, or unset) or off (`false`, `off`), as the reference reads `INVITE_REQUIRED`. */
+const flag = (name: string, value: string | undefined): boolean => {
+  if (value === undefined || value === "true" || value === "on") {
+    return true;
+  }
+
+  if (value === "false" || value === "off") {
+    return false;
+  }
+
+  throw new ConfigError(`${name} is true or false, not ${value}`);
+};
+
 /** `did:web:` of a host, its port encoded as the method requires. */
 export const didWeb = (host: string): string =>
   `did:web:${host.replace(":", "%3A")}`;
@@ -84,13 +103,25 @@ export const configFrom = (env: Env): Config => {
     throw new ConfigError(`HANDLE_DOMAIN starts with a dot: .${handleDomain}`);
   }
 
+  const inviteRequired = flag("INVITE_REQUIRED", env.INVITE_REQUIRED);
+  const groupFounders = list(env.GROUP_FOUNDERS);
+
+  // A host open to anyone has no one it starts groups for alone: the two settings say opposite things, so neither is guessed at.
+  if (!inviteRequired && groupFounders.length > 0) {
+    throw new ConfigError(
+      "GROUP_FOUNDERS names founders, and INVITE_REQUIRED is off, starting groups for anyone: set one or the other"
+    );
+  }
+
   return {
     publicUrl,
     serviceDid: env.SERVICE_DID ?? didWeb(host),
     plcUrl: (env.PLC_URL ?? "https://plc.directory").replace(/\/+$/u, ""),
     handleDomain: handleDomain.toLowerCase(),
     consoleUrl: (env.CONSOLE_URL ?? publicUrl).replace(/\/+$/u, ""),
-    groupFounders: list(env.GROUP_FOUNDERS),
+    inviteRequired,
+    groupFounders,
+    founderIssuers: list(env.FOUNDER_ISSUERS),
     // A service's URL is one with or without its trailing slash.
     crawlers: list(env.PDS_CRAWLERS).map((url) => url.replace(/\/+$/u, "")),
     hostAdmins: list(env.HOST_ADMINS),
