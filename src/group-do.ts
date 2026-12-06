@@ -12,7 +12,6 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { defs, type Operation } from "@atcute/did-plc";
 import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
-import { P256Keypair } from "@atproto/crypto";
 import {
   CLOCK_SKEW_SEC,
   createCommitMacHeaders,
@@ -1126,8 +1125,7 @@ export class GroupDO extends DurableObject<Env> {
       doc.services?.["atproto_pds"]?.endpoint === config.publicUrl &&
       keys["atproto"] ===
         (await (await this.#repo.signer()).exportPublicKey("did")) &&
-      keys["atproto_kem"] ===
-        (await P256Keypair.import(this.#repo.kemKey())).did()
+      keys["atproto_kem"] === (await this.#repo.kem()).did
     );
   }
 
@@ -1961,7 +1959,7 @@ export class GroupDO extends DurableObject<Env> {
         alsoKnownAs: [`at://${account.handle}`],
         verificationMethods: {
           atproto: await (await this.#repo.signer()).exportPublicKey("did"),
-          atproto_kem: (await P256Keypair.import(this.#repo.kemKey())).did()
+          atproto_kem: (await this.#repo.kem()).did
         },
         services: {
           atproto_pds: {

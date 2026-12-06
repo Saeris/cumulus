@@ -1,13 +1,13 @@
-import { P256Keypair, parseDidKey, Secp256k1Keypair } from "@atproto/crypto";
+import { P256Keypair, Secp256k1Keypair } from "@atproto/crypto";
 import { decapsulate, encapsulate } from "@atproto/space";
 import { describe, expect, it } from "vite-plus/test";
-import { agreement, decapsulated, importKem } from "../kem";
+import { decapsulated, importKem } from "../kem";
 
 /**
- * A reader checks a space read's MAC under a secret it agreed with the group's `#atproto_kem` key. The host now makes that agreement with WebCrypto rather than `@atproto/crypto`'s pure-JavaScript P-256: if the two ever differed by a bit, every MAC the host made would fail every reader's check. So the agreement and the secret made from it are compared with `@atproto/crypto`'s and `decapsulate`'s over many keys, and with the secret the reader's side (`encapsulate`) arrives at.
+ * A reader checks a space read's MAC under a secret it agreed with the group's `#atproto_kem` key. The host agrees it with `@atcute/space`'s `decapsulate`, given the key as WebCrypto holds it: if that ever differed by a bit from what another implementation agrees, every MAC the host made would fail every reader's check. So the key's `did:key` and the secret are compared with `@atproto/crypto`'s and `@atproto/space`'s over many keys, and with the secret the reader's side (`encapsulate`) arrives at.
  */
 describe("the secret agreed with a group's KEM key", () => {
-  it("is the one @atproto/crypto and decapsulate agree, and the reader's, for any keys", async () => {
+  it("is the one @atproto/space's decapsulate agrees, and the reader's, for any keys", async () => {
     for (let pair = 0; pair < 32; pair++) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one pair at a time, each checked on its own
       const group = await P256Keypair.create({ exportable: true });
@@ -20,10 +20,6 @@ describe("the secret agreed with a group's KEM key", () => {
       );
 
       expect(kem.did).toBe(group.did());
-      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
-      await expect(agreement(kem, reader.keyShare)).resolves.toEqual(
-        group.ecdh(parseDidKey(reader.keyShare).keyBytes)
-      );
 
       // oxlint-disable-next-line eslint/no-await-in-loop -- as above
       const secret = await decapsulated(kem, reader.keyShare);
