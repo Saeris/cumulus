@@ -2,6 +2,7 @@
  * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
  */
 import { Credentials } from "../credentials";
+import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
 import { Moderation, type Queued } from "../moderation";
 
@@ -98,6 +99,43 @@ export class GroupDO extends Base {
       claimed,
       subjects: queued,
       refused
+    };
+  }
+
+  /** The table of what was spent made again as an object kept it before it was indexed by when each lapses, with `spent` in it, then started as this object starts it, twice: what it holds after, its indexes, and how what lapsed is forgotten as each new thing is spent. */
+  spentBefore(spent: readonly { key: string; until: number }[]): {
+    spent: Record<string, SqlStorageValue>[];
+    indexes: Record<string, SqlStorageValue>[];
+    plan: Record<string, SqlStorageValue>[];
+  } {
+    const { sql } = this.ctx.storage;
+
+    sql.exec(`
+      DROP TABLE spent;
+      CREATE TABLE spent (kind TEXT NOT NULL, key TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (kind, key));
+    `);
+
+    for (const { key, until } of spent) {
+      sql.exec(
+        "INSERT INTO spent (kind, key, until) VALUES ('dpop', ?, ?)",
+        key,
+        until
+      );
+    }
+
+    // Started as the object starts it, then again.
+    void [new Grants(sql), new Grants(sql)];
+
+    return {
+      spent: sql.exec("SELECT key, until FROM spent ORDER BY key").toArray(),
+      indexes: sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'spent' AND sql IS NOT NULL"
+        )
+        .toArray(),
+      plan: sql
+        .exec("EXPLAIN QUERY PLAN DELETE FROM spent WHERE until <= ?", 0)
+        .toArray()
     };
   }
 }

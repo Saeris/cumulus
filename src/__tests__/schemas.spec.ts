@@ -72,4 +72,27 @@ describe("a group's tables kept by an older version of the host", () => {
     ]);
     expect(kept.refused).toMatch(/CHECK constraint failed/u);
   });
+
+  /**
+   * Every DPoP proof is spent (`Grants.spend`), and each spending first forgets what lapsed, by when it lapses: with no index on that, each request read the whole table. A table kept before the index keeps all it holds, is indexed as its object starts, and forgets what lapsed by the index.
+   */
+  it("keeps what was spent, and indexes it by when it lapses", async () => {
+    const kept = await sandbox.call<{
+      spent: Record<string, unknown>[];
+      indexes: Record<string, unknown>[];
+      plan: { detail: string }[];
+    }>("GROUP", "spent-before", "spentBefore", [
+      { key: "a", until: 1 },
+      { key: "b", until: 2 }
+    ]);
+
+    expect(kept.spent).toEqual([
+      { key: "a", until: 1 },
+      { key: "b", until: 2 }
+    ]);
+    expect(kept.indexes).toEqual([{ name: "spent_until" }]);
+    expect(kept.plan.map(({ detail }) => detail).join("; ")).toMatch(
+      /USING (?:COVERING )?INDEX spent_until/u
+    );
+  });
 });
