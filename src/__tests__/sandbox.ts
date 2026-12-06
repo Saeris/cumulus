@@ -1,11 +1,7 @@
 /**
  * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
-import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
-import { promisify } from "node:util";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { decode, decodeFirst } from "@atcute/cbor";
 import {
   P256PrivateKeyExportable,
@@ -26,8 +22,10 @@ import {
   Response as WorkerResponse,
   type Request as WorkerRequest
 } from "miniflare";
+import { inject } from "vite-plus/test";
 import { unstable_getMiniflareWorkerOptions } from "wrangler";
 import { genesis } from "../plc";
+import { MAIN } from "./build";
 
 export const HOST = "cumulus.test";
 export const HOST_URL = `https://${HOST}`;
@@ -38,8 +36,6 @@ export const CONSOLE_HOST = "console.internal";
 export const CONSOLE_URL = `https://${CONSOLE_HOST}`;
 /** A relay the host is told to ask to crawl it: answered here, not by the sandbox. */
 export const RELAY = "https://relay.test";
-
-const run = promisify(execFile);
 
 /** Bytes through JSON, both ways, as the RPC Worker writes them. */
 const toJson = (_key: string, value: unknown): unknown =>
@@ -135,7 +131,7 @@ export interface SandboxOptions {
   readonly founders?: readonly string[];
   /** Who runs the host (`HOST_ADMINS`), by name: nobody when left out. */
   readonly admins?: readonly string[];
-  /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
+  /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another, which the global setup bundles (`build.ts`). */
   readonly entry?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
@@ -143,45 +139,22 @@ export interface SandboxOptions {
   readonly vars?: Readonly<Record<string, string>>;
 }
 
-/** The Worker bundled as it deploys, from `main` if given, into a directory of its own. */
-const bundle = async (
-  main?: string
-): Promise<{ dir: string; entry: string }> => {
-  const dir = await mkdtemp(join(tmpdir(), "cumulus-"));
-
-  await run(
-    process.execPath,
-    [
-      join(ROOT, "node_modules/wrangler/bin/wrangler.js"),
-      "deploy",
-      ...(main === undefined ? [] : [join(ROOT, main)]),
-      "--dry-run",
-      "--config",
-      join(ROOT, "wrangler.jsonc"),
-      "--outdir",
-      dir
-    ],
-    { cwd: ROOT }
-  );
-
-  const entry = (await readdir(dir)).find((file) => file.endsWith(".js"));
-
-  if (entry === undefined) {
-    throw new Error("wrangler bundled nothing");
-  }
-
-  return { dir, entry };
-};
-
 export const startSandbox = async ({
   accounts: names,
   reference = [],
   founders,
   admins,
-  entry: main,
+  entry = MAIN,
   groupHost,
   vars
 }: SandboxOptions): Promise<Sandbox> => {
+  // Bundled once per run, by the global setup.
+  const script = inject("bundles")[entry];
+
+  if (script === undefined) {
+    throw new Error(`${entry} is not an entry the global setup bundles`);
+  }
+
   const terrarium = await createTerrarium({ groupHost });
   const accounts: Record<string, Account> = {};
 
@@ -200,7 +173,6 @@ export const startSandbox = async ({
 
   const rotation = await Secp256k1PrivateKeyExportable.createKeypair();
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
-  const { dir, entry } = await bundle(main);
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
   const {
@@ -214,8 +186,8 @@ export const startSandbox = async ({
           ...workerOptions,
           name: "cumulus",
           modules: true,
-          modulesRoot: dir,
-          scriptPath: join(dir, entry),
+          modulesRoot: dirname(script),
+          scriptPath: script,
           bindings: {
             ...(workerOptions.bindings as Record<string, unknown> | undefined),
             PUBLIC_URL: HOST_URL,
@@ -322,7 +294,6 @@ export const startSandbox = async ({
       unmountConsole();
       await miniflare.dispose();
       await terrarium.dispose();
-      await rm(dir, { recursive: true, force: true });
     }
   };
 };
