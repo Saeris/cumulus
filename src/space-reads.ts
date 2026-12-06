@@ -27,7 +27,7 @@ import {
 } from "@atproto/space";
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
-import { resolveDid } from "./did-resolver";
+import { signerDocument } from "./did-resolver";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./rbac";
@@ -113,9 +113,22 @@ export interface SpaceCommitJson {
 const unauthorized = (error: string, message: string): XrpcError =>
   new XrpcError(401, error, message);
 
-/** `did`'s `#atproto` key, as a did:key. */
-const signingKey = async (plcUrl: string, did: string): Promise<string> => {
-  const doc = await resolveDid(plcUrl, did);
+/** `did`'s `#atproto` key, as a did:key: a group's here, while it is active, from its own object, which holds it, never from its document; anyone else's from their document, kept a few minutes unless `fresh` asks for it read again (`signerDocument`), as `verifySpaceToken` asks when a signature fails against the key it was given first. */
+const signingKey = async (
+  env: Env,
+  config: Config,
+  did: string,
+  fresh: boolean
+): Promise<string> => {
+  if ((await hostObject(env).find(did))?.status === "active") {
+    const own = await groupObject(env, did).signingKey();
+
+    if (own !== undefined) {
+      return own;
+    }
+  }
+
+  const doc = await signerDocument(config.plcUrl, did, fresh);
   const material =
     doc === undefined ? undefined : getAtprotoVerificationMaterial(doc);
 
@@ -146,6 +159,7 @@ const refused = (cause: unknown, status = 401, name?: string): unknown =>
  * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to, for `audience` (the repo read, or the authority). Its space and `jti`: whether it was revoked is the group's object's to say.
  */
 const credential = async (
+  env: Env,
   headers: Headers,
   config: Config,
   space: string,
@@ -183,7 +197,7 @@ const credential = async (
 
   try {
     await verifySpaceToken("credential", jwt, {
-      getSigningKey: async (iss) => signingKey(config.plcUrl, iss)
+      getSigningKey: async (iss, fresh) => signingKey(env, config, iss, fresh)
     });
   } catch (cause) {
     throw refused(cause);
@@ -281,7 +295,7 @@ const asked = async (
 ): Promise<{ space: string; group: string; jti: string }> => {
   const space = String(params["space"]);
   const repo = String(params["repo"]);
-  const { jti } = await credential(headers, config, space, repo);
+  const { jti } = await credential(env, headers, config, space, repo);
   const found = await hostObject(env).find(repo);
 
   if (found?.did !== repo) {
@@ -438,7 +452,7 @@ export const listWriters = async (
     throw invalid(`not a space: ${space}`);
   }
 
-  const { jti } = await credential(headers, config, space, at.authority);
+  const { jti } = await credential(env, headers, config, space, at.authority);
 
   if ((await hostObject(env).find(at.authority))?.did !== at.authority) {
     throw new XrpcError(400, "SpaceNotFound", "space not found");
@@ -515,7 +529,8 @@ export const authorizeSpaceSync = async (
         input.delegationToken,
         {
           aud: spaceHostAud(asDid(at.authority)),
-          getSigningKey: async (iss) => signingKey(config.plcUrl, iss)
+          getSigningKey: async (iss, fresh) =>
+            signingKey(env, config, iss, fresh)
         }
       );
 

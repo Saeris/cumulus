@@ -1,13 +1,13 @@
 /**
  * Who calls one of the host's own methods: the account their service auth names, a JWT their own PDS signed for them (`com.atproto.server.getServiceAuth`), for this host and this method.
  *
- * The verification is adapted from `verifyForeignServiceJwt` in Cirrus's `packages/pds/src/spaces.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): its claims checked, then its signature against the `#atproto` key of the issuer's DID document. Changed here: refusals are named as the reference group host names them (`AuthMissing`, `BadJwt`, `BadJwtAudience`, `BadJwtIss`, `BadJwtLexiconMethod`, `BadJwtType`), an OAuth or DPoP token is refused as atproto's `verifyJwt` refuses it, the issuer is answered as written, the audience is checked (Cirrus's caller did that), and there is no document cache to refresh on a bad signature.
+ * The verification is adapted from `verifyForeignServiceJwt` in Cirrus's `packages/pds/src/spaces.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): its claims checked, then its signature against the `#atproto` key of the issuer's DID document. Changed here: refusals are named as the reference group host names them (`AuthMissing`, `BadJwt`, `BadJwtAudience`, `BadJwtIss`, `BadJwtLexiconMethod`, `BadJwtType`), an OAuth or DPoP token is refused as atproto's `verifyJwt` refuses it, the issuer is answered as written, the audience is checked (Cirrus's caller did that), and the issuer's document is one kept a few minutes (`signerDocument`), read afresh once when the signature fails against it, as a key may have been rotated.
  */
 import { getPublicKeyFromDidController, verifySig } from "@atcute/crypto";
 import { getAtprotoVerificationMaterial } from "@atcute/identity";
 import { fromBase64Url } from "@atcute/multibase";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
-import { resolveDid } from "./did-resolver";
+import { signerDocument } from "./did-resolver";
 import { unauthorized, type XrpcError } from "./xrpc";
 
 /** How far a token's expiry may lag this clock, in seconds. */
@@ -154,31 +154,34 @@ export const serviceCaller = async (
 
   // The account, without the service a token may name it by (`did#atproto_labeler`).
   const account = accountOf(claims.iss);
-  const doc = await resolveDid(plcUrl, account);
-  const material =
-    doc === undefined ? undefined : getAtprotoVerificationMaterial(doc);
+  /** Whether the `#atproto` key of `account`'s document, kept or read `fresh`, signed the token. */
+  const signedBy = async (fresh: boolean): Promise<boolean> => {
+    const doc = await signerDocument(plcUrl, account, fresh);
+    const material =
+      doc === undefined ? undefined : getAtprotoVerificationMaterial(doc);
 
-  if (material === undefined) {
-    throw unauthorized(
-      named("BadJwtIss", "AuthenticationRequired"),
-      `no #atproto key found for ${account}`
-    );
-  }
+    if (material === undefined) {
+      throw unauthorized(
+        named("BadJwtIss", "AuthenticationRequired"),
+        `no #atproto key found for ${account}`
+      );
+    }
 
-  let verified: boolean;
+    try {
+      const key = getPublicKeyFromDidController(material);
 
-  try {
-    const key = getPublicKeyFromDidController(material);
+      // Signed as the key signs, and malleable signatures allowed, as atproto's own servers allow them in service auth.
+      return (
+        header.alg === key.jwtAlg &&
+        (await verifySig(key, sig, signed, { allowMalleableSig: true }))
+      );
+    } catch {
+      return false;
+    }
+  };
 
-    // Signed as the key signs, and malleable signatures allowed, as atproto's own servers allow them in service auth.
-    verified =
-      header.alg === key.jwtAlg &&
-      (await verifySig(key, sig, signed, { allowMalleableSig: true }));
-  } catch {
-    verified = false;
-  }
-
-  if (!verified) {
+  // A key may have been rotated since the document was kept: read afresh once, as `verifySpaceToken` does.
+  if (!(await signedBy(false)) && !(await signedBy(true))) {
     throw unauthorized(
       named("BadJwt", "BadJwtSignature"),
       "the token's signature is not its issuer's"

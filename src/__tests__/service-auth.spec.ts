@@ -204,3 +204,60 @@ describe("service auth", () => {
     }
   );
 });
+
+/**
+ * The issuer's document is read from the directory, which a request waits on: asked at every request, it is most of what checking a caller costs. So a document read is kept a few minutes. But an account may rotate its key at any time, and a caller signing with the new one must not be refused for those minutes, nor a key that was never theirs taken because a document was kept.
+ */
+describe("the issuer's document, kept", () => {
+  const BOB = "did:plc:bobbbbbbbbbbbbbbbbbbbbbb";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("is asked of the directory once for many requests, again once their key is rotated, and takes no key but theirs", async () => {
+    let bob = await Secp256k1PrivateKeyExportable.createKeypair();
+    let published = await bob.exportPublicKey("multikey");
+    const directory = vi.fn<() => Promise<Response>>(async () =>
+      Response.json({
+        "@context": ["https://www.w3.org/ns/did/v1"],
+        id: BOB,
+        alsoKnownAs: ["at://bob.test"],
+        verificationMethod: [
+          {
+            id: `${BOB}#atproto`,
+            type: "Multikey",
+            controller: BOB,
+            publicKeyMultibase: published
+          }
+        ],
+        service: []
+      })
+    );
+    const asBob = async (key: Secp256k1PrivateKeyExportable): Promise<string> =>
+      caller(`Bearer ${await jwt(key, claims({ iss: BOB }))}`);
+
+    vi.stubGlobal("fetch", directory);
+
+    for (let request = 0; request < 5; request++) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one request after another, as a caller makes them
+      await expect(asBob(bob)).resolves.toBe(BOB);
+    }
+
+    expect(directory).toHaveBeenCalledOnce();
+
+    // Bob rotates his key: his first request with the new one reads his document afresh, once, and is taken.
+    bob = await Secp256k1PrivateKeyExportable.createKeypair();
+    published = await bob.exportPublicKey("multikey");
+
+    await expect(asBob(bob)).resolves.toBe(BOB);
+    await expect(asBob(bob)).resolves.toBe(BOB);
+    expect(directory).toHaveBeenCalledTimes(2);
+
+    // A key that is not his is refused, the fresh document read for it saying so all the same.
+    await expect(
+      asBob(await Secp256k1PrivateKeyExportable.createKeypair())
+    ).rejects.toMatchObject({ status: 401, error: "BadJwt" });
+    expect(directory).toHaveBeenCalledTimes(3);
+  });
+});

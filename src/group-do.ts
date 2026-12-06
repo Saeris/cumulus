@@ -2457,6 +2457,13 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** The group's `#atproto` key, as a `did:key`, while it is active here: what its space credentials and delegation tokens are signed with, for the Worker to check them by without asking the directory for the group's own document. */
+  async signingKey(): Promise<string | undefined> {
+    return this.#repo.account()?.status === "active"
+      ? (await this.#repo.signer()).exportPublicKey("did")
+      : undefined;
+  }
+
   /** A delegation token the group signs for one of its spaces, for a grant whose member reads it now: kept as the grant's, so what it buys ends with the grant or its member's reading. */
   async delegationToken(asked: {
     readonly member: string;

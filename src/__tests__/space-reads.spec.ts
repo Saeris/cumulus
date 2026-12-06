@@ -29,6 +29,8 @@ let bob: Account;
 let carol: Account;
 let dave: Account;
 let group: string;
+/** Every document the host asked the directory for, from its start. */
+const directory: string[] = [];
 
 /** The two spaces every group keeps, as far as these readers read them: declared, as the reference's example app declares them. */
 const members = l.space("literal:self", "org.atgrp.members", [
@@ -212,6 +214,13 @@ describe("reading a group's spaces with a credential", () => {
       accounts: ["alice", "carol", "dave"],
       reference: ["bob"]
     });
+    sandbox.intercept = (request) => {
+      if (request.method === "GET") {
+        directory.push(request.url);
+      }
+
+      return undefined;
+    };
     alice = sandbox.accounts["alice"]!;
     bob = sandbox.accounts["bob"]!;
     carol = sandbox.accounts["carol"]!;
@@ -404,6 +413,7 @@ describe("reading a group's spaces with a credential", () => {
     }
   });
 
+  /** The delegation and the credential the group signs are checked by its own key, which its object holds: never by asking the directory for its document. */
   it("lets an app with a group token read as the group, by a delegation the group signs, as far as its member reads", async () => {
     const steward = await groupToken(sandbox, alice, group, membersOf(group));
     const delegated = await asGroup(
@@ -443,6 +453,13 @@ describe("reading a group's spaces with a credential", () => {
       policy: { $type: "org.atgrp.policy" }
     });
     expect(outputIssues("com.atproto.space.getSpace", policy.body)).toEqual([]);
+
+    // Nor anywhere since the group was made, in the reads before this one.
+    expect(
+      directory.filter((url) =>
+        decodeURIComponent(url).startsWith(`https://plc.directory/${group}`)
+      )
+    ).toEqual([]);
   });
 
   it("tells a syncer registered for the space of each change to its writer set, once it confirms it asked to be", async () => {
