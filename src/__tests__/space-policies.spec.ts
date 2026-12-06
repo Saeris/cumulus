@@ -22,7 +22,14 @@ import {
   type Answer,
   type Group
 } from "./spec/groups";
-import { mayRead, reader, readRecord, readRepo, writers } from "./spec/readers";
+import {
+  mayRead,
+  reader,
+  readRecord,
+  readRepo,
+  refusal,
+  writers
+} from "./spec/readers";
 
 /**
  * A group keeps spaces under atproto's own policies as well as its own, as Bluesky's reference host does from v0.14.0: so an app built for accounts' spaces works with a group, and a group keeps an inbox the way a person keeps theirs, under `com.atproto.memberspace.policy` with `publicWrite`, which accounts outside it write in and only its people read. Its roles count there only through the group, as far as their group-wide space permissions reach; the policy's own member list decides who writes, and who reads in their own name.
@@ -148,12 +155,7 @@ describe("a group's spaces under atproto's own policies", () => {
 
       return true;
     } catch (cause) {
-      const error: unknown =
-        typeof cause === "object" && cause !== null
-          ? Reflect.get(cause, "error")
-          : undefined;
-
-      return typeof error === "string" ? error : String(cause);
+      return refusal(cause);
     }
   };
 

@@ -2,6 +2,7 @@ import {
   P256PrivateKeyExportable,
   Secp256k1PrivateKeyExportable
 } from "@atcute/crypto";
+import type { Did } from "@atcute/lexicons/syntax";
 import { membersSpace as membersOf, type Account } from "@saeris/terrarium";
 import { SpaceReader } from "@atproto/lex-space";
 import { l } from "@atproto/lex-schema";
@@ -18,9 +19,10 @@ import {
   startSandbox,
   type Sandbox
 } from "./sandbox";
+import { allRecords, reader as atcuteReader, refusal } from "./spec/readers";
 
 /**
- * Reading a group's spaces as any reader does, with `@atproto/lex-space`'s own `SpaceReader` (the spaces beta's; the reference's example apps use it, naming the alpha's), not cumulus's code: a delegation token from the reader's own PDS (on either engine) or from the group, a credential bought with it from the group as the spaces' authority, each read signed with the credential's key, and each record and commit checked against the MAC the group computed with its KEM key. A non-member buys nothing; a public meta space is read signed out; a member put out has their credential revoked.
+ * Reading a group's spaces as any reader does, with two readers written apart, not cumulus's code: `@atproto/lex-space`'s own `SpaceReader` (the spaces beta's; the reference's example apps use it, naming the alpha's) and `@atcute/space-client`'s, which the rest of the tests read with: a delegation token from the reader's own PDS (on either engine) or from the group, a credential bought with it from the group as the spaces' authority, each read signed with the credential's key, and each record and commit checked against the MAC the group computed with its KEM key. A non-member buys nothing; a public meta space is read signed out; a member put out has their credential revoked. Each answer is read with both, and what each makes of it must agree: two readers hold the host to the wire, where one could share a mistake with it.
  */
 
 let sandbox: Sandbox;
@@ -105,6 +107,19 @@ const fromPds =
 /** The error names of what the host refused a reader, as it answered them. */
 const refusals: string[] = [];
 
+/** What the sandbox answers, each refusal's error name kept. */
+const recording: typeof fetch = async (input, init) => {
+  const response = await fetchInSandbox(input, init);
+
+  if (!response.ok) {
+    refusals.push(
+      String((await response.clone().json<{ error?: string }>()).error)
+    );
+  }
+
+  return response;
+};
+
 const reader = (
   space: typeof members | typeof meta,
   delegationTokenProvider?: (space: { toString(): string }) => Promise<string>
@@ -113,19 +128,20 @@ const reader = (
     space,
     { authority: group as `did:plc:${string}` },
     {
-      fetch: async (input, init) => {
-        const response = await fetchInSandbox(input, init);
-
-        if (!response.ok) {
-          refusals.push(
-            String((await response.clone().json<{ error?: string }>()).error)
-          );
-        }
-
-        return response;
-      },
+      fetch: recording,
       ...(delegationTokenProvider !== undefined && { delegationTokenProvider })
     }
+  );
+
+/** The space at `uri` read with `@atcute/space-client`'s reader, through the same sandbox. */
+const atcute = (
+  uri: string,
+  delegationTokenProvider?: (space: { toString(): string }) => Promise<string>
+) =>
+  atcuteReader(
+    { terrarium: { fetch: async (request) => recording(request) } },
+    uri,
+    delegationTokenProvider
   );
 
 const outputIssues = (nsid: string, body: unknown): string[] => {
@@ -269,6 +285,18 @@ describe("reading a group's spaces with a credential", () => {
         repo: group,
         space: membersOf(group)
       });
+
+      // The other reader makes the same of each answer.
+      const other = atcute(membersOf(group), fromPds(person));
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(
+        other.getRecord(group as Did, "org.atgrp.membership", dave.did)
+      ).resolves.toEqual({ uri: body.uri, cid: body.cid, value: body.value });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(other.getLatestCommit(group as Did)).resolves.toEqual(
+        commit.body.commit
+      );
     }
   });
 
@@ -307,6 +335,29 @@ describe("reading a group's spaces with a credential", () => {
     const pulled = await space.pullRepo({ repo: group as `did:plc:${string}` });
 
     expect(pulled.type).toBe("snapshot");
+
+    // The other reader finds the same records, each repo read whole and checked against its commit's MAC, and the same writers.
+    const other = atcute(membersOf(group), fromPds(alice));
+
+    expect(
+      (await allRecords(other))
+        .map(({ repo, collection, rkey }) => `${repo} ${collection}/${rkey}`)
+        .toSorted()
+    ).toEqual(
+      found
+        .map(({ repo, collection, rkey }) => `${repo} ${collection}/${rkey}`)
+        .toSorted()
+    );
+    expect(
+      (await other.getWriterSet()).writers.map(({ repo }) => repo).toSorted()
+    ).toEqual(
+      writers.body.repos
+        .map((repo) => ("repo" in repo ? repo.repo : ""))
+        .toSorted()
+    );
+    await expect(other.syncRepo(group as Did)).resolves.toMatchObject({
+      type: "snapshot"
+    });
   });
 
   it("gives someone outside the group no credential, as if there were no such space, and reads a public meta space signed out", async () => {
@@ -319,12 +370,24 @@ describe("reading a group's spaces with a credential", () => {
         }
       )
     ).rejects.toMatchObject({ error: "SpaceNotFound" });
+    await expect(
+      atcute(membersOf(group), fromPds(carol))
+        .getRecord(group as Did, "org.atgrp.membership", dave.did)
+        .catch(refusal)
+    ).resolves.toBe("SpaceNotFound");
 
     const about = await reader(meta).getRecord("org.atgrp.about", "self", {
       repo: group as `did:plc:${string}`
     });
 
     expect(about.body.value).toMatchObject({ displayName: "Readers" });
+    await expect(
+      atcute(`at:space/${group}/org.atgrp.meta/self`).getRecord(
+        group as Did,
+        "org.atgrp.about",
+        "self"
+      )
+    ).resolves.toMatchObject({ value: about.body.value });
   });
 
   it("serves a file the group's records in a public meta space reference to a reader signed out, as an app shows a public group's picture to anyone", async () => {
@@ -386,6 +449,19 @@ describe("reading a group's spaces with a credential", () => {
         cid: "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
       })
     ).rejects.toMatchObject({ error: "BlobNotFound" });
+
+    // The other reader checks the same bytes, and finds no such file.
+    const other = atcute(metaSpace);
+
+    await expect(
+      other.getBlob(group as Did, blob.ref.$link)
+    ).resolves.toMatchObject({ bytes: png });
+    await expect(
+      other.getBlob(
+        group as Did,
+        "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+      )
+    ).resolves.toBeNull();
   });
 
   it("reads a listRecords cursor as a record's URI in the repo asked, as a PDS reads one", async () => {
@@ -410,7 +486,21 @@ describe("reading a group's spaces with a credential", () => {
       await expect(space.listRecords({ repo, cursor })).rejects.toMatchObject({
         error: "InvalidCursor"
       });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(
+        atcute(membersOf(group), fromPds(alice))
+          .listRecords(repo, { cursor })
+          .catch(refusal)
+      ).resolves.toBe("InvalidCursor");
     }
+
+    // The other reader pages on the same cursor.
+    const other = atcute(membersOf(group), fromPds(alice));
+
+    await expect(other.listRecords(repo, { limit: 1 })).resolves.toEqual({
+      records: first.body.records,
+      cursor: next
+    });
   });
 
   /** The delegation and the credential the group signs are checked by its own key, which its object holds: never by asking the directory for its document. */
@@ -438,6 +528,20 @@ describe("reading a group's spaces with a credential", () => {
     );
 
     expect(body).toMatchObject({ value: { roles: ["member"] } });
+
+    // The other reader, with a delegation of its own, as each is spent once.
+    const again = await asGroup(
+      sandbox,
+      steward,
+      "com.atproto.space.getDelegationToken",
+      { params: { space: membersOf(group) } }
+    );
+
+    await expect(
+      atcute(membersOf(group), async () =>
+        String(again.body["token"])
+      ).getRecord(group as Did, "org.atgrp.membership", bob.did)
+    ).resolves.toEqual({ uri: body.uri, cid: body.cid, value: body.value });
 
     const policy = await asGroup(
       sandbox,
@@ -595,10 +699,12 @@ describe("reading a group's spaces with a credential", () => {
 
   it("revokes the credential of a member put out: the reader they had reads no more", async () => {
     const bobs = reader(members, fromPds(bob));
+    const others = atcute(membersOf(group), fromPds(bob));
 
     await bobs.getRecord("org.atgrp.membership", dave.did, {
       repo: group as `did:plc:${string}`
     });
+    await others.getRecord(group as Did, "org.atgrp.membership", dave.did);
     refusals.length = 0;
 
     const steward = await groupToken(sandbox, alice, group, membersOf(group));
@@ -621,6 +727,14 @@ describe("reading a group's spaces with a credential", () => {
       })
     ).rejects.toMatchObject({ error: "SpaceNotFound" });
     // Its credential is refused first; a new one it asks for is then refused too, as if there were no such space.
+    expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
+    refusals.length = 0;
+    // So is the other reader's.
+    await expect(
+      others
+        .getRecord(group as Did, "org.atgrp.membership", dave.did)
+        .catch(refusal)
+    ).resolves.toBe("SpaceNotFound");
     expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
   });
 

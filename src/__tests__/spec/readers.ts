@@ -1,62 +1,62 @@
 /**
- * A group's spaces read as any reader reads them, for the conformance tests and the host's own: with `@atproto/lex-space`'s own `SpaceReader` and a delegation from the reader's own PDS, or whatever credential a test gives it.
+ * A group's spaces read as any reader reads them, for the conformance tests and the host's own: with `@atcute/space-client`'s `SpaceReader` and a delegation from the reader's own PDS, or whatever credential a test gives it. (`../space-reads.spec.ts` reads the same answers with `@atproto/lex-space`'s reader too, so two readers written apart hold the host to the wire.)
  */
-import { l } from "@atproto/lex-schema";
-import { SpaceReader } from "@atproto/lex-space";
+import {
+  CompositeDidDocumentResolver,
+  PlcDidDocumentResolver,
+  WebDidDocumentResolver
+} from "@atcute/identity-resolver";
+import type { Did, Nsid, SpaceRef } from "@atcute/lexicons/syntax";
+import {
+  XrpcSpaceCredentialResolver,
+  type DelegationTokenProvider,
+  type SpaceCredential
+} from "@atcute/space-client/credentials";
+import {
+  SpaceReader,
+  type SpaceRecordListEntry
+} from "@atcute/space-client/reader";
 import type { Account } from "@saeris/terrarium";
 import type { HostReach } from "../sandbox";
 import { session } from "./groups";
 
-/** Every collection the conformance tests read in a group's spaces, and the tests of spaces under atproto's own policies (`../space-policies.spec.ts`), of any shape: the host's records are checked against the spec's lexicons, not here. */
-const COLLECTIONS = [
-  "org.atgrp.about",
-  "org.atgrp.config",
-  "org.atgrp.membership",
-  "org.atgrp.confirmation",
-  "org.atgrp.role",
-  "org.atgrp.rule",
-  "org.atgrp.labeler",
-  "org.atgrp.space",
-  "com.atproto.space.policy",
-  "com.atproto.label.record",
-  "org.atgrp.invite",
-  "com.example.forum.post",
-  "com.example.forum.settings",
-  "com.example.forum.pin",
-  "com.example.calendar.request",
-  "com.example.calendar.answer"
-] as const;
-
-const records = COLLECTIONS.map((collection) =>
-  l.record("any", collection, l.object({}))
-);
-
-type Nsid = `${string}.${string}.${string}`;
-type Did = `did:${string}:${string}`;
-
-/** A reader of the space at `uri`, signed in by `delegation` (anyone, signed out, without one), or reading with whatever credential `credentials` gives it. */
+/** A reader of the space at `uri`, signed in by `delegation` (anyone, signed out, without one), or reading with whatever credential `credential` gives it, everything it sends going through the sandbox (or whatever stands in for its `fetch`). */
 export const reader = (
-  sandbox: HostReach,
+  sandbox: { readonly terrarium: Pick<HostReach["terrarium"], "fetch"> },
   uri: string,
-  delegation?: (space: { toString(): string }) => Promise<string>,
-  credentials?: SpaceReader.Options["credentialProvider"]
-): SpaceReader =>
-  SpaceReader.openSpace(
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the space's type, as its URI names it
-    l.space("any", uri.split("/")[2] as Nsid, records),
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space's URI
-    uri as `at:space/${Did}/${Nsid}/${string}`,
-    {
-      fetch: async (input, init) =>
-        sandbox.terrarium.fetch(
-          input instanceof Request && init === undefined
-            ? input
-            : new Request(input, init)
-        ),
-      ...(delegation !== undefined && { delegationTokenProvider: delegation }),
-      ...(credentials !== undefined && { credentialProvider: credentials })
+  delegation?: DelegationTokenProvider,
+  credential?: () => Promise<SpaceCredential>
+): SpaceReader => {
+  const fetch: typeof globalThis.fetch = async (input, init) =>
+    sandbox.terrarium.fetch(
+      input instanceof Request && init === undefined
+        ? input
+        : new Request(input, init)
+    );
+  const didResolver = new CompositeDidDocumentResolver({
+    methods: {
+      plc: new PlcDidDocumentResolver({ fetch }),
+      web: new WebDidDocumentResolver({ fetch })
     }
-  );
+  });
+
+  return new SpaceReader({
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space's URI
+    space: uri as SpaceRef,
+    didResolver,
+    fetch,
+    credentialResolver:
+      credential === undefined
+        ? new XrpcSpaceCredentialResolver({
+            didResolver,
+            fetch,
+            ...(delegation !== undefined && {
+              delegationTokenProvider: delegation
+            })
+          })
+        : { resolve: credential }
+  });
+};
 
 /** Delegation tokens from `person`'s own PDS, for whatever space a reader asks. */
 export const fromPds =
@@ -94,14 +94,21 @@ export const readerFor = (
     person === undefined ? undefined : fromPds(sandbox, person)
   );
 
-/** The error a reader's request was refused with. */
-const refusal = (cause: unknown): string => {
-  const error: unknown =
-    typeof cause === "object" && cause !== null
-      ? Reflect.get(cause, "error")
-      : undefined;
+/** The error a host refused a reader's request with, however the reader carries it: on the response's error, or on the error that is its cause. */
+export const refusal = (cause: unknown): string => {
+  for (
+    let at: unknown = cause;
+    typeof at === "object" && at !== null;
+    at = Reflect.get(at, "cause")
+  ) {
+    const error: unknown = Reflect.get(at, "error");
 
-  return typeof error === "string" ? error : String(cause);
+    if (typeof error === "string") {
+      return error;
+    }
+  }
+
+  return String(cause);
 };
 
 /** Whether `person` (anyone, signed out, if left out) is given a credential to read the space at `uri`: `true`, or the error the host refused them with. */
@@ -127,24 +134,39 @@ export const readRecord = async (
   collection: string,
   rkey: string,
   person?: Account
-): Promise<Record<string, unknown> | undefined> => {
-  try {
-    const { body } = await readerFor(sandbox, uri, person).getRecord(
+): Promise<Record<string, unknown> | undefined> =>
+  (
+    await readerFor(sandbox, uri, person).getRecord(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
+      group as Did,
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an NSID
       collection as Nsid,
-      rkey,
+      rkey
+    )
+  )?.value;
+
+/** Every record of `repo` in the space `read` reads, as `listRecords` lists them, page by page. */
+export const listAll = async (
+  read: SpaceReader,
+  repo: string
+): Promise<SpaceRecordListEntry[]> => {
+  const found: SpaceRecordListEntry[] = [];
+  let cursor: string | undefined;
+
+  do {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- each page after the one before
+    const page = await read.listRecords(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
-      { repo: group as Did }
+      repo as Did,
+      cursor === undefined ? {} : { cursor }
     );
 
-    return body.value;
-  } catch (cause) {
-    if (refusal(cause) === "RecordNotFound") {
-      return undefined;
-    }
+    found.push(...page.records);
+    // A host answering the same cursor again is at its end.
+    cursor = page.cursor === cursor ? undefined : page.cursor;
+  } while (cursor !== undefined);
 
-    throw cause;
-  }
+  return found;
 };
 
 /** Every record of `repo` in the space at `uri`, as `person` reads them with a credential, by `collection/rkey`. */
@@ -153,17 +175,34 @@ export const readRepo = async (
   uri: string,
   repo: string,
   person?: Account
-): Promise<Map<string, Record<string, unknown>>> => {
-  const found = new Map<string, Record<string, unknown>>();
+): Promise<Map<string, Record<string, unknown>>> =>
+  new Map(
+    (await listAll(readerFor(sandbox, uri, person), repo)).map((record) => [
+      `${record.collection}/${record.rkey}`,
+      { ...record.value }
+    ])
+  );
 
-  for await (const record of readerFor(sandbox, uri, person).records({
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
-    repo: repo as Did
-  })) {
-    found.set(`${record.collection}/${record.rkey}`, { ...record.value });
-  }
+/** Every record of every repo in the writer set of the space `read` reads, each repo read whole and checked against its commit's MAC, as JSON. */
+export const allRecords = async (
+  read: SpaceReader
+): Promise<
+  { repo: string; collection: string; rkey: string; value: unknown }[]
+> => {
+  const { writers: set } = await read.getWriterSet();
+  const repos = await Promise.all(
+    set.map(async ({ repo }) => ({ repo, ...(await read.getRepo(repo)) }))
+  );
 
-  return found;
+  return repos.flatMap(({ repo, records }) =>
+    records.map(({ collection, rkey, value }) => ({
+      repo,
+      collection,
+      rkey,
+      // oxlint-disable-next-line unicorn/prefer-structured-clone -- not a clone: the round trip runs the links' and bytes' `toJSON`, which structuredClone doesn't, and makes JSON
+      value: JSON.parse(JSON.stringify(value)) as unknown
+    }))
+  );
 };
 
 /** The repos in the writer set of the space at `uri` now, as `person` lists it with a credential. */
@@ -171,12 +210,7 @@ export const writers = async (
   sandbox: HostReach,
   uri: string,
   person: Account
-): Promise<string[]> => {
-  const now = new Map<string, boolean>();
-
-  for await (const writer of readerFor(sandbox, uri, person).writers()) {
-    now.set(writer.repo, writer.$type === "com.atproto.space.defs#repoWrite");
-  }
-
-  return [...now].filter(([, written]) => written).map(([repo]) => repo);
-};
+): Promise<string[]> =>
+  (await readerFor(sandbox, uri, person).getWriterSet()).writers.map(
+    ({ repo }) => repo
+  );

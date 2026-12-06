@@ -23,7 +23,7 @@ import { readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /**
- * "Invites": an invite must reach someone not yet a member, who can't read the group's spaces, so the group writes it in a space of theirs, their inbox, at their own PDS, which its host tells of the write; the invitee's apps read it there with a credential from that PDS, and the group takes it back by deleting it. Each is shown with people on both PDS engines (Cirrus, and the reference `@atproto/pds`), their inboxes made as the spec has their apps make them, and read with `@atproto/lex-space`'s `SpaceReader`, the spaces beta's own client.
+ * "Invites": an invite must reach someone not yet a member, who can't read the group's spaces, so the group writes it in a space of theirs, their inbox, at their own PDS, which its host tells of the write; the invitee's apps read it there with a credential from that PDS, and the group takes it back by deleting it. Each is shown with people on both PDS engines (Cirrus, and the reference `@atproto/pds`), their inboxes made as the spec has their apps make them, and read with `@atcute/space-client`'s `SpaceReader`.
  */
 
 const INVITE = "org.atgrp.invite";

@@ -14,17 +14,17 @@ import {
 } from "@atcute/crypto";
 import { isDid, isNsid } from "@atcute/lexicons/syntax";
 import {
+  verifySpaceCredential,
+  type VerifiedSpaceCredential
+} from "@atcute/space/credential";
+import {
   COMMIT_MAC_PROFILE,
   isP256DidKey,
   parseMacRequest,
-  parseSpaceToken,
   RECORD_MAC_PROFILE,
-  SpaceError,
-  spaceHostAud,
-  verifyCredentialSig,
-  verifySpaceToken,
-  type MacProfile
-} from "@atproto/space";
+  type SpaceMacProfile
+} from "@atcute/space/mac";
+import { spaceHostAud, verifySpaceToken } from "@atcute/space/token";
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
@@ -76,7 +76,7 @@ export interface SpaceReadAnswer {
   readonly headers: Record<string, string>;
 }
 
-/** A DID, as `@atproto/space` types one: `text`, read as one. */
+/** A DID, as `@atcute/space` types one: `text`, read as one. */
 export const asDid = (text: string): `did:${string}:${string}` => {
   if (!isDid(text)) {
     throw invalid(`not a DID: ${text}`);
@@ -85,7 +85,7 @@ export const asDid = (text: string): `did:${string}:${string}` => {
   return text;
 };
 
-/** A space, as `@atproto/space` types one: `text`, read as one. */
+/** A space, as `@atcute/space` types one: `text`, read as one. */
 export const asSpace = (
   text: string
 ): `at:space/did:${string}:${string}/${string}.${string}.${string}/${string}` => {
@@ -145,18 +145,23 @@ const signingKey = async (
   return key.exportPublicKey("did");
 };
 
-/** A space token's refusal, named as `@atproto/space` names it. */
-const refused = (cause: unknown, status = 401, name?: string): unknown =>
-  cause instanceof SpaceError
-    ? new XrpcError(
-        status,
-        name ?? (Reflect.get(cause, "code") as string | undefined) ?? "BadJwt",
-        cause.message
-      )
-    : cause;
+/** A refusal of the spaces library's, named as it names it: each of its errors is a `Space…Error` (the classes themselves are exported from `@atcute/space`'s root alone), and a token's carries its `code`. */
+const refused = (cause: unknown, status = 401, name?: string): unknown => {
+  if (!(cause instanceof Error) || !/^Space\w*Error$/u.test(cause.name)) {
+    return cause;
+  }
+
+  const code: unknown = Reflect.get(cause, "code");
+
+  return new XrpcError(
+    status,
+    name ?? (typeof code === "string" ? code : "BadJwt"),
+    cause.message
+  );
+};
 
 /**
- * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to, for `audience` (the repo read, or the authority). Its space and `jti`: whether it was revoked is the group's object's to say.
+ * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked by `verifySpaceCredential`: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to; then for `audience` (the repo read, or the authority) and for `space`, here, as the host has always named those refusals. Its `jti`: whether it was revoked is the group's object's to say.
  */
 const credential = async (
   env: Env,
@@ -165,70 +170,25 @@ const credential = async (
   space: string,
   audience: string
 ): Promise<{ jti: string }> => {
-  const [scheme = "", jwt] = (headers.get("authorization") ?? "").split(" ");
-
-  if (
-    scheme.toLowerCase() !== "atproto-space-credential" ||
-    jwt === undefined
-  ) {
-    throw unauthorized("MissingJwt", "missing space credential");
-  }
-
-  let token: ReturnType<typeof parseSpaceToken<"credential">>;
+  let verified: VerifiedSpaceCredential;
 
   try {
-    token = parseSpaceToken("credential", jwt);
-  } catch (cause) {
-    throw refused(cause);
-  }
-
-  const issuedFor = spaceAt(token.payload.sub);
-
-  if (issuedFor === undefined) {
-    throw unauthorized("BadJwtSub", "space credential subject is not a space");
-  }
-
-  if (token.payload.iss !== issuedFor.authority) {
-    throw unauthorized(
-      "BadJwtIss",
-      "space credential issuer is not the space authority"
-    );
-  }
-
-  try {
-    await verifySpaceToken("credential", jwt, {
+    verified = await verifySpaceCredential(headers, {
+      audience: null,
       getSigningKey: async (iss, fresh) => signingKey(env, config, iss, fresh)
     });
   } catch (cause) {
     throw refused(cause);
   }
 
-  const asked = headers.get("atproto-space-audience");
-
-  if (asked === null || !isDid(asked)) {
-    throw unauthorized(
-      "BadSpaceSignature",
-      "missing or invalid space audience DID"
-    );
-  }
-
-  try {
-    await verifyCredentialSig(
-      Object.fromEntries(headers),
-      token.payload.cnf.kid
-    );
-  } catch (cause) {
-    throw refused(cause);
-  }
-
-  if (asked !== audience) {
+  if (verified.audience !== audience) {
     throw unauthorized(
       "BadSpaceAudience",
       "the space audience is not the repo asked for"
     );
   }
 
-  if (token.payload.sub !== space) {
+  if (verified.space !== space) {
     throw new XrpcError(
       400,
       "InvalidCredential",
@@ -236,11 +196,11 @@ const credential = async (
     );
   }
 
-  return { jti: token.payload.jti };
+  return { jti: verified.jti };
 };
 
 /** The MAC of `profile` the request's `Accept-Signature` asks for: every read that vouches for a record or a commit must ask for one. */
-const macOf = (headers: Headers, profile: MacProfile): MacAsked => {
+const macOf = (headers: Headers, profile: SpaceMacProfile): MacAsked => {
   let asked: MacAsked | undefined;
 
   try {
@@ -267,7 +227,7 @@ const macOf = (headers: Headers, profile: MacProfile): MacAsked => {
 const privately = (
   body: Response,
   headers: Record<string, string>,
-  profile?: MacProfile
+  profile?: SpaceMacProfile
 ): Response => {
   body.headers.set("cache-control", "private");
   body.headers.set("vary", "authorization, accept-signature");
@@ -322,7 +282,7 @@ export const spaceRead = async (
   const excludeValues = params["excludeValues"] === true;
   const json = async (
     read: Parameters<typeof object.spaceRead>[0],
-    profile?: MacProfile
+    profile?: SpaceMacProfile
   ): Promise<Response> => {
     const got = await answered<SpaceReadAnswer>(object.spaceRead(read));
 

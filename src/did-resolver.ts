@@ -66,7 +66,7 @@ const kept = new Map<
 >();
 
 /**
- * `did`'s document, to check what they signed by its keys: one read within the last few minutes if there is one, so a caller's every request doesn't ask the directory again, unless `fresh` asks for it read now. A key may have been rotated since a document was kept, so a signature that fails against a kept one is checked again against a fresh one, as `@atproto/space`'s `verifySpaceToken` asks with `forceRefresh`. A document read is kept for {@link KEPT_MS}, the last {@link KEPT_AT_MOST} of them; one that can't be read is not.
+ * `did`'s document, to check what they signed by its keys: one read within the last few minutes if there is one, so a caller's every request doesn't ask the directory again, unless `fresh` asks for it read now. A key may have been rotated since a document was kept, so a signature that fails against a kept one is checked again against a fresh one, as `@atcute/space`'s `verifySpaceToken` and `verifySpaceCredential` ask with `forceRefresh`. A document read is kept for {@link KEPT_MS}, the last {@link KEPT_AT_MOST} of them; one that can't be read is not.
  */
 export const signerDocument = async (
   plcUrl: string,

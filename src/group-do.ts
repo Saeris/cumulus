@@ -12,23 +12,23 @@ import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { defs, type Operation } from "@atcute/did-plc";
 import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
-import { P256Keypair } from "@atproto/crypto";
+import {
+  createCommitMacHeaders,
+  createRecordMacHeaders
+} from "@atcute/space/mac";
+import { readSpaceMeta, writeSpaceMeta } from "@atcute/space/meta";
+import {
+  readSpaceRepo,
+  serializeSpaceRecord,
+  writeSpaceRepoStream
+} from "@atcute/space/repo";
 import {
   CLOCK_SKEW_SEC,
-  createCommitMacHeaders,
   createDelegationToken,
-  createRecordMacHeaders,
   createSpaceCredential,
   parseSpaceToken,
-  readRepoStar,
-  readSpaceMetaStar,
-  serializeRecord,
-  SpaceError,
-  spaceHostAud,
-  writeRepoStar,
-  writeSpaceMetaStar
-} from "@atproto/space";
-import { commitToJson } from "@getcirrus/spaces";
+  spaceHostAud
+} from "@atcute/space/token";
 import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
@@ -1126,8 +1126,7 @@ export class GroupDO extends DurableObject<Env> {
       doc.services?.["atproto_pds"]?.endpoint === config.publicUrl &&
       keys["atproto"] ===
         (await (await this.#repo.signer()).exportPublicKey("did")) &&
-      keys["atproto_kem"] ===
-        (await P256Keypair.import(this.#repo.kemKey())).did()
+      keys["atproto_kem"] === (await this.#repo.kem()).did
     );
   }
 
@@ -1471,7 +1470,7 @@ export class GroupDO extends DurableObject<Env> {
 
     const chunks: Uint8Array[] = [];
 
-    for await (const chunk of writeRepoStar(
+    for await (const chunk of writeSpaceRepoStream(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
       { ver: 1, repo: group, space, rev: head.rev, data: head.data } as never,
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- records the host kept, by their paths
@@ -1570,9 +1569,7 @@ export class GroupDO extends DurableObject<Env> {
         scope,
         space
       );
-      const chunks: Uint8Array[] = [];
-
-      for await (const chunk of writeSpaceMetaStar({
+      return writeSpaceMeta({
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a space of the group's
         space: space as never,
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a policy the host kept, as JSON
@@ -1584,11 +1581,7 @@ export class GroupDO extends DurableObject<Env> {
         })),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- writers by their DIDs
         writers: writers as never
-      })) {
-        chunks.push(chunk);
-      }
-
-      return concat(chunks);
+      });
     });
   }
 
@@ -1820,10 +1813,10 @@ export class GroupDO extends DurableObject<Env> {
     return answer(async () =>
       this.#serially(async () => {
         this.#arriving();
-        let archive: Awaited<ReturnType<typeof readSpaceMetaStar>>;
+        let archive: Awaited<ReturnType<typeof readSpaceMeta>>;
 
         try {
-          archive = await readSpaceMetaStar([star]);
+          archive = await readSpaceMeta(star);
         } catch (cause) {
           throw new XrpcError(
             400,
@@ -1852,19 +1845,19 @@ export class GroupDO extends DurableObject<Env> {
         let commit: { repo: string; space: string; rev: string };
 
         try {
-          const repo = await readRepoStar([star]);
+          await using repo = await readSpaceRepo(star);
 
           commit = repo.commit;
 
           for await (const record of repo.records) {
-            // oxlint-disable-next-line eslint/no-await-in-loop -- each record encoded in turn, as the archive streams them
-            const encoded = await serializeRecord(
+            const encoded = serializeSpaceRecord(
               record.collection,
               record.rkey,
-              record.record
+              record.value
             );
+            const cid = CID.toString(encoded.cid);
 
-            if (encoded.cid.toString() !== record.cid.toString()) {
+            if (cid !== CID.toString(record.cid)) {
               throw invalid(
                 `${record.collection}/${record.rkey} is not canonical DRISL`
               );
@@ -1875,7 +1868,7 @@ export class GroupDO extends DurableObject<Env> {
             records.push({
               collection: record.collection,
               rkey: record.rkey,
-              cid: encoded.cid.toString(),
+              cid,
               bytes,
               value: decode(bytes)
             });
@@ -1888,9 +1881,7 @@ export class GroupDO extends DurableObject<Env> {
           throw new XrpcError(
             400,
             "InvalidRepoFile",
-            cause instanceof SpaceError || cause instanceof Error
-              ? cause.message
-              : String(cause)
+            cause instanceof Error ? cause.message : String(cause)
           );
         }
 
@@ -1961,7 +1952,7 @@ export class GroupDO extends DurableObject<Env> {
         alsoKnownAs: [`at://${account.handle}`],
         verificationMethods: {
           atproto: await (await this.#repo.signer()).exportPublicKey("did"),
-          atproto_kem: (await P256Keypair.import(this.#repo.kemKey())).did()
+          atproto_kem: (await this.#repo.kem()).did
         },
         services: {
           atproto_pds: {
@@ -2128,25 +2119,25 @@ export class GroupDO extends DurableObject<Env> {
     asked: MacAsked,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
-    const sharedSecret = await decapsulated(
-      await this.#repo.kem(),
-      asDid(asked.keyShare)
-    );
-    const params = { ...asked, keyShare: asDid(asked.keyShare), sharedSecret };
+    const params = {
+      ...asked,
+      secret: await decapsulated(await this.#repo.kem(), asked.keyShare)
+    };
 
-    return "uri" in vouched
-      ? createRecordMacHeaders(
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space, as the host wrote it
-          vouched.uri as never,
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a CID, which the MAC writes as its text
-          vouched.cid as never,
-          params
-        ).headers
-      : createCommitMacHeaders(
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
-          vouched.commit as never,
-          params
-        ).headers;
+    return (
+      "uri" in vouched
+        ? await createRecordMacHeaders(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space, as the host wrote it
+            vouched.uri as never,
+            vouched.cid,
+            params
+          )
+        : await createCommitMacHeaders(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
+            vouched.commit as never,
+            params
+          )
+    ).headers;
   }
 
   /**
@@ -2182,7 +2173,10 @@ export class GroupDO extends DurableObject<Env> {
           data: head.data
         };
 
-        return { json: commitToJson(made), commit: made };
+        return {
+          json: { ...made, data: { $bytes: toBase64(made.data) } },
+          commit: made
+        };
       };
 
       switch (asked.kind) {
@@ -2331,7 +2325,8 @@ export class GroupDO extends DurableObject<Env> {
    */
   async authorizeSync(asked: {
     readonly space: string;
-    readonly credentialKey: string;
+    /** A P-256 `did:key`, as the Worker checked it. */
+    readonly credentialKey: `did:key:${string}`;
     readonly delegation?:
       | {
           readonly iss: string;
@@ -2447,7 +2442,7 @@ export class GroupDO extends DurableObject<Env> {
       const credential = await createSpaceCredential({
         iss: asDid(group),
         sub: asSpace(space),
-        keyId: asDid(asked.credentialKey),
+        keyId: asked.credentialKey,
         keypair: await this.#repo.signer()
       });
       const { payload } = parseSpaceToken("credential", credential);
