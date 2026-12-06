@@ -1,22 +1,44 @@
 /**
- * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atproto/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
+ * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy, of a kind `src/space-policy.ts` names, and a memberspace's member list; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atproto/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
  *
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
 import { toBase64 } from "@atcute/multibase";
 import { LtHash, MAX_RECORD_SIZE } from "@atproto/space";
 import type { BlobRow } from "./blobs";
-import { spaceAt } from "./rbac";
+import { POLICY, spaceAt } from "./rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
 import { checkPath, encodeRecord, type Made, type Write } from "./repo/records";
+import { MEMBER, PERSONAL } from "./space-policy";
 import { blob, integer, text } from "./sql";
 import { invalid, XrpcError } from "./xrpc";
 
-export const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS space (
+/** The table of spaces, as `name`: each one's policy, as JSON, of one of the kinds `src/space-policy.ts` keeps, by its `$type`. */
+const spaceTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
     uri TEXT PRIMARY KEY,
-    policy TEXT NOT NULL,
+    policy TEXT NOT NULL CHECK (json_extract(policy, '$."$type"') IN ('${POLICY}', '${PERSONAL}', '${MEMBER}')),
     created_at TEXT NOT NULL
+  );
+`;
+
+/** The table of spaces as it was kept before its policies' kinds were checked, when every one was this host's own: made again as `spaceTable` has it. */
+const SPACE_KINDS = `
+  DROP TABLE IF EXISTS space_kinds;
+  ${spaceTable("space_kinds")}
+  INSERT INTO space_kinds (uri, policy, created_at) SELECT uri, policy, created_at FROM space;
+  DROP TABLE space;
+  ALTER TABLE space_kinds RENAME TO space;
+`;
+
+export const SCHEMA = `
+  ${spaceTable("space")}
+  CREATE TABLE IF NOT EXISTS space_member (
+    space TEXT NOT NULL,
+    did TEXT NOT NULL,
+    reads INTEGER NOT NULL CHECK (reads IN (0, 1)),
+    writes INTEGER NOT NULL CHECK (writes IN (0, 1)),
+    PRIMARY KEY (space, did)
   );
   CREATE TABLE IF NOT EXISTS space_repo (
     space TEXT PRIMARY KEY,
@@ -154,6 +176,13 @@ export interface SpaceOp {
   readonly bytes?: Uint8Array<ArrayBuffer>;
 }
 
+/** A member of a memberspace's list, and what it lets them do there. */
+export interface SpaceMember {
+  readonly did: string;
+  readonly read: boolean;
+  readonly write: boolean;
+}
+
 /** A request to join, waiting. */
 export interface JoinRequest {
   readonly seq: number;
@@ -182,6 +211,12 @@ const writerOf = (row: Record<string, SqlStorageValue>): Writer => ({
   removed: integer(row["removed"]) === 1
 });
 
+const memberOf = (row: Record<string, SqlStorageValue>): SpaceMember => ({
+  did: text(row["did"]),
+  read: integer(row["reads"]) === 1,
+  write: integer(row["writes"]) === 1
+});
+
 const joinRequest = (row: Record<string, SqlStorageValue>): JoinRequest => {
   const message = row["message"];
 
@@ -204,6 +239,16 @@ export class Spaces {
     this.#blobs = blobs;
     this.#changed = changed;
     sql.exec(SCHEMA);
+
+    const [space] = sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'space'"
+      )
+      .toArray();
+
+    if (!text(space?.["sql"]).includes("json_extract")) {
+      sql.exec(SPACE_KINDS);
+    }
   }
 
   /** The blob `cid`, uploaded here, whether or not a record references it yet. */
@@ -234,9 +279,10 @@ export class Spaces {
     );
   }
 
-  /** Ends the space at `uri`: its policy, the group's repo there with its ops, its writer set, and what its records held of blobs. */
+  /** Ends the space at `uri`: its policy and member list, the group's repo there with its ops, its writer set, and what its records held of blobs. */
   delete(uri: string): void {
     for (const table of [
+      "space_member",
       "space_repo",
       "space_record",
       "space_op",
@@ -258,6 +304,59 @@ export class Spaces {
     return row === undefined
       ? undefined
       : (JSON.parse(text(row["policy"])) as unknown);
+  }
+
+  /** What the member list of the memberspace at `space` lets `did` do there, if it names them. */
+  member(space: string, did: string): SpaceMember | undefined {
+    const [row] = this.#sql
+      .exec(
+        "SELECT did, reads, writes FROM space_member WHERE space = ? AND did = ?",
+        space,
+        did
+      )
+      .toArray();
+
+    return row === undefined ? undefined : memberOf(row);
+  }
+
+  /** A page of the member list of the memberspace at `space`, in DID order, those after `after`. */
+  members(space: string, after: string, limit: number): SpaceMember[] {
+    return this.#sql
+      .exec(
+        "SELECT did, reads, writes FROM space_member WHERE space = ? AND did > ? ORDER BY did LIMIT ?",
+        space,
+        after,
+        limit
+      )
+      .toArray()
+      .map(memberOf);
+  }
+
+  /** Puts `did` on the member list of the memberspace at `space`, or replaces what it let them do. */
+  putMember(space: string, did: string, read: boolean, write: boolean): void {
+    this.#sql.exec(
+      "INSERT OR REPLACE INTO space_member (space, did, reads, writes) VALUES (?, ?, ?, ?)",
+      space,
+      did,
+      read ? 1 : 0,
+      write ? 1 : 0
+    );
+  }
+
+  /** Takes `did` off the member list of the memberspace at `space`: whether they were on it. */
+  removeMember(space: string, did: string): boolean {
+    return (
+      this.#sql.exec(
+        "DELETE FROM space_member WHERE space = ? AND did = ?",
+        space,
+        did
+      ).rowsWritten > 0
+    );
+  }
+
+  /** Forgets the member list of the space at `space`, as a space put under another kind of policy does. */
+  removeMembers(space: string): void {
+    this.#sql.exec("DELETE FROM space_member WHERE space = ?", space);
   }
 
   /** Every space here, by URI. */
@@ -766,6 +865,7 @@ export class Spaces {
   forget(): void {
     for (const table of [
       "space",
+      "space_member",
       "space_repo",
       "space_record",
       "space_op",

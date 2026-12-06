@@ -96,7 +96,13 @@ import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
 import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
-import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
+import {
+  Spaces,
+  writerUpdate,
+  type Made,
+  type SpaceCommit,
+  type SpaceMember
+} from "./spaces";
 import {
   answer,
   answered,
@@ -395,7 +401,7 @@ export class GroupDO extends DurableObject<Env> {
     const reads = (grant: string, space: string): boolean => {
       const held = this.#grants.byId(grant, now);
 
-      return held !== undefined && this.#group.reads(space, held.member);
+      return held !== undefined && this.#group.memberReads(space, held.member);
     };
     const gone = this.#credentials
       .bought(now)
@@ -2380,7 +2386,8 @@ export class GroupDO extends DurableObject<Env> {
         if (grant !== undefined && may) {
           const held = this.#grants.byId(grant, at);
 
-          may = held !== undefined && this.#group.reads(space, held.member);
+          may =
+            held !== undefined && this.#group.memberReads(space, held.member);
         }
 
         if (!may) {
@@ -2482,7 +2489,7 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      if (!this.#group.reads(asked.space, asked.member)) {
+      if (!this.#group.memberReads(asked.space, asked.member)) {
         throw new XrpcError(403, "NotAuthorized", "you do not read this space");
       }
 
@@ -2518,13 +2525,68 @@ export class GroupDO extends DurableObject<Env> {
       }
 
       if (
-        !this.#group.reads(space, member) &&
+        !this.#group.memberReads(space, member) &&
         !this.#group.mayManage(space, member, "update")
       ) {
         throw new XrpcError(403, "NotAuthorized", "you do not read this space");
       }
 
       return { space, policy: this.#group.keptPolicy(space) };
+    });
+  }
+
+  /** Puts members on a memberspace's list, as `Group.putMembers` has it. */
+  async putMembers(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    members: readonly SpaceMember[]
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.putMembers(member, token, space, members);
+
+      return undefined;
+    });
+  }
+
+  /** Takes members off a memberspace's list, as `Group.removeMembers` has it. */
+  async removeMembers(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    dids: readonly string[]
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.removeMembers(member, token, space, dids);
+
+      return undefined;
+    });
+  }
+
+  /** A page of a memberspace's list, as `Group.listMembers` has it. */
+  listSpaceMembers(
+    member: string,
+    scope: string,
+    space: string,
+    cursor: string,
+    limit: number
+  ): Answer<ReturnType<Group["listMembers"]>> {
+    return answerNow(() =>
+      this.#group.listMembers(member, scope, space, cursor, limit)
+    );
+  }
+
+  /** Takes a repo out of a space's writer set, as `Group.removeWriter` has it. */
+  async removeWriter(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    repo: string
+  ): Promise<Answer<undefined>> {
+    return this.#changing(() => {
+      this.#group.removeWriter(member, token, space, repo);
+
+      return undefined;
     });
   }
 

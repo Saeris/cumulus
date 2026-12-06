@@ -6,6 +6,8 @@
 import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
 import { SpacePermission } from "@atproto/oauth-scopes";
+import * as valicon from "@saeris/valicon";
+import * as v from "valibot";
 import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
@@ -59,10 +61,20 @@ import {
   type SpaceAt
 } from "./scopes";
 import {
+  asJson,
+  keptAs,
+  MEMBER_RECORD,
+  normalized,
+  publishesMembers,
+  publishesPolicy,
+  type SpacePolicy
+} from "./space-policy";
+import {
   holdsAnything,
   type JoinRequest,
   type Made,
   type SpaceCommit,
+  type SpaceMember,
   type Spaces
 } from "./spaces";
 import {
@@ -121,6 +133,9 @@ export const ADMIN_PERMISSIONS = [
 ];
 
 const collection = (name: string): string => `${NS}.${name}`;
+
+/** A DID, as atproto's string format has it. */
+const DID = v.pipe(v.string(), valicon.did());
 
 /** A new group, as its founder asked for it, checked. */
 export interface NewGroup {
@@ -703,25 +718,102 @@ export class Group {
     return grants(this.records(membersSpace(group), collection("role")));
   }
 
-  /** The policy of the space at `uri`, if it is one here. */
+  /** The policy of the space at `uri`, if it is one here, as the group's roles hold it (`#view`). */
   policy(uri: string): Policy | undefined {
-    const kept = this.#spaces.policy(uri);
+    const kept = this.spacePolicy(uri);
     const at = spaceAt(uri);
 
     return kept === undefined || at === undefined
       ? undefined
-      : new Policy(kept, at);
+      : this.#view(kept, at);
+  }
+
+  /** The policy of the space at `uri`, if it is one here, as kept, by its kind. */
+  spacePolicy(uri: string): SpacePolicy | undefined {
+    const stored = this.#spaces.policy(uri);
+
+    return stored === undefined ? undefined : keptAs(stored);
+  }
+
+  /**
+   * `kept`, the policy of the space `at`, as the group's roles hold it, as the reference's `policy_view` has it: this host's own as it grants them; one of atproto's, which grants roles nothing of its own and is in no index, as each role's group-wide space permissions reach there, reading it if they reach that far and writing there in their own name never (its own rule says who does).
+   */
+  #view(kept: SpacePolicy, at: SpaceAt): Policy {
+    switch (kept.kind) {
+      case "group": {
+        return new Policy(kept.policy, at);
+      }
+      case "personal":
+      case "member": {
+        const granted = this.grants(at.authority);
+
+        return new Policy(
+          {
+            publicRead: kept.kind === "member" && kept.publicRead,
+            unlisted: true,
+            grants: granted.map(({ role }) => {
+              const permissions = heldBy(granted, [role]);
+
+              return {
+                role,
+                read: new Permissions(permissions, at.authority).space(
+                  at,
+                  undefined,
+                  "read"
+                ),
+                write: false,
+                permissions
+              };
+            })
+          },
+          at
+        );
+      }
+      default: {
+        throw new Error("a space's policy of no kind this host keeps");
+      }
+    }
   }
 
   // ── The group as its spaces' authority and repo host ───────────────
 
-  /** Whether `did` may read the space at `uri`: anyone, if it is public; the group always; else those its policy lets by their roles. */
+  /** Whether `did` may read the space at `uri` in their own name, as its policy has it: the group always; under this host's own, anyone if it is public, else those it lets by their roles; under a personalspace, nobody else; under a memberspace, anyone if it is public, else those its member list lets read. */
   reads(uri: string, did: string): boolean {
     const account = this.#repo.account();
 
+    if (account === undefined) {
+      return false;
+    }
+
+    if (did === account.did) {
+      return true;
+    }
+
+    const kept = this.spacePolicy(uri);
+
+    switch (kept?.kind) {
+      case undefined:
+      case "personal": {
+        return false;
+      }
+      case "group": {
+        return this.#reads(uri, this.roles(account.did, did));
+      }
+      case "member": {
+        return kept.publicRead || this.#spaces.member(uri, did)?.read === true;
+      }
+      default: {
+        throw new Error("a space's policy of no kind this host keeps");
+      }
+    }
+  }
+
+  /** Whether `member` reads the space at `uri` through the group, a session as the group or a group token: as their roles hold its policy (`policy`), so under atproto's policies as far as their roles' group-wide space permissions reach. */
+  memberReads(uri: string, member: string): boolean {
+    const account = this.#repo.account();
+
     return (
-      account !== undefined &&
-      (did === account.did || this.#reads(uri, this.roles(account.did, did)))
+      account !== undefined && this.#reads(uri, this.roles(account.did, member))
     );
   }
 
@@ -1089,14 +1181,38 @@ export class Group {
   /** Takes `member` out of the writer set of each of the group's spaces they may write in no more; with `all`, of each one. */
   #pruneWriter(group: string, member: string, all: boolean): void {
     for (const uri of this.#spaces.uris()) {
-      const policy = this.policy(uri);
+      const kept = this.spacePolicy(uri);
 
+      // Under atproto's policies the writer set changes only as they say, never with the group's roles.
       if (
         all ||
-        policy === undefined ||
-        !policy.writesOwn(this.roles(group, member))
+        kept === undefined ||
+        (kept.kind === "group" && !this.#takesWrites(group, uri, kept, member))
       ) {
         this.#spaces.removeWriter(uri, member);
+      }
+    }
+  }
+
+  /** Whether `did`, not the group, may be in the writer set of the group's space at `uri` under `kept`: under this host's own policy, by their roles; under a personalspace, never; under a memberspace, as its member list says, so one it lists without `write` is kept out even under `publicWrite`, and anyone it doesn't list under `publicWrite`. */
+  #takesWrites(
+    group: string,
+    uri: string,
+    kept: SpacePolicy,
+    did: string
+  ): boolean {
+    switch (kept.kind) {
+      case "group": {
+        return this.policy(uri)?.writesOwn(this.roles(group, did)) === true;
+      }
+      case "personal": {
+        return false;
+      }
+      case "member": {
+        return this.#spaces.member(uri, did)?.write ?? kept.publicWrite;
+      }
+      default: {
+        throw new Error("a space's policy of no kind this host keeps");
       }
     }
   }
@@ -1602,16 +1718,30 @@ export class Group {
   }
 
   /**
-   * Publishes `policy`, the policy of the group's space at `uri`, as the group's `com.atproto.space.policy/self` there, unless it is so already, and lists the space in the group's index, or takes it out, as the policy says: but for the meta and members spaces, which are never listed. The index is written by the host alone.
+   * Publishes `policy`, the policy of the group's space at `uri`, as the group's `com.atproto.space.policy/self` there, unless it is so already, or takes it back if it is not to be published (`publishesPolicy`), `alongside` in the same revision; and lists the space in the group's index, or takes it out, as the policy says: but for the meta and members spaces, which are never listed, and those under atproto's policies, which are in no index, as the reference has them. The index is written by the host alone.
    */
-  async #publish(group: string, uri: string, policy: unknown): Promise<void> {
+  async #publish(
+    group: string,
+    uri: string,
+    policy: SpacePolicy,
+    alongside: readonly Write[] = []
+  ): Promise<void> {
+    const published = this.#spaces.record(uri, PUBLISHED, "self") !== undefined;
+
     await this.#write(group, uri, [
-      {
-        action: "put",
-        collection: PUBLISHED,
-        rkey: "self",
-        value: { $type: PUBLISHED, policy }
-      }
+      ...(publishesPolicy(policy)
+        ? [
+            {
+              action: "put",
+              collection: PUBLISHED,
+              rkey: "self",
+              value: { $type: PUBLISHED, policy: asJson(policy) }
+            } as const
+          ]
+        : published
+          ? [{ action: "delete", collection: PUBLISHED, rkey: "self" } as const]
+          : []),
+      ...alongside
     ]);
 
     if (uri === metaSpace(group) || uri === membersSpace(group)) {
@@ -1619,7 +1749,8 @@ export class Group {
     }
 
     const entry = this.#entryOf(group, uri);
-    const unlisted = field(policy, "unlisted") === true;
+    const unlisted =
+      policy.kind !== "group" || field(policy.policy, "unlisted") === true;
 
     if (unlisted && entry !== undefined) {
       await this.#write(group, membersSpace(group), [
@@ -1643,13 +1774,10 @@ export class Group {
     }
   }
 
-  /** `policy`, as kept: of this host's kind (`UnsupportedPolicy`), as its lexicon describes it, one grant a role, each of a role the group has, and each permission a space permission. */
-  #checkedPolicy(group: string, policy: unknown): Record<string, JsonValue> {
+  /** `policy`, as kept: one of atproto's as `normalized` keeps it (`UnsupportedPolicy` for one this host keeps no space under); or this host's own, as its lexicon describes it, one grant a role, each of a role the group has, and each permission a space permission. */
+  #checkedPolicy(group: string, policy: unknown): SpacePolicy {
     if (field(policy, "$type") !== POLICY) {
-      throw bad(
-        "UnsupportedPolicy",
-        `a group's spaces are kept under ${POLICY}`
-      );
+      return normalized(policy);
     }
 
     checkRecord(POLICY, policy);
@@ -1683,11 +1811,11 @@ export class Group {
     }
 
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is a record
-    return policy as Record<string, JsonValue>;
+    return { kind: "group", policy: policy as Record<string, JsonValue> };
   }
 
   /**
-   * Makes a space of `spaceType` at `skey` (a new TID unless named) under `policy`, as `member` with a token whose `scope` holds `manage=create` there and roles that hold `space.create`: kept, its policy published in it, and listed in the group's index unless it is unlisted. Made whole or not at all. Its URI.
+   * Makes a space of `spaceType` at `skey` (a new TID unless named) under `policy`, this host's own or one of atproto's (`#checkedPolicy`), as `member` with a token whose `scope` holds `manage=create` there and roles that hold `space.create`: kept, its policy published in it as it says, and listed in the group's index unless it is unlisted or under one of atproto's. Made whole or not at all. Its URI.
    */
   async createSpace(
     member: string,
@@ -1730,7 +1858,7 @@ export class Group {
     const policy = this.#checkedPolicy(group, asked.policy);
 
     const logged = this.#transaction(() => {
-      this.#spaces.create(uri, policy);
+      this.#spaces.create(uri, asJson(policy));
 
       return this.#activity.log(
         member,
@@ -1765,7 +1893,7 @@ export class Group {
   }
 
   /**
-   * Puts the group's space at `uri` under `policy`, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, granting no more than they hold: published, listed or unlisted as it says, the group declared while anyone may read its meta space, and whoever may write there no more out of its writer set. Asked in atproto's order: the scope and the space's authority, the policy, whether the space is here, and then the member's roles, the host's own.
+   * Puts the group's space at `uri` under `policy`, this host's own or one of atproto's, as `member` with a token whose `scope` holds `manage=update` there and roles that may change it, granting no more than they hold: published, listed or unlisted as it says, the group declared while anyone may read its meta space, and, under this host's own, whoever may write there no more out of its writer set. Put under another kind of policy, it leaves its member list behind, as atproto's PDS has it; its members are published or taken back as it says. The meta and members spaces stay under this host's own. Asked in atproto's order: the scope and the space's authority, the policy, whether the space is here, and then the member's roles, the host's own.
    */
   async updateSpace(
     member: string,
@@ -1786,7 +1914,15 @@ export class Group {
       );
     }
 
-    const next = new Policy(policy, at);
+    // The group's own two spaces hold the group itself, under the host's own policy alone.
+    if (
+      (uri === metaSpace(group) || uri === membersSpace(group)) &&
+      policy.kind !== "group"
+    ) {
+      throw invalid(`the meta and members spaces are kept under ${POLICY}`);
+    }
+
+    const next = this.#view(policy, at);
     const kept = next.grants.find((grant) => grant.role === "member");
 
     // Every member holds `member`, which reads the members space and writes there in its own name; nobody else reads it.
@@ -1801,8 +1937,26 @@ export class Group {
     }
 
     escalates(group, this.roles(group, member), this.grants(group), now, next);
+
+    const before = this.spacePolicy(uri);
+    const changed = before?.kind !== policy.kind;
+    const publish = publishesMembers(policy) && !changed;
+    const members =
+      before !== undefined && publishesMembers(before) !== publish
+        ? this.#memberWrites(
+            uri,
+            this.#spaces.members(uri, "", Number.MAX_SAFE_INTEGER),
+            publish
+          )
+        : [];
+
     this.#transaction(() => {
-      this.#spaces.setPolicy(uri, policy);
+      this.#spaces.setPolicy(uri, asJson(policy));
+
+      if (changed) {
+        this.#spaces.removeMembers(uri);
+      }
+
       // Opened to anyone, closed to those its policy names, or changed otherwise, as the reference says it.
       this.#activity.log(
         member,
@@ -1811,7 +1965,7 @@ export class Group {
         Date.now()
       );
     });
-    await this.#publish(group, uri, policy);
+    await this.#publish(group, uri, policy, members);
 
     // The group is declared while anyone may read its face.
     if (uri === metaSpace(group)) {
@@ -1836,6 +1990,11 @@ export class Group {
       }
     }
 
+    // Under atproto's policies the writer set changes only as they say, never with the group's roles.
+    if (policy.kind !== "group") {
+      return;
+    }
+
     this.#transaction(() => {
       for (const writer of this.#spaces.writers(uri)) {
         if (
@@ -1845,6 +2004,211 @@ export class Group {
         ) {
           this.#spaces.removeWriter(uri, writer.did);
         }
+      }
+    });
+  }
+
+  /** The writes publishing each of `members` of the memberspace at `uri` as the group's `com.atproto.memberspace.member` there, at their DID, or, `publish` false, taking back each of them published. */
+  #memberWrites(
+    uri: string,
+    members: readonly SpaceMember[],
+    publish: boolean
+  ): Write[] {
+    return members.flatMap(({ did, read, write }): Write[] => {
+      const rkey = didRkey(did);
+
+      if (publish) {
+        return [
+          {
+            action: "put",
+            collection: MEMBER_RECORD,
+            rkey,
+            value: { $type: MEMBER_RECORD, read, write }
+          }
+        ];
+      }
+
+      return this.#spaces.record(uri, MEMBER_RECORD, rkey) === undefined
+        ? []
+        : [{ action: "delete", collection: MEMBER_RECORD, rkey }];
+    });
+  }
+
+  // ── A memberspace's member list, and a space's writer set ─────────
+
+  /** The group's memberspace at `uri` as kept, as `member` with a token whose `scope` holds `manage=update` there would change its member list, for roles that may change the space, as `updateSpace` asks: in atproto's order, the scope (`ScopeMissing`), the space's authority (`NotAuthorized`), whether it is here (`SpaceNotFound`), then the member's roles (`NotAuthorized`), and `PolicyMismatch` for a space under another policy, as the reference's `changing_members` has it. */
+  #changingMembers(
+    group: string,
+    member: string,
+    scope: string,
+    uri: string
+  ): Extract<SpacePolicy, { kind: "member" }> {
+    authorityOf(group, uri, scope, "update");
+    this.#own(group, uri);
+
+    if (!this.mayManage(uri, member, "update")) {
+      throw notAuthorized("no role of yours may change this space");
+    }
+
+    const kept = this.spacePolicy(uri);
+
+    if (kept?.kind !== "member") {
+      throw bad("PolicyMismatch", "the space is no memberspace");
+    }
+
+    return kept;
+  }
+
+  /** Puts each of `members` on the member list of the group's memberspace at `uri`, or replaces what it lets them do, the last of a DID given twice counting, as `com.atproto.memberspace.putMembers` asks, as `member` with a token: one let write no more leaves the writer set at once, and anyone else's place in it is left as it is. Published as the policy says. */
+  async putMembers(
+    member: string,
+    token: TokenWrite,
+    uri: string,
+    members: readonly SpaceMember[]
+  ): Promise<void> {
+    const group = this.#active();
+    const kept = this.#changingMembers(group, member, token.scope, uri);
+    const put = [...new Map(members.map((one) => [one.did, one])).values()];
+
+    this.#transaction(() => {
+      for (const { did, read, write } of put) {
+        this.#spaces.putMember(uri, did, read, write);
+
+        if (!write) {
+          this.#spaces.removeWriter(uri, did);
+        }
+      }
+
+      this.#activity.log(
+        member,
+        token.clientId,
+        `put members of space ${uri}`,
+        Date.now()
+      );
+    });
+
+    if (publishesMembers(kept)) {
+      await this.#write(group, uri, this.#memberWrites(uri, put, true));
+    }
+  }
+
+  /** Takes each of `dids` the member list of the group's memberspace at `uri` names off it and out of the writer set, as `com.atproto.memberspace.removeMembers` asks, as `member` with a token: any it doesn't name is left as it is. Each published taken back. */
+  async removeMembers(
+    member: string,
+    token: TokenWrite,
+    uri: string,
+    dids: readonly string[]
+  ): Promise<void> {
+    const group = this.#active();
+
+    this.#changingMembers(group, member, token.scope, uri);
+
+    const gone = this.#transaction(() => {
+      const out: SpaceMember[] = [];
+
+      for (const did of new Set(dids)) {
+        const was = this.#spaces.member(uri, did);
+
+        if (was !== undefined) {
+          this.#spaces.removeMember(uri, did);
+          this.#spaces.removeWriter(uri, did);
+          out.push(was);
+        }
+      }
+
+      this.#activity.log(
+        member,
+        token.clientId,
+        `removed members of space ${uri}`,
+        Date.now()
+      );
+
+      return out;
+    });
+
+    await this.#write(group, uri, this.#memberWrites(uri, gone, false));
+  }
+
+  /** A page of the member list of the group's memberspace at `uri`, those after `cursor` (a DID), in DID order, as `com.atproto.memberspace.listMembers` lists it, to a session `member` signed in, its scope `scope`, that reads the space, for a member who reads it or may change it, as `getSpace` asks; the cursor is the last member's DID on any page with one, as the reference has it. */
+  listMembers(
+    member: string,
+    scope: string,
+    uri: string,
+    cursor: string,
+    limit: number
+  ): { members: SpaceMember[]; cursor?: string } {
+    const group = this.#active();
+    const at = spaceAt(uri);
+
+    if (at === undefined) {
+      throw bad("SpaceNotFound", "the group has no such space");
+    }
+
+    if (
+      !new Permissions(scope.split(" "), group).space(
+        at,
+        undefined,
+        "read_self"
+      )
+    ) {
+      throw scopeMissing(`space:${at.spaceType}?action=read_self`);
+    }
+
+    if (at.authority !== group) {
+      throw new XrpcError(
+        400,
+        "NotAuthorized",
+        "the group is not this space's authority"
+      );
+    }
+
+    this.#own(group, uri);
+
+    if (
+      !this.memberReads(uri, member) &&
+      !this.mayManage(uri, member, "update")
+    ) {
+      throw notAuthorized("you do not read this space");
+    }
+
+    if (this.spacePolicy(uri)?.kind !== "member") {
+      throw bad("PolicyMismatch", "the space is no memberspace");
+    }
+
+    if (cursor !== "" && !v.is(DID, cursor)) {
+      throw bad("InvalidCursor", "the cursor is a member's DID");
+    }
+
+    const members = this.#spaces.members(uri, cursor, limit);
+    const last = members.at(-1);
+
+    return { members, ...(last !== undefined && { cursor: last.did }) };
+  }
+
+  /** Takes `repo` out of the writer set of the group's space at `uri`, as `com.atproto.space.removeWriter` asks, as `member` with a token whose `scope` holds `manage=update` there and roles that may change the space, asked as `updateSpace` asks them: its syncers told. One not in the set changes nothing; one in it is in it again by its next write the policy lets in. */
+  removeWriter(
+    member: string,
+    token: TokenWrite,
+    uri: string,
+    repo: string
+  ): void {
+    const group = this.#active();
+
+    authorityOf(group, uri, token.scope, "update");
+    this.#own(group, uri);
+
+    if (!this.mayManage(uri, member, "update")) {
+      throw notAuthorized("no role of yours may change this space");
+    }
+
+    this.#transaction(() => {
+      if (this.#spaces.removeWriter(uri, repo)) {
+        this.#activity.log(
+          member,
+          token.clientId,
+          `removed writer ${repo} from space ${uri}`,
+          Date.now()
+        );
       }
     });
   }
@@ -1974,7 +2338,7 @@ export class Group {
     }
 
     return at.authority === group
-      ? this.reads(uri, member) || this.mayManage(uri, member, "update")
+      ? this.memberReads(uri, member) || this.mayManage(uri, member, "update")
       : isInbox(at) && this.#may(group, member, "invite");
   }
 
@@ -2672,7 +3036,7 @@ export class Group {
   // ── The writer set ─────────────────────────────────────────────────
 
   /**
-   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space lets the repo write, unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
+   * A repo host says `repo` was written in the group's `space`, at `rev`, its digest `data`: kept in the space's writer set if the space's policy lets the repo write there (`#takesWrites`), unless it knows a later revision. A revision more than five minutes ahead of this clock is refused.
    */
   notifyRepoUpdate(
     space: string,
@@ -2681,7 +3045,7 @@ export class Group {
     data: Uint8Array
   ): void {
     const account = this.#repo.account();
-    const policy = this.policy(space);
+    const kept = this.spacePolicy(space);
 
     if (account === undefined) {
       throw bad("SpaceNotFound", "space not found");
@@ -2692,14 +3056,15 @@ export class Group {
       throw bad("FutureRev", "repoRev is in the future");
     }
 
-    if (policy === undefined) {
+    if (kept === undefined) {
       throw bad("SpaceNotFound", "space not found");
     }
 
     // Nothing writes in the spaces of a group switched off; the group itself always may.
     const may =
       account.status === "active" &&
-      (repo === account.did || policy.writesOwn(this.roles(account.did, repo)));
+      (repo === account.did ||
+        this.#takesWrites(account.did, space, kept, repo));
 
     if (!may) {
       throw forbidden("the repo may not write in this space");
@@ -3166,15 +3531,17 @@ export class Group {
         )
         .flatMap((uri) => {
           const at = spaceAt(uri);
-          const kept = this.#spaces.policy(uri);
+          const kept = this.spacePolicy(uri);
 
+          // Its policy only if it is the host's own, which the view's lexicon describes, as the reference shows it.
           return at === undefined || kept === undefined
             ? []
             : [
                 {
                   uri,
                   spaceType: at.spaceType,
-                  ...(this.#reads(uri, roles) && { policy: kept })
+                  ...(this.#reads(uri, roles) &&
+                    kept.kind === "group" && { policy: kept.policy })
                 }
               ];
         }),

@@ -80,6 +80,7 @@ import {
   signedIn,
   type Asking
 } from "./membership";
+import { changeMembers, listSpaceMembers } from "./memberspace";
 import {
   querySelfHistory,
   querySubjectHistory,
@@ -571,6 +572,14 @@ const queries: Readonly<Record<string, Method>> = {
     return c.json(await getSpace(c.env, config, c.req.raw.headers, params));
   },
 
+  "com.atproto.memberspace.listMembers": async (c, config) => {
+    const params = queryOf(c, "com.atproto.memberspace.listMembers");
+
+    return c.json(
+      await listSpaceMembers(c.env, config, c.req.raw.headers, params)
+    );
+  },
+
   "com.atproto.admin.getSubjectStatus": async (c, config) =>
     c.json(
       await getSubjectStatus(
@@ -914,6 +923,39 @@ const procedures: Readonly<Record<string, Method>> = {
         config,
         c.req.raw.headers,
         "com.atproto.space.deleteSpace",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.space.removeWriter": async (c, config) =>
+    c.json(
+      await manageSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.space.removeWriter",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.memberspace.putMembers": async (c, config) =>
+    c.json(
+      await changeMembers(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.memberspace.putMembers",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.memberspace.removeMembers": async (c, config) =>
+    c.json(
+      await changeMembers(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.memberspace.removeMembers",
         await input(c)
       )
     ),

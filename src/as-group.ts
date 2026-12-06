@@ -112,7 +112,7 @@ export const getSession = async (
   };
 };
 
-/** `com.atproto.space.createSpace`, `updateSpace` or `deleteSpace`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */
+/** `com.atproto.space.createSpace`, `updateSpace`, `deleteSpace` or `removeWriter`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */
 export const manageSpace = async (
   env: Env,
   config: Config,
@@ -120,7 +120,8 @@ export const manageSpace = async (
   nsid:
     | "com.atproto.space.createSpace"
     | "com.atproto.space.updateSpace"
-    | "com.atproto.space.deleteSpace",
+    | "com.atproto.space.deleteSpace"
+    | "com.atproto.space.removeWriter",
   body: unknown
 ): Promise<Record<string, unknown>> => {
   checkInput(nsid, body);
@@ -135,6 +136,7 @@ export const manageSpace = async (
     spaceType: string;
     skey?: string;
     policy: unknown;
+    repo: string;
   };
 
   if (nsid === "com.atproto.space.createSpace") {
@@ -152,7 +154,9 @@ export const manageSpace = async (
   await answered(
     nsid === "com.atproto.space.updateSpace"
       ? group.updateSpace(member, as, asked.space, asked.policy)
-      : group.deleteSpace(member, as, asked.space)
+      : nsid === "com.atproto.space.removeWriter"
+        ? group.removeWriter(member, as, asked.space, asked.repo)
+        : group.deleteSpace(member, as, asked.space)
   );
 
   // No output is declared: the route answers nothing.

@@ -178,11 +178,10 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.policy": {
     kind: "space policy",
     status: "implemented",
-    how: "every space of a group's is kept under one (src/spaces.ts), checked against its lexicon, its roles the group's and its permissions space permissions (src/group.ts #checkedPolicy); taken by com.atproto.space.createSpace and updateSpace and no other policy (UnsupportedPolicy); published in its space as com.atproto.space.policy/self; read by src/rbac.ts Policy at every read, write and writer-set change",
+    how: "the meta and members spaces are kept under one alone, and any other space of a group's that is made under one (src/spaces.ts), checked against its lexicon, its roles the group's and its permissions space permissions (src/group.ts #checkedPolicy); taken by com.atproto.space.createSpace and updateSpace beside atproto's baseline policies the host keeps (src/space-policy.ts), any other refused (UnsupportedPolicy); published in its space as com.atproto.space.policy/self; read by src/rbac.ts Policy at every read, write and writer-set change",
     evidence: [
       "spec.hosts-implement-policy",
       "spec.policy-not-layered",
-      "roles.every-space-has-policy",
       "roles.policy-update-and-publish",
       "glance.record-policy"
     ]
