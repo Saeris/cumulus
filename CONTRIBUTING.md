@@ -1,0 +1,65 @@
+# Contributing to Cumulus
+
+How to build Cumulus, run its tests and keep its vendored copies of the spec and the reference's examples in step. How the code is laid out is in [the architecture](./docs/architecture.md); what the host answers is in [What the host answers](./docs/api.md); how it is held to the spec is in [Conformance](./docs/conformance.md).
+
+The rules for any change, by a person or a coding agent, are in [`AGENTS.md`](./AGENTS.md): among them, keep a change to what it needs, match the code around it, make tests say why a behaviour matters, and soft-wrap markdown prose, comments and commit messages (one line per paragraph).
+
+## The toolchain
+
+It uses [Vite+](https://viteplus.dev) with Yarn 4, on Node 24 or newer.
+
+```bash
+yarn install
+yarn vp check        # format, lint and type check
+yarn vp test         # unit tests, and the host in a sandbox
+yarn test:examples   # the reference's two example apps, end to end (slow, in a browser)
+yarn test:all        # both
+yarn build           # bundle it as `wrangler deploy` does, into dist/
+```
+
+On Windows, run Vitest from a path with an upper-case drive letter (`C:/...`).
+
+The tests that drive a browser need Playwright's Chromium, which `playwright-core` doesn't bring: `yarn playwright-core install --only-shell chromium` installs it.
+
+## How the tests work
+
+The integration tests bundle the Worker with Wrangler and run it under Miniflare on the real `workerd`, with [Terrarium](https://github.com/Saeris/terrarium) as its network: an in-process PLC directory, real PDSes on both of its engines (Cirrus, and the reference `@atproto/pds`), both on the atproto spaces public beta, and nothing reaching the internet. A founder's own PDS signs the service auth, the sandbox's directory checks the genesis operation, a group's repo is verified with `@atcute/repo` and, independently, `@atproto/repo`, and each firehose commit is undone with `@atcute/mst` from its own blocks back to the repo before it. Members join, write their confirmations from their own PDS on either engine, and are admitted, given roles and put out by a steward's app with a group token, as Terrarium's own helpers do it; every answer is checked against its method's lexicon, and every record of the group's own against the spec's. The spaces are read with `@atcute/space-client`'s `SpaceReader`, with delegations from members' PDSes and from the group, each record and commit checked against the group's MAC; `src/__tests__/space-reads.spec.ts` reads each answer with `@atproto/lex-space`'s own (the spaces beta's) as well, and holds the two readers to the same result. An app signs in as a group with atproto's own OAuth client (`@atproto/oauth-client-node`, the spaces beta's, as the reference's `read-a-group` example does), public and confidential, while the member signs in at their own PDS in Playwright's Chromium through Terrarium's `route` and `signIn`.
+
+A test-only entry (`src/__tests__/flaky-host.ts`) makes the hand-over to the host fail, to test that the alarm hands it over again. Another (`src/__tests__/alarm-host.ts`) runs a group's alarm when a test asks, as `alarm` is not callable over RPC. A test that fails prints, beside its own error, what its sandbox saw go wrong while it ran: the requests refused or failed, and what crashed or wrote to stderr (Terrarium's `evidence`, in `src/__tests__/evidence.ts`).
+
+Most of the suite mounts the host itself (`src/__tests__/sandbox.ts`), with settings of its own. `src/__tests__/worker-host.spec.ts` runs the built bundle as Terrarium runs a group host that is a Worker (`groupHost.worker`, as the [README](./README.md#-getting-started) shows): Vitest's global setup builds the bundle once per run, as `yarn build` does, and Terrarium's own helpers make groups on it with roles and members, join them under each policy, admit and confirm. A group moving between hosts is shown between two such hosts in one sandbox (`groupHost` as a list, from Terrarium 0.9.0), each with keys and storage of its own, driven over the sandbox's network as a migration tool drives a move (`src/__tests__/spec/migration.spec.ts`, with `src/__tests__/moving.ts` as the tool); and between one of them and this suite's own host, whose settings it chooses (`src/__tests__/arrival.spec.ts`).
+
+The conformance tests, one file per section of the spec, are in `src/__tests__/spec`; [Conformance](./docs/conformance.md#what-the-guards-catch) says what they and the registers beside them check. A change to what the host does should leave `spec/claims.ts`, `spec/coverage.ts` and `spec/flows.ts` saying what is true: the suite fails until they do, and until the numbers in `docs/conformance.md` match them.
+
+## The official examples, end to end
+
+The reference host's two example apps, `read-a-group` and `join-a-group`, are kept in `examples/upstream` byte for byte as its repository has them at v0.9.0, under its licence (MIT OR Apache-2.0), locked by `examples/examples.lock.json` (the tag, its commit and each file's SHA-256) as `spec/upstream` is: `yarn examples:check [ref]` says what changed upstream, `yarn examples:sync <tag>` rewrites the copy and the lock, and the suite fails on any other change.
+
+`yarn test:examples` (`e2e/`) runs each `main.ts` as it is, in a Node process of its own, against the built bundle as a Terrarium sandbox's group host (`groupHost.worker`): the example's requests go to the sandbox through `@saeris/terrarium/register` and a control API the test serves, its lexicon code is generated by its own `npm run lex` from the spec's lexicons (and atproto's it names) laid out beside it under `.examples/`, and it runs on Cumulus's own installed packages, with nothing installed for it: the spaces beta's `@atproto/lex`, `lex-space` and `oauth-client-node`, where its `package.json` names the alpha's. Playwright's Chromium opens the link it prints and the person signs in at their own PDS with Terrarium's `signIn`. Each run's output is held to what the example's README says it prints, for groups seeded through the host's own methods (rules, roles, a second member and a waiting request; a group of each join policy, and invites), and each call `spec/flows.ts` lists for it is checked to have been made. These are kept out of `yarn vp test` as they are slow (about a minute together) and drive a browser; `yarn test:all` runs everything.
+
+## The reference console
+
+Cumulus has no console of its own, so in `read-a-group`, **the test stands in for the console** at `CONSOLE_URL` (`e2e/harness.ts`, `consoleStandIn`): it sends `/console/*` on to the host, as the reference's console does, so the admin signs in to the host at their own PDS through the console's address; and where the console would show its approval page, it approves the app's request for the group the app named by the host's own `getAuthorization` and `approveAuthorization` with the admin's cookie, and sends the browser back to the app. No page is drawn and no button pressed.
+
+With a build of the reference's console named by `CUMULUS_GROUP_CONSOLE` (its `web/build`, as Terrarium's own tests take `TERRARIUM_GROUP_CONSOLE`), `read-a-group` is also run through the real console's pages, with Terrarium's `signInAsGroup`, and a plain member opens their group's page in it (`src/__tests__/console-pages.spec.ts`), which asks the reference's own methods of every member (the methods the console asks are held there without it too); and an admin gives the group an avatar on its settings page and saves its profile there, the avatar kept and drawn, and opens the group's apps page, which draws the grants acting as the group and what they did, and revokes an app there.
+
+To build the console, check out the reference at v0.8.0 outside this repository and build it as its Dockerfile does, then name its `web/build` (with `web/package.json` beside it, so Node loads it as ES modules):
+
+```bash
+git clone --depth 1 --branch v0.8.0 https://github.com/bluesky-social/group-host.git
+cd group-host/web && npm ci && npm run build
+```
+
+Keep it outside the checkout: Vitest, the type check and the linter would otherwise take it for Cumulus's own.
+
+## CI
+
+Each push to `main` and each pull request runs everything on GitHub's Ubuntu runners (`.github/workflows/ci.yml`): `vp check`, `yarn build`, then `yarn test:all` with the reference's console, so no test is skipped, in about four minutes. What a Terrarium sandbox needed there, for anyone running one in CI: Playwright's Chromium installed with its system libraries (`yarn playwright-core install --with-deps --only-shell chromium`); a distribution with glibc 2.33 or newer, which the reference PDS's `better-sqlite3` prebuild and the type-aware linter in `vp check` need (Ubuntu 24.04 has it, 20.04 hasn't); `npm` on the path, for the examples' own `npm run lex`; and no secrets. The console is built as the reference's Dockerfile builds it (`npm ci` and `npm run build` in `web/` at v0.8.0, a few seconds), outside the checkout, and kept by its tag: `CUMULUS_GROUP_CONSOLE` names its `web/build`. The sandboxes keep nothing on disk, so a failed run keeps Vitest's JUnit report (`test-report`), each failure with its output and its sandbox's evidence.
+
+## Keeping the spec in step
+
+`spec/upstream` is the spec repository at one commit, locked by `spec/spec.lock.json`. `yarn spec:check [ref]` lists what changed upstream, and `yarn spec:sync <commit>` rewrites the copy and the lock; [Conformance](./docs/conformance.md#what-is-pinned) says how to read a change before taking it.
+
+## Releases
+
+There are none yet. `@saeris/cumulus` is private, at version 0.0.0, and nothing publishes it: it is a Worker to deploy, not a package to install, and it hasn't been deployed (see the [README](./README.md#-status)).

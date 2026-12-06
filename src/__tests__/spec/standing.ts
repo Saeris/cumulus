@@ -1,11 +1,11 @@
 /**
- * Where cumulus stands against the spec, as the README's Conformance section says it, written from the registers alone (`spec/coverage.ts`, `spec/claims.ts`, `spec/flows.ts`), so the README's numbers are the registers' and `readme.spec.ts` fails once they no longer are.
+ * Where cumulus stands against the spec, as `docs/conformance.md` says it, written from the registers alone (`spec/coverage.ts`, `spec/claims.ts`, `spec/flows.ts`), so the document's numbers are the registers' and `readme.spec.ts` fails once they no longer are.
  */
 import { claims } from "../../../spec/claims";
 import { coverage, type Kind } from "../../../spec/coverage";
 import { flows } from "../../../spec/flows";
 
-/** Each kind, as the README counts it: singular and plural. */
+/** Each kind, as `docs/conformance.md` counts it: singular and plural. */
 const KINDS: readonly (readonly [Kind, string, string])[] = [
   ["space type", "space type", "space types"],
   ["record", "record", "records"],
@@ -69,6 +69,6 @@ export const standing = (): string => {
     lexicons.join("\n"),
     `Of ${String(claims.length)} claims, ${String(host.length)} bind the host, ${String(claims.filter(({ binds }) => binds === "app").length)} apps and ${String(claims.filter(({ binds }) => binds === "pds").length)} members' PDSes. Of the host's, ${String(verified.length)} are verified and ${String(host.length - verified.length)} pending, ${String(failing.length)} of which the host fails: it has what the claim is about but does otherwise, and \`fails\` says what it does instead and the evidence. At ${String(claims.filter(({ differs }) => differs !== undefined).length)} the reference host differs from the spec. By section:`,
     bySection.join("\n"),
-    `Of the examples' ${String(steps.length)} calls, ${String(ready.length)} are ones the register says cumulus answers already; the rest wait on what each step's \`needs\` names.`
+    `Of the examples' ${String(steps.length)} calls, ${String(ready.length)} are ones the register says Cumulus answers already; the rest wait on what each step's \`needs\` names.`
   ].join("\n\n");
 };
