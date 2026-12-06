@@ -2189,7 +2189,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2239,48 +2239,53 @@ export class GroupDO extends DurableObject<Env> {
         }
       }
 
-      const policy = this.#group.policy(space);
-
-      if (policy === undefined) {
-        throw new XrpcError(400, "SpaceNotFound", "space not found");
-      }
-
       const user = delegation?.iss;
       const grant =
         delegation === undefined
           ? undefined
           : this.#credentials.delegationGrant(delegation.jti);
-      let may =
-        user === undefined
-          ? policy.publicRead
-          : user === group || this.#group.reads(space, user);
+      /** Refuses, at `at`, a user the space does not let read, as if there were no such space, the registration they ask for withdrawn; and a syncer one too many for it, unless it renews. Whether `notify` is still to confirm: one never registered. */
+      const decide = (at: number): boolean => {
+        const policy = this.#group.policy(space);
 
-      if (grant !== undefined && may) {
-        const held = this.#grants.byId(grant, now);
-
-        may = held !== undefined && this.#group.reads(space, held.member);
-      }
-
-      if (!may) {
-        if (notify !== undefined) {
-          this.#credentials.unregister(space, notify);
+        if (policy === undefined) {
+          throw new XrpcError(400, "SpaceNotFound", "space not found");
         }
 
-        throw new XrpcError(400, "SpaceNotFound", "space not found");
-      }
+        let may =
+          user === undefined
+            ? policy.publicRead
+            : user === group || this.#group.reads(space, user);
 
-      const registered =
-        notify === undefined
-          ? undefined
-          : this.#credentials.registeredUntil(space, notify);
+        if (grant !== undefined && may) {
+          const held = this.#grants.byId(grant, at);
 
-      // Renewed if it is active already; else within the space's limit, and confirmed, now or when it first registered, as the reference has it.
-      if (
-        notify !== undefined &&
-        (registered === undefined || registered <= now)
-      ) {
+          may = held !== undefined && this.#group.reads(space, held.member);
+        }
+
+        if (!may) {
+          if (notify !== undefined) {
+            this.#credentials.unregister(space, notify);
+          }
+
+          throw new XrpcError(400, "SpaceNotFound", "space not found");
+        }
+
+        const registered =
+          notify === undefined
+            ? undefined
+            : this.#credentials.registeredUntil(space, notify);
+
+        // Renewed if it is active already; else within the space's limit, and confirmed, now or when it first registered, as the reference has it.
         if (
-          this.#credentials.registrations(space, now) >= REGISTRATIONS_AT_MOST
+          notify === undefined ||
+          (registered !== undefined && registered > at)
+        ) {
+          return false;
+        }
+
+        if (
+          this.#credentials.registrations(space, at) >= REGISTRATIONS_AT_MOST
         ) {
           throw new XrpcError(
             400,
@@ -2289,13 +2294,15 @@ export class GroupDO extends DurableObject<Env> {
           );
         }
 
-        if (registered === undefined) {
-          await confirmRegistration(
-            space,
-            notify,
-            configFrom(this.env).publicUrl
-          );
-        }
+        return registered === undefined;
+      };
+
+      if (decide(now) && notify !== undefined) {
+        await confirmRegistration(
+          space,
+          notify,
+          configFrom(this.env).publicUrl
+        );
       }
 
       const credential = await createSpaceCredential({
@@ -2307,6 +2314,8 @@ export class GroupDO extends DurableObject<Env> {
       const { payload } = parseSpaceToken("credential", credential);
       const expiresAt = payload.exp * 1000;
 
+      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for an hour, and nothing would revoke it.
+      decide(Date.now());
       this.#credentials.issued(
         space,
         payload.jti,

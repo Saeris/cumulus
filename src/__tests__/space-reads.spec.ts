@@ -741,4 +741,71 @@ describe("reading a group's spaces with a credential", () => {
       unmount();
     }
   });
+
+  /**
+   * Asking a syncer's endpoint to confirm waits on a server its owner chose, up to ten seconds, which they may spend as they like. A member put out meanwhile reads the space no more: a credential issued to them after that wait would read it for an hour, and nothing would revoke it, as their credentials were revoked when they were put out. So whether they read it is asked again once the endpoint answers.
+   */
+  it("issues no credential to a member put out while their syncer's endpoint is asked to confirm", async () => {
+    const asked = Promise.withResolvers<undefined>();
+    const answer = Promise.withResolvers<undefined>();
+    const unmount = sandbox.terrarium.mount(
+      "late-syncer.test",
+      async (request) => {
+        const { challenge } = await request.json<{ challenge?: string }>();
+
+        // The endpoint answers when the test says.
+        asked.resolve(undefined);
+        await answer.promise;
+
+        return Response.json({ challenge });
+      }
+    );
+
+    try {
+      const authorizing = sandbox.fetch(
+        "/xrpc/com.atproto.space.authorizeSpaceSync",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            space: membersOf(group),
+            credentialKey: await (
+              await P256PrivateKeyExportable.createKeypair()
+            ).exportPublicKey("did"),
+            delegationToken: await fromPds(dave)(membersOf(group)),
+            notify: { endpoint: "https://late-syncer.test", token: "daves" }
+          })
+        }
+      );
+
+      await asked.promise;
+
+      // Dave is put out while his endpoint is being asked.
+      const steward = await groupToken(sandbox, alice, group, membersOf(group));
+
+      expect(
+        (
+          await asGroup(sandbox, steward, "com.atproto.space.deleteRecord", {
+            body: {
+              repo: group,
+              space: membersOf(group),
+              collection: "org.atgrp.membership",
+              rkey: dave.did
+            }
+          })
+        ).status
+      ).toBe(200);
+      answer.resolve(undefined);
+
+      const authorized = await authorizing;
+
+      expect(authorized.status).toBe(400);
+      await expect(authorized.json()).resolves.toMatchObject({
+        error: "SpaceNotFound"
+      });
+    } finally {
+      answer.resolve(undefined);
+      unmount();
+    }
+  });
 });
