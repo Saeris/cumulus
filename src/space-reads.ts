@@ -17,13 +17,14 @@ import {
   COMMIT_MAC_PROFILE,
   isP256DidKey,
   parseMacRequest,
-  parseSpaceToken,
   RECORD_MAC_PROFILE,
-  SpaceError,
+  type SpaceMacProfile
+} from "@atcute/space/mac";
+import {
+  parseSpaceToken,
   spaceHostAud,
   verifyCredentialSig,
-  verifySpaceToken,
-  type MacProfile
+  verifySpaceToken
 } from "@atproto/space";
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
@@ -145,15 +146,20 @@ const signingKey = async (
   return key.exportPublicKey("did");
 };
 
-/** A space token's refusal, named as `@atproto/space` names it. */
-const refused = (cause: unknown, status = 401, name?: string): unknown =>
-  cause instanceof SpaceError
-    ? new XrpcError(
-        status,
-        name ?? (Reflect.get(cause, "code") as string | undefined) ?? "BadJwt",
-        cause.message
-      )
-    : cause;
+/** A refusal of the spaces library's, named as it names it: each of its errors is a `Space…Error` (the classes themselves are exported from `@atcute/space`'s root alone), and a token's carries its `code`. */
+const refused = (cause: unknown, status = 401, name?: string): unknown => {
+  if (!(cause instanceof Error) || !/^Space\w*Error$/u.test(cause.name)) {
+    return cause;
+  }
+
+  const code: unknown = Reflect.get(cause, "code");
+
+  return new XrpcError(
+    status,
+    name ?? (typeof code === "string" ? code : "BadJwt"),
+    cause.message
+  );
+};
 
 /**
  * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to, for `audience` (the repo read, or the authority). Its space and `jti`: whether it was revoked is the group's object's to say.
@@ -240,7 +246,7 @@ const credential = async (
 };
 
 /** The MAC of `profile` the request's `Accept-Signature` asks for: every read that vouches for a record or a commit must ask for one. */
-const macOf = (headers: Headers, profile: MacProfile): MacAsked => {
+const macOf = (headers: Headers, profile: SpaceMacProfile): MacAsked => {
   let asked: MacAsked | undefined;
 
   try {
@@ -267,7 +273,7 @@ const macOf = (headers: Headers, profile: MacProfile): MacAsked => {
 const privately = (
   body: Response,
   headers: Record<string, string>,
-  profile?: MacProfile
+  profile?: SpaceMacProfile
 ): Response => {
   body.headers.set("cache-control", "private");
   body.headers.set("vary", "authorization, accept-signature");
@@ -322,7 +328,7 @@ export const spaceRead = async (
   const excludeValues = params["excludeValues"] === true;
   const json = async (
     read: Parameters<typeof object.spaceRead>[0],
-    profile?: MacProfile
+    profile?: SpaceMacProfile
   ): Promise<Response> => {
     const got = await answered<SpaceReadAnswer>(object.spaceRead(read));
 

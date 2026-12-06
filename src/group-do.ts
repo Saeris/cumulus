@@ -13,10 +13,12 @@ import { defs, type Operation } from "@atcute/did-plc";
 import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import {
-  CLOCK_SKEW_SEC,
   createCommitMacHeaders,
+  createRecordMacHeaders
+} from "@atcute/space/mac";
+import {
+  CLOCK_SKEW_SEC,
   createDelegationToken,
-  createRecordMacHeaders,
   createSpaceCredential,
   parseSpaceToken,
   readRepoStar,
@@ -2126,25 +2128,25 @@ export class GroupDO extends DurableObject<Env> {
     asked: MacAsked,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
-    const sharedSecret = await decapsulated(
-      await this.#repo.kem(),
-      asDid(asked.keyShare)
-    );
-    const params = { ...asked, keyShare: asDid(asked.keyShare), sharedSecret };
+    const params = {
+      ...asked,
+      secret: await decapsulated(await this.#repo.kem(), asked.keyShare)
+    };
 
-    return "uri" in vouched
-      ? createRecordMacHeaders(
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space, as the host wrote it
-          vouched.uri as never,
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a CID, which the MAC writes as its text
-          vouched.cid as never,
-          params
-        ).headers
-      : createCommitMacHeaders(
-          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
-          vouched.commit as never,
-          params
-        ).headers;
+    return (
+      "uri" in vouched
+        ? await createRecordMacHeaders(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space, as the host wrote it
+            vouched.uri as never,
+            vouched.cid,
+            params
+          )
+        : await createCommitMacHeaders(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit the host made
+            vouched.commit as never,
+            params
+          )
+    ).headers;
   }
 
   /**

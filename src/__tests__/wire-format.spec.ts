@@ -7,19 +7,21 @@ import {
   toBase64
 } from "@atcute/multibase";
 import { LtHash } from "@atcute/space/lthash";
+import {
+  COMMIT_MAC_PROFILE,
+  createCommitMacHeaders,
+  createRecordMacHeaders,
+  parseMacRequest,
+  RECORD_MAC_PROFILE
+} from "@atcute/space/mac";
 import { concat, encodeUtf8 } from "@atcute/uint8array";
 import { verifySignature } from "@atproto/crypto";
 import { toBase64 as lexBase64 } from "@atproto/lex-data";
 import {
-  COMMIT_MAC_PROFILE,
-  createCommitMacHeaders,
   createDelegationToken,
-  createRecordMacHeaders,
   createSpaceCredential,
-  parseMacRequest,
   readRepoStar,
   readSpaceMetaStar,
-  RECORD_MAC_PROFILE,
   serializeRecord,
   spaceHostAud,
   writeRepoStar,
@@ -300,12 +302,12 @@ describe("what the host puts on the wire for a space", () => {
       "3f35fc5537f61706695ee0e65ac641ae0faae53b5c3044ee849a213053103bac"
     );
     expect(
-      createRecordMacHeaders(
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a record's URI in a space
-        `${SPACE}/${GROUP}/com.example.forum.post/3mfhc5l2yxk2a` as never,
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a CID, which the MAC writes as its text
-        "bafyreiebueitgz5kq5eahz6ibgqyvkc4jmsllupvvkinpy7cuqn7n3bcde" as never,
-        { ...record, keyShare: KEY_SHARE, sharedSecret: secret }
+      (
+        await createRecordMacHeaders(
+          `${SPACE}/${GROUP}/com.example.forum.post/3mfhc5l2yxk2a`,
+          "bafyreiebueitgz5kq5eahz6ibgqyvkc4jmsllupvvkinpy7cuqn7n3bcde",
+          { ...record, secret }
+        )
       ).headers
     ).toEqual({
       "atproto-space-record": `uri="${SPACE}/${GROUP}/com.example.forum.post/3mfhc5l2yxk2a", cid="bafyreiebueitgz5kq5eahz6ibgqyvkc4jmsllupvvkinpy7cuqn7n3bcde"`,
@@ -319,16 +321,17 @@ describe("what the host puts on the wire for a space", () => {
     )!;
 
     expect(
-      createCommitMacHeaders(
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a commit, as the host makes it
-        {
-          ver: 1,
-          repo: GROUP,
-          space: SPACE,
-          rev: REV,
-          data: setHash(await records()).digestSync()
-        } as never,
-        { ...commit, keyShare: KEY_SHARE, sharedSecret: secret }
+      (
+        await createCommitMacHeaders(
+          {
+            ver: 1,
+            repo: GROUP,
+            space: SPACE,
+            rev: REV,
+            data: setHash(await records()).digestSync()
+          },
+          { ...commit, secret }
+        )
       ).headers
     ).toEqual({
       "atproto-space-commit": `ver=1, repo="${GROUP}", space="${SPACE}", rev="${REV}", data=:tojayhuibijm2N66VuyDDcjkN/RaJQ44E/M2nrrY+bM=:`,
