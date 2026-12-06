@@ -27,14 +27,14 @@ const holding = (
   rooms: readonly Room[],
   repo: readonly string[] = [],
   calls: readonly string[] = [],
-  account: readonly string[] = []
+  permissions: readonly string[] = []
 ): Holding => ({
   group: GROUP,
   actions: new Set(actions),
   calls: new Set(calls),
   repo,
   rooms,
-  account,
+  permissions,
   forHost: (aud) =>
     aud === "did:web:cumulus.test" || aud.startsWith("did:web:cumulus.test#")
 });
@@ -233,5 +233,80 @@ describe("narrowing what an app asks for to what the approving member holds", ()
       "repo:com.example.post"
     ]);
     expect(narrow(member, ["atproto", scope], sets)).toEqual(["atproto"]);
+  });
+
+  // An app built for accounts' spaces, as the chat app Colibri is, asks for them through its own permission set: were its space parts dropped, a group signed in to it could make no space and post in none, as the reference host found (v0.14.0).
+  it("gives another app's set its space parts as far as the roles reach, each judged as the same scope asked for alone", () => {
+    const scope = "include:social.colibri.permissionAccount";
+    const sets = new Map<string, OtherSet>([
+      [
+        scope,
+        {
+          type: "permission-set",
+          permissions: [
+            {
+              type: "permission",
+              resource: "space",
+              spaceType: "social.colibri.channel",
+              collection: ["social.colibri.message"],
+              action: ["read", "create"]
+            },
+            {
+              type: "permission",
+              resource: "space",
+              spaceType: "social.colibri.channel",
+              manage: ["create"]
+            },
+            {
+              type: "permission",
+              resource: "space",
+              spaceType: "social.colibri.channel",
+              action: ["read"]
+            }
+          ]
+        } as unknown as OtherSet
+      ]
+    ]);
+    // Roles that make spaces and write any collection of the group's spaces across it, as the admin role every group starts with does: the whole set, though the group has no channel yet.
+    const founder = holding(
+      ["space.create"],
+      [],
+      [],
+      [],
+      ["space:*?collection=*", "space:*?manage=create&manage=delete"]
+    );
+
+    expect(narrow(founder, ["atproto", scope], sets)).toEqual([
+      "atproto",
+      scope
+    ]);
+    // A plain member writes nowhere and makes nothing: only the part that reads, which each credential asks of the space again.
+    expect(narrow(member, ["atproto", scope], sets)).toEqual([
+      "atproto",
+      "space:social.colibri.channel?action=read"
+    ]);
+  });
+
+  it("gives a scope that writes in a space of a type the group has none of yet only to roles whose own permissions across the group hold it", () => {
+    const asked = [
+      "atproto",
+      "space:com.example.forum?collection=com.example.post&action=create",
+      "space:com.example.forum?action=read",
+      "blob:image/*"
+    ];
+    const writer = holding([], [], [], [], ["space:*?collection=*"]);
+    const labeller = holding(
+      [],
+      [],
+      [],
+      [],
+      ["space:*?collection=com.atproto.label.record"]
+    );
+
+    expect(narrow(writer, asked, none)).toEqual(asked);
+    expect(narrow(labeller, asked, none)).toEqual([
+      "atproto",
+      "space:com.example.forum?action=read"
+    ]);
   });
 });
