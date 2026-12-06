@@ -1,6 +1,6 @@
 # What the host answers
 
-Every route and XRPC method cumulus answers, who may call it, and what it does. It is a reference: for what a group can do in plain terms, read the [README](../README.md#-features); for how the host is built, [the architecture](./architecture.md); for where it differs from the spec and from Bluesky's reference host, and what it doesn't answer yet, [conformance](./conformance.md).
+Every route and XRPC method Cumulus answers, who may call it, and what it does. It is a reference: for what a group can do in plain terms, read the [README](../README.md#-features); for how the host is built, [the architecture](./architecture.md); for where it differs from the spec and from Bluesky's reference host, and what it doesn't answer yet, [conformance](./conformance.md).
 
 Methods are named by their NSID, and a list of methods after the first names the rest by their last part, in the same namespace. Who may call a method is said in the terms below:
 

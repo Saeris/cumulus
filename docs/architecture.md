@@ -1,6 +1,6 @@
-# How cumulus is built
+# How Cumulus is built
 
-This is for someone about to read or change cumulus's code: what runs where, what each Durable Object keeps, how a commit reaches the firehose without being lost or sent twice, and how a member's roles decide what they and their apps may do. What the host does is in the [README](../README.md); every route it answers, with who may call it, is in [What the host answers](./api.md); where it stands against the spec is in [Conformance](./conformance.md); how to run the tests is in [Contributing](../CONTRIBUTING.md).
+This is for someone about to read or change Cumulus's code: what runs where, what each Durable Object keeps, how a commit reaches the firehose without being lost or sent twice, and how a member's roles decide what they and their apps may do. What the host does is in the [README](../README.md); every route it answers, with who may call it, is in [What the host answers](./api.md); where it stands against the spec is in [Conformance](./conformance.md); how to run the tests is in [Contributing](../CONTRIBUTING.md).
 
 ## The Worker and its bindings
 

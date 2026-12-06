@@ -10,7 +10,7 @@ A group host for [Atmosphere Groups][spec] that runs on Cloudflare Workers and D
 
 ---
 
-In [Atmosphere Groups][spec] (`org.atgrp`), a group is an atproto account of its own, with its own `did:plc` and repo, held by a **group host**: the server that is the group's PDS, the authority for its spaces (sets of records, each under a policy saying who may read and write there), its OAuth server, where an app signs in as the group, and its moderation service. cumulus is a group host on Cloudflare Workers and Durable Objects, as [Cirrus][cirrus] is a PDS that runs there. It aims to be wire-compatible with Bluesky's reference host, [`bluesky-social/group-host`][group-host]: the same routes, lexicons and error names, so the reference's console and clients work against it.
+In [Atmosphere Groups][spec] (`org.atgrp`), a group is an atproto account of its own, with its own `did:plc` and repo, held by a **group host**: the server that is the group's PDS, the authority for its spaces (sets of records, each under a policy saying who may read and write there), its OAuth server, where an app signs in as the group, and its moderation service. Cumulus is a group host on Cloudflare Workers and Durable Objects, as [Cirrus][cirrus] is a PDS that runs there. It aims to be wire-compatible with Bluesky's reference host, [`bluesky-social/group-host`][group-host]: the same routes, lexicons and error names, so the reference's console and clients work against it.
 
 It is for you if you want to run groups on Cloudflare, or to test an app built for Atmosphere Groups against a second host beside the reference.
 
@@ -18,9 +18,9 @@ It is for you if you want to run groups on Cloudflare, or to test an app built f
 
 It is early.
 
-**What is tested, and how.** What cumulus does is tested in a sandbox, never on the network: the built Worker runs under Miniflare on the real `workerd`, with [Terrarium][terrarium] as its network, a PLC directory in the same process and real PDSes on two engines (Cirrus and the reference `@atproto/pds`), and nothing reaching the internet. The suite makes groups, joins and writes in them as members' apps do, reads them as any reader does, runs the reference host's two example apps end to end as they are, and draws the reference's console against it; it holds the host to the spec's lexicons and to a register of every sentence in the spec that binds a host (see [Compatibility](#-compatibility)). CI runs all of it on each push to `main` and each pull request.
+**What is tested, and how.** What Cumulus does is tested in a sandbox, never on the network: the built Worker runs under Miniflare on the real `workerd`, with [Terrarium][terrarium] as its network, a PLC directory in the same process and real PDSes on two engines (Cirrus and the reference `@atproto/pds`), and nothing reaching the internet. The suite makes groups, joins and writes in them as members' apps do, reads them as any reader does, runs the reference host's two example apps end to end as they are, and draws the reference's console against it; it holds the host to the spec's lexicons and to a register of every sentence in the spec that binds a host (see [Compatibility](#-compatibility)). CI runs all of it on each push to `main` and each pull request.
 
-**What has never been done.** cumulus has not been deployed, nor run with `wrangler dev`, nor on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has run is as a sandbox's group host, which [Getting started](#-getting-started) shows.
+**What has never been done.** Cumulus has not been deployed, nor run with `wrangler dev`, nor on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has run is as a sandbox's group host, which [Getting started](#-getting-started) shows.
 
 > [!NOTE]
 >
@@ -71,7 +71,7 @@ await terrarium.dispose();
 
 Terrarium's helpers do what members' apps do, over the network: service auth from each person's own PDS, and a group token from the host for writing roles and memberships as the group. From there, point your app at the sandbox, as [Terrarium's README][terrarium] shows, and call the host as it would ([What the host answers](./docs/api.md) lists every method). With the reference's console (v0.8.0, built as [Contributing](./CONTRIBUTING.md#the-reference-console) shows) as its approval page, an app can sign in as a group through the console's pages, as Terrarium's `signInAsGroup` does.
 
-This is what cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terrarium's own Atmosphere Groups suite runs against it so too (with `TERRARIUM_GROUP_WORKER` set to that `worker` as JSON), an app signing in as a group through the console's own pages with `signInAsGroup` among it, and passes (from Terrarium 0.12.0, whose tests read a new group's roster as its founder: a plain member is shown only members who have confirmed, as cumulus holds its roster to the spec, where the reference lists everyone).
+This is what Cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terrarium's own Atmosphere Groups suite passes against it too, an app signing in as a group through the console's own pages among it; [Conformance](./docs/conformance.md) says where the two hosts differ.
 
 > [!WARNING]
 >
@@ -106,7 +106,7 @@ Each key is a secp256k1 private key as 64 hex digits. Under Terrarium, the sandb
 
 **Moving a group between hosts** uses atproto's standard account migration flow, as the spec has it: the old host's half is answered to a session as the group, the new host's to the session its `createAccount` gives the group arriving. A group can leave this host for another and arrive here from another, its spaces with it. See [Moving a group between hosts](./docs/api.md#moving-a-group-between-hosts) for every step, and [Known gaps](./docs/conformance.md#known-gaps) for what doesn't move.
 
-**The console.** cumulus has no console of its own: it works with the reference host's console, a separate web app at `CONSOLE_URL`, where people sign in at their own PDS, approve apps, and run their groups. The host answers the console's sign-in (`/console/*`) and the methods it asks as it draws its pages, those for what this host doesn't have answering what is true here. Some of its pages can't do everything here yet: it can't invite someone from a group's page, suggests nobody as someone types a handle, and shows no app logos.
+**The console.** Cumulus has no console of its own: it works with the reference host's console, a separate web app at `CONSOLE_URL`, where people sign in at their own PDS, approve apps, and run their groups. The host answers the console's sign-in (`/console/*`) and the methods it asks as it draws its pages, those for what this host doesn't have answering what is true here. Some of its pages can't do everything here yet: it can't invite someone from a group's page, suggests nobody as someone types a handle, and shows no app logos.
 
 **Relays.** `PDS_CRAWLERS` names relays the host asks to crawl it, every 20 minutes, as its groups' public repos are on its firehose (`com.atproto.sync.subscribeRepos`).
 
@@ -129,7 +129,7 @@ Nor are there yet rate limits on the host's methods, or pruning of the firehose'
 
 ## 🧭 Compatibility
 
-cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the reference host: the spec repository is vendored at a pinned commit, its 32 `org.atgrp.*` lexicons are the standard, and a register quotes every sentence of the spec that binds a host, an app or a member's PDS, each of the host's verified by a test or saying what it waits on. Toward [Bluesky's reference host][group-host] it keeps the same routes, lexicons and error names: its lexicons and example apps are those of the reference's v0.9.0, its spaces follow the reference's v0.14.0 in part (atproto's own space policies, and a group writing in other accounts' spaces), and its tests draw the reference's console at v0.8.0. Where it differs from either, and where it stands claim by claim, is in [Conformance](./docs/conformance.md).
+Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the reference host: the spec repository is vendored at a pinned commit, its 32 `org.atgrp.*` lexicons are the standard, and a register quotes every sentence of the spec that binds a host, an app or a member's PDS, each of the host's verified by a test or saying what it waits on. Toward [Bluesky's reference host][group-host] it keeps the same routes, lexicons and error names: its lexicons and example apps are those of the reference's v0.9.0, its spaces follow the reference's v0.14.0 in part (atproto's own space policies, and a group writing in other accounts' spaces), and its tests draw the reference's console at v0.8.0. Where it differs from either, and where it stands claim by claim, is in [Conformance](./docs/conformance.md).
 
 ## 📚 Documentation
 

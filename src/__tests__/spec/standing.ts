@@ -69,6 +69,6 @@ export const standing = (): string => {
     lexicons.join("\n"),
     `Of ${String(claims.length)} claims, ${String(host.length)} bind the host, ${String(claims.filter(({ binds }) => binds === "app").length)} apps and ${String(claims.filter(({ binds }) => binds === "pds").length)} members' PDSes. Of the host's, ${String(verified.length)} are verified and ${String(host.length - verified.length)} pending, ${String(failing.length)} of which the host fails: it has what the claim is about but does otherwise, and \`fails\` says what it does instead and the evidence. At ${String(claims.filter(({ differs }) => differs !== undefined).length)} the reference host differs from the spec. By section:`,
     bySection.join("\n"),
-    `Of the examples' ${String(steps.length)} calls, ${String(ready.length)} are ones the register says cumulus answers already; the rest wait on what each step's \`needs\` names.`
+    `Of the examples' ${String(steps.length)} calls, ${String(ready.length)} are ones the register says Cumulus answers already; the rest wait on what each step's \`needs\` names.`
   ].join("\n\n");
 };
