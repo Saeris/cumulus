@@ -2,9 +2,9 @@
  * The `org.atgrp.mod.*` methods, as the reference group host answers them (`moderation.rs`): a person's own (reporting, appealing and reading what the group did to them), by their service auth or the console's cookie, and a moderator's (reading the queue and a subject's history, and changing a subject), by a group account session whose scope holds the method's `rpc:` permission, as the spec has it, or, as the reference adds, a member's own service auth naming the group. Either way the member must hold the action the method asks (`mod.read`, `mod.resolve`), or their roles the method's `rpc:` permission, at that call. The queue itself is the group's object's (`src/moderation.ts`).
  */
 import { actorView } from "./did-resolver";
-import { groupObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { doing, groupAt, signedIn, text, type Asking } from "./membership";
+import { groupObject } from "./objects";
 import { answered, invalid, XrpcError } from "./xrpc";
 
 const NS = "org.atgrp.mod";

@@ -21,8 +21,6 @@ import {
   membersOf,
   membership,
   metaOf,
-  readRecord,
-  readRepo,
   recordIn,
   requestJoin,
   spaceOf,
@@ -31,6 +29,7 @@ import {
   type Answer,
   type Group
 } from "./groups";
+import { readRecord, readRepo } from "./readers";
 import { claim } from "./claim";
 
 /**

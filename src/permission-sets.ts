@@ -11,7 +11,7 @@ import {
 } from "@atcute/identity-resolver";
 import type { Nsid } from "@atcute/lexicons/syntax";
 import type { Config, Env } from "./config";
-import { hostObject } from "./groups";
+import { hostObject } from "./objects";
 import { otherInclude, type OtherSet } from "./scopes";
 
 /** Where a lexicon authority's `_lexicon` TXT record is read. */

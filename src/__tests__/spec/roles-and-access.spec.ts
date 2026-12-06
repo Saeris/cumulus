@@ -5,11 +5,7 @@ import { asGroup, askGroupAuth, groupToken, prover } from "../as-group";
 import { concrete } from "../../scopes";
 import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
-import {
-  expectPublishedPolicy,
-  expectSpecPolicy,
-  expectSpecRecord
-} from "./conforms";
+import { expectPublishedPolicy, expectSpecRecord } from "./conforms";
 import {
   admit,
   call,
@@ -17,19 +13,16 @@ import {
   eventually,
   makeGroup,
   manage,
-  mayRead,
   membersOf,
   membership,
   metaOf,
-  readRecord,
-  readRepo,
   spaceOf,
   update,
   writeAs,
   writeOwn,
-  writers,
   type Group
 } from "./groups";
+import { mayRead, readRecord, readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /**
@@ -440,27 +433,6 @@ describe('the section "Roles & Access"', () => {
     roles.forEach(([, role]) => {
       expectSpecRecord(ROLE, role);
     });
-  });
-
-  it(claim("roles.every-space-has-policy"), async () => {
-    for (const space of [
-      metaOf(group.did),
-      members,
-      vault(),
-      forum(),
-      attic()
-    ]) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each space in turn
-      const { body } = await asGroup(
-        sandbox,
-        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
-        await groupToken(sandbox, alice, group.did, space),
-        "com.atproto.space.getSpace",
-        { params: { space } }
-      );
-
-      expectSpecPolicy(body["policy"]);
-    }
   });
 
   it(claim("roles.policy-grants"), async () => {

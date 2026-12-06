@@ -1,13 +1,12 @@
 /**
  * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
-import { execFile } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
-import { promisify } from "node:util";
+import { dirname } from "node:path";
 import { decode, decodeFirst } from "@atcute/cbor";
-import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import {
   createTerrarium,
   serviceAuth as signedFor,
@@ -23,7 +22,9 @@ import {
   Response as WorkerResponse,
   type Request as WorkerRequest
 } from "miniflare";
-import { unstable_getMiniflareWorkerOptions } from "wrangler";
+import { inject } from "vite-plus/test";
+import { genesis } from "../plc";
+import { MAIN } from "./build";
 
 export const HOST = "cumulus.test";
 export const HOST_URL = `https://${HOST}`;
@@ -34,8 +35,6 @@ export const CONSOLE_HOST = "console.internal";
 export const CONSOLE_URL = `https://${CONSOLE_HOST}`;
 /** A relay the host is told to ask to crawl it: answered here, not by the sandbox. */
 export const RELAY = "https://relay.test";
-
-const run = promisify(execFile);
 
 /** Bytes through JSON, both ways, as the RPC Worker writes them. */
 const toJson = (_key: string, value: unknown): unknown =>
@@ -64,7 +63,6 @@ export default {
   }
 };
 `;
-const ROOT = resolvePath(import.meta.dirname, "../..");
 
 /** A group host as the tests reach it, through a sandbox: where it is, its DID (the audience of service auth for its methods), the domain its groups' handles are under, and the sandbox's accounts. This file's own host, or one of a Terrarium sandbox's (`terrariumHost`). */
 export interface HostReach {
@@ -106,8 +104,12 @@ export interface Sandbox extends HostReach {
   readonly signingKey: string;
   /** Every `requestCrawl` the host has sent the relay. */
   readonly crawls: unknown[];
-  /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. */
-  intercept: ((request: Request) => Response | undefined) | undefined;
+  /** While set, answers the host's requests it returns an answer for, before the sandbox does: a directory refusing, or failing. One it answers in time, a promise, holds the request until then: a directory that takes an operation when a test says. */
+  intercept:
+    | ((
+        request: Request
+      ) => Response | undefined | Promise<Response | undefined>)
+    | undefined;
   /** A method of one of the host's Durable Objects, called as the host's own code calls it, over RPC: the object `name` names in `namespace`. */
   call<T>(
     namespace: "GROUP" | "HOST",
@@ -127,53 +129,27 @@ export interface SandboxOptions {
   readonly founders?: readonly string[];
   /** Who runs the host (`HOST_ADMINS`), by name: nobody when left out. */
   readonly admins?: readonly string[];
-  /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another. */
+  /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another, which the global setup bundles (`build.ts`). */
   readonly entry?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
-  /** Variables of this host's beside those set here, such as `EXPERIMENTAL_GROUP_INBOXES`: none when left out. */
-  readonly vars?: Readonly<Record<string, string>>;
 }
-
-/** The Worker bundled as it deploys, from `main` if given, into a directory of its own. */
-const bundle = async (
-  main?: string
-): Promise<{ dir: string; entry: string }> => {
-  const dir = await mkdtemp(join(tmpdir(), "cumulus-"));
-
-  await run(
-    process.execPath,
-    [
-      join(ROOT, "node_modules/wrangler/bin/wrangler.js"),
-      "deploy",
-      ...(main === undefined ? [] : [join(ROOT, main)]),
-      "--dry-run",
-      "--config",
-      join(ROOT, "wrangler.jsonc"),
-      "--outdir",
-      dir
-    ],
-    { cwd: ROOT }
-  );
-
-  const entry = (await readdir(dir)).find((file) => file.endsWith(".js"));
-
-  if (entry === undefined) {
-    throw new Error("wrangler bundled nothing");
-  }
-
-  return { dir, entry };
-};
 
 export const startSandbox = async ({
   accounts: names,
   reference = [],
   founders,
   admins,
-  entry: main,
-  groupHost,
-  vars
+  entry = MAIN,
+  groupHost
 }: SandboxOptions): Promise<Sandbox> => {
+  // Bundled once per run, by the global setup.
+  const script = inject("bundles")[entry];
+
+  if (script === undefined) {
+    throw new Error(`${entry} is not an entry the global setup bundles`);
+  }
+
   const terrarium = await createTerrarium({ groupHost });
   const accounts: Record<string, Account> = {};
 
@@ -192,12 +168,9 @@ export const startSandbox = async ({
 
   const rotation = await Secp256k1PrivateKeyExportable.createKeypair();
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
-  const { dir, entry } = await bundle(main);
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
-  const {
-    workerOptions: { modulesRules: _rules, ...workerOptions }
-  } = unstable_getMiniflareWorkerOptions(join(ROOT, "wrangler.jsonc"));
+  const { modulesRules: _rules, ...workerOptions } = inject("workerOptions");
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
   const miniflare = new Miniflare(
     convertV4MiniflareOptions({
@@ -206,8 +179,8 @@ export const startSandbox = async ({
           ...workerOptions,
           name: "cumulus",
           modules: true,
-          modulesRoot: dir,
-          scriptPath: join(dir, entry),
+          modulesRoot: dirname(script),
+          scriptPath: script,
           bindings: {
             ...(workerOptions.bindings as Record<string, unknown> | undefined),
             PUBLIC_URL: HOST_URL,
@@ -224,7 +197,6 @@ export const startSandbox = async ({
                 .map((name) => accounts[name]?.did ?? name)
                 .join(",")
             }),
-            ...vars,
             PLC_ROTATION_KEY: await rotation.exportPrivateKey("rawHex"),
             SIGNING_KEY: await signing.exportPrivateKey("rawHex")
           },
@@ -239,7 +211,7 @@ export const startSandbox = async ({
               });
             }
 
-            const intercepted = hooks.intercept?.(
+            const intercepted = await hooks.intercept?.(
               new Request(request.url, { method: request.method })
             );
 
@@ -314,7 +286,6 @@ export const startSandbox = async ({
       unmountConsole();
       await miniflare.dispose();
       await terrarium.dispose();
-      await rm(dir, { recursive: true, force: true });
     }
   };
 };
@@ -336,6 +307,35 @@ export const serviceAuth = async (
   lxm: string,
   aud = host.did
 ): Promise<string> => signedFor(hostClient(host, aud), account, lxm);
+
+/** A `did:plc` the test holds the `#atproto` key of, published to the sandbox's directory with no PDS behind it: to sign as that account what no PDS would sign, as anyone holding their own key can. */
+export const ownIdentity = async (
+  host: HostReach
+): Promise<{ did: string; key: Secp256k1PrivateKeyExportable }> => {
+  const key = await Secp256k1PrivateKeyExportable.createKeypair();
+  const { did, operation } = await genesis({
+    signingKey: await key.exportPublicKey("did"),
+    kemKey: await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did"),
+    handle: "own.test",
+    pds: "https://own.test",
+    rotationKey: key
+  });
+  const published = await host.terrarium.fetch(
+    new Request(`https://plc.directory/${did}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(operation)
+    })
+  );
+
+  if (!published.ok) {
+    throw new Error(await published.text());
+  }
+
+  return { did, key };
+};
 
 /** `createGroup`, as `founder`'s app asks it. */
 export const createGroup = async (

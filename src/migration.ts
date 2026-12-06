@@ -27,14 +27,21 @@ import { resolveDid } from "./did-resolver";
 import { sha256 } from "./dpop";
 import { groupOfToken, tokenFor } from "./grants";
 import type { GroupDO } from "./group-do";
-import { CREATE_GROUP, groupObject, hostObject } from "./groups";
+import { CREATE_GROUP } from "./groups";
 import { groupHandle } from "./handles";
 import { checkInput } from "./lexicons";
+import { groupObject, hostObject } from "./objects";
 import type { Change } from "./plc";
 import { spaceAt } from "./rbac";
 import { acting, type Acting } from "./resource";
-import { serviceCaller } from "./service-auth";
-import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
+import { accountOf, serviceCaller } from "./service-auth";
+import {
+  answered,
+  checkEncoding,
+  invalid,
+  unauthorized,
+  XrpcError
+} from "./xrpc";
 
 const SERVER = "com.atproto.server";
 const IDENTITY = "com.atproto.identity";
@@ -373,11 +380,15 @@ export const createAccount = async (
     );
   }
 
-  const group = await serviceCaller(headers.get("authorization"), {
-    lxm: CREATE_ACCOUNT,
-    serviceDid: config.serviceDid,
-    plcUrl: config.plcUrl
-  });
+  // The account a service of it (`did#fragment`) is, as the reference group host's `import.rs` takes it.
+  const group = accountOf(
+    await serviceCaller(headers.get("authorization"), {
+      lxm: CREATE_ACCOUNT,
+      serviceDid: config.serviceDid,
+      plcUrl: config.plcUrl,
+      atproto: true
+    })
+  );
 
   if (group !== asked.did) {
     throw unauthorized(
@@ -472,15 +483,17 @@ const arriving = async (
   return { did, group };
 };
 
-/** A request's body, of `encoding`, read whole up to `most` bytes: `PayloadTooLargeError` past it. */
+/** A request's body, of `encoding` (as XRPC reads one: `checkEncoding`), read whole up to `most` bytes: `PayloadTooLargeError` past it. */
 const bodyOf = async (
   request: Request,
   encoding: string,
   most: number
 ): Promise<Uint8Array> => {
-  if (!(request.headers.get("content-type") ?? "").startsWith(encoding)) {
-    throw invalid(`the input is ${encoding}`);
-  }
+  checkEncoding(
+    request.headers,
+    encoding,
+    request.body === null || request.headers.get("content-length") === "0"
+  );
 
   const tooLarge = new XrpcError(
     413,
@@ -572,7 +585,7 @@ export const arrivingUpload = async (
   const named = request.headers.get("content-type")?.split(";")[0]?.trim();
   const mimeType =
     named === undefined || named === "" ? "application/octet-stream" : named;
-  const bytes = await bodyOf(request, "", BLOB_UPLOAD_LIMIT);
+  const bytes = await bodyOf(request, "*/*", BLOB_UPLOAD_LIMIT);
   const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
 
   await env.BLOBS.put(blobKey(did, cid), bytes, {
@@ -585,7 +598,7 @@ export const arrivingUpload = async (
   };
 };
 
-/** Takes in one of the arriving group's spaces, its policy and writer set, from the archive its old host exported (`exportSpaceMeta`), as `com.atproto.space.importSpaceMeta` does: only under `org.atgrp.policy` (`UnsupportedPolicy` otherwise), and before its repo there. */
+/** Takes in one of the arriving group's spaces, its policy, members and writer set, from the archive its old host exported (`exportSpaceMeta`), as `com.atproto.space.importSpaceMeta` does: under `org.atgrp.policy` or one of atproto's policies the host keeps, with a memberspace's members (`Group.importSpaceMeta`), and before its repo there. */
 export const importSpaceMeta = async (
   env: Env,
   config: Config,
@@ -728,10 +741,12 @@ export const ownSpaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${cid} here`);
       }
 
+      // A download named for its CID, as a PDS serves a space's file.
       return new Response(file.body, {
         headers: {
           "content-type": held.mimeType,
           "content-length": String(held.size),
+          "content-disposition": `attachment; filename="${held.cid}"`,
           "x-content-type-options": "nosniff",
           "content-security-policy": "default-src 'none'; sandbox"
         }

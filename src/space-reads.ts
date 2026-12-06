@@ -27,9 +27,9 @@ import {
 } from "@atproto/space";
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
-import { resolveDid } from "./did-resolver";
-import { groupObject, hostObject } from "./groups";
+import { signerDocument } from "./did-resolver";
 import { checkInput } from "./lexicons";
+import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./rbac";
 import { acting } from "./resource";
 import { answered, invalid, page, param, XrpcError } from "./xrpc";
@@ -113,9 +113,22 @@ export interface SpaceCommitJson {
 const unauthorized = (error: string, message: string): XrpcError =>
   new XrpcError(401, error, message);
 
-/** `did`'s `#atproto` key, as a did:key. */
-const signingKey = async (plcUrl: string, did: string): Promise<string> => {
-  const doc = await resolveDid(plcUrl, did);
+/** `did`'s `#atproto` key, as a did:key: a group's here, while it is active, from its own object, which holds it, never from its document; anyone else's from their document, kept a few minutes unless `fresh` asks for it read again (`signerDocument`), as `verifySpaceToken` asks when a signature fails against the key it was given first. */
+const signingKey = async (
+  env: Env,
+  config: Config,
+  did: string,
+  fresh: boolean
+): Promise<string> => {
+  if ((await hostObject(env).find(did))?.status === "active") {
+    const own = await groupObject(env, did).signingKey();
+
+    if (own !== undefined) {
+      return own;
+    }
+  }
+
+  const doc = await signerDocument(config.plcUrl, did, fresh);
   const material =
     doc === undefined ? undefined : getAtprotoVerificationMaterial(doc);
 
@@ -146,6 +159,7 @@ const refused = (cause: unknown, status = 401, name?: string): unknown =>
  * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to, for `audience` (the repo read, or the authority). Its space and `jti`: whether it was revoked is the group's object's to say.
  */
 const credential = async (
+  env: Env,
   headers: Headers,
   config: Config,
   space: string,
@@ -183,7 +197,7 @@ const credential = async (
 
   try {
     await verifySpaceToken("credential", jwt, {
-      getSigningKey: async (iss) => signingKey(config.plcUrl, iss)
+      getSigningKey: async (iss, fresh) => signingKey(env, config, iss, fresh)
     });
   } catch (cause) {
     throw refused(cause);
@@ -281,7 +295,7 @@ const asked = async (
 ): Promise<{ space: string; group: string; jti: string }> => {
   const space = String(params["space"]);
   const repo = String(params["repo"]);
-  const { jti } = await credential(headers, config, space, repo);
+  const { jti } = await credential(env, headers, config, space, repo);
   const found = await hostObject(env).find(repo);
 
   if (found?.did !== repo) {
@@ -389,12 +403,13 @@ export const spaceRead = async (
         throw new XrpcError(400, "BlobNotFound", `no blob ${held.cid} here`);
       }
 
-      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them.
+      // As the group's own session is served it: the reader checks the bytes against their CID, and no page runs them, a download named for its CID, as a PDS serves one.
       return privately(
         new Response(file.body, {
           headers: {
             "content-type": held.mimeType,
             "content-length": String(held.size),
+            "content-disposition": `attachment; filename="${held.cid}"`,
             "x-content-type-options": "nosniff",
             "content-security-policy": "default-src 'none'; sandbox"
           }
@@ -437,7 +452,7 @@ export const listWriters = async (
     throw invalid(`not a space: ${space}`);
   }
 
-  const { jti } = await credential(headers, config, space, at.authority);
+  const { jti } = await credential(env, headers, config, space, at.authority);
 
   if ((await hostObject(env).find(at.authority))?.did !== at.authority) {
     throw new XrpcError(400, "SpaceNotFound", "space not found");
@@ -456,8 +471,11 @@ export const listWriters = async (
 /** The longest token a syncer registers with, in bytes. */
 const TOKEN_AT_MOST = 512;
 
+/** How far ahead a delegation token's `exp` may be, in seconds: an hour, as the reference group host takes one, so a spent token is kept that long at most. */
+const DELEGATION_AT_MOST_S = 3600;
+
 /**
- * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, and this space), or to anyone, without one, for a space anyone may read; with `notify`, the endpoint registered.
+ * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, lasting an hour at most, and for this space), or to anyone, without one, for a space anyone may read; with `notify`, the endpoint registered.
  */
 export const authorizeSpaceSync = async (
   env: Env,
@@ -485,17 +503,12 @@ export const authorizeSpaceSync = async (
     throw invalid("credentialKey is a P-256 did:key");
   }
 
-  if (input.notify !== undefined) {
-    const { protocol } = new URL(input.notify.endpoint);
-    const httpHere = config.publicUrl.startsWith("http://");
-
-    if (!(protocol === "https:" || (httpHere && protocol === "http:"))) {
-      throw invalid("notify's endpoint is an https URL");
-    }
-
-    if (new TextEncoder().encode(input.notify.token).length > TOKEN_AT_MOST) {
-      throw invalid("notify's token is at most 512 bytes");
-    }
+  // An endpoint is a URI, as its lexicon has checked; whether it is one the host asks is for confirming it to find out (`confirmRegistration`).
+  if (
+    input.notify !== undefined &&
+    new TextEncoder().encode(input.notify.token).length > TOKEN_AT_MOST
+  ) {
+    throw invalid("notify's token is at most 512 bytes");
   }
 
   const found = await hostObject(env).find(at.authority);
@@ -504,21 +517,33 @@ export const authorizeSpaceSync = async (
     throw new XrpcError(400, "SpaceNotFound", "space not found");
   }
 
-  let delegation: { iss: string; jti: string; exp: number } | undefined;
+  let delegation:
+    | { iss: string; sub: string; jti: string; exp: number }
+    | undefined;
 
   if (input.delegationToken !== undefined) {
     try {
+      // Its space is compared once it is spent (`GroupDO.authorizeSync`), so one tried for another space is spent all the same.
       const { payload } = await verifySpaceToken(
         "delegation",
         input.delegationToken,
         {
           aud: spaceHostAud(asDid(at.authority)),
-          sub: input.space,
-          getSigningKey: async (iss) => signingKey(config.plcUrl, iss)
+          getSigningKey: async (iss, fresh) =>
+            signingKey(env, config, iss, fresh)
         }
       );
 
-      delegation = { iss: payload.iss, jti: payload.jti, exp: payload.exp };
+      if (payload.exp > Math.floor(Date.now() / 1000) + DELEGATION_AT_MOST_S) {
+        throw new Error("a delegation token lasts an hour at most");
+      }
+
+      delegation = {
+        iss: payload.iss,
+        sub: payload.sub,
+        jti: payload.jti,
+        exp: payload.exp
+      };
     } catch (cause) {
       throw new XrpcError(
         400,
@@ -538,7 +563,7 @@ export const authorizeSpaceSync = async (
   );
 };
 
-/** A delegation token the group signs for one of its spaces, to a session as the group whose scope reads it, for a member who reads it now. */
+/** A delegation token the group signs for a space, to a session as the group whose scope reads it, for a member who reads it now: one of the group's own, or another account's, for that space's host (`GroupDO.delegationToken`). */
 export const getDelegationToken = async (
   env: Env,
   config: Config,
@@ -555,7 +580,7 @@ export const getDelegationToken = async (
   const space = param(params, "space");
   const at = spaceAt(space);
 
-  if (at?.authority !== token.group) {
+  if (at === undefined) {
     throw new XrpcError(400, "SpaceNotFound", "the group has no such space");
   }
 
@@ -578,12 +603,12 @@ export const getDelegationToken = async (
   };
 };
 
-/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it. */
+/** The group's space and its policy, to a session whose scope reads it, for a member who reads it or may change it: `params` as its lexicon has checked them, then, as atproto's `assertSpaceAuthority` asks, the scope (`ScopeMissing`) and the space's authority (`NotAuthorized`). */
 export const getSpace = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: URLSearchParams
+  params: Record<string, unknown>
 ): Promise<unknown> => {
   const token = await acting(
     env,
@@ -592,10 +617,10 @@ export const getSpace = async (
     "GET",
     "/xrpc/com.atproto.space.getSpace"
   );
-  const space = param(params, "space");
+  const space = String(params["space"]);
   const at = spaceAt(space);
 
-  if (at?.authority !== token.group) {
+  if (at === undefined) {
     throw new XrpcError(400, "SpaceNotFound", "the group has no such space");
   }
 
@@ -604,6 +629,14 @@ export const getSpace = async (
       403,
       "ScopeMissing",
       `the token's scope does not hold space:${at.spaceType}?action=read_self`
+    );
+  }
+
+  if (at.authority !== token.group) {
+    throw new XrpcError(
+      400,
+      "NotAuthorized",
+      "the group is not this space's authority"
     );
   }
 

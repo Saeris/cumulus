@@ -1,25 +1,31 @@
 // oxlint-disable vitest/valid-title -- each test is titled by the claim it verifies, from spec/claims.ts
 import { getAtprotoHandle } from "@atcute/identity";
+import * as TID from "@atcute/tid";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { createGroup, startSandbox, type Sandbox } from "../sandbox";
+import { asGroup, groupToken } from "../as-group";
+import {
+  createGroup,
+  serviceAuth,
+  startSandbox,
+  type Sandbox
+} from "../sandbox";
 import { expectPublishedPolicy } from "./conforms";
 import {
   admit,
   didDocument,
   makeGroup,
   manage,
-  mayRead,
   membersOf,
   metaOf,
   query,
-  readRecord,
   spaceOf,
   type Group
 } from "./groups";
+import { mayRead, readRecord } from "./readers";
 import { claim } from "./claim";
 
 /**
- * "Atmosphere Groups specification", the spec's opening: what a group is. Everything an app does with a group starts from its DID, so a group must be one, and one only, with permissioned spaces under it; and its host keeps those spaces under the group's own policy, `org.atgrp.policy`, not atproto's baseline policies.
+ * "Atmosphere Groups specification", the spec's opening: what a group is. Everything an app does with a group starts from its DID, so a group must be one, and one only, with permissioned spaces under it; and its host keeps those spaces under the group's own policy, `org.atgrp.policy`, a peer of atproto's baseline policies and no layer on them.
  */
 
 /** Each of atproto's baseline policies, as its lexicon takes one. */
@@ -183,13 +189,14 @@ describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
 
   it(claim("spec.policy-not-layered"), async () => {
     const alice = sandbox.accounts["alice"]!;
+    const bob = sandbox.accounts["bob"]!;
     const space = spaceOf(riders.did, "com.example.chat", "main");
+    const board = spaceOf(riders.did, "com.example.board", "main");
 
-    // A group's space is under its own policy alone: none of the baseline policies, to make it or to change one.
-    for (const policy of BASELINE) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each policy in turn
-      await expect(
-        manage(
+    // A peer of the baseline policies, not a layer on them: a space the group keeps under a baseline policy (as the reference host does from v0.14.0) is under that policy alone, nothing of the group's policy beside it...
+    expect(
+      (
+        await manage(
           sandbox,
           alice,
           riders.did,
@@ -198,14 +205,70 @@ describe('the spec\'s opening, "Atmosphere Groups specification"', () => {
           {
             spaceType: "com.example.chat",
             skey: "main",
-            policy
+            policy: { $type: "com.atproto.memberspace.policy" }
           }
         )
-      ).resolves.toMatchObject({
-        status: 400,
-        body: { error: "UnsupportedPolicy" }
-      });
-      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await asGroup(
+          sandbox,
+          await groupToken(sandbox, alice, riders.did, space),
+          "com.atproto.space.getSpace",
+          { params: { space } }
+        )
+      ).body["policy"]
+    ).toEqual({
+      $type: "com.atproto.memberspace.policy",
+      publicRead: false,
+      publicWrite: false,
+      publishPolicy: false,
+      publishMembers: false
+    });
+
+    // ...and a space under the group's policy is under it alone: a baseline policy's `publicWrite` beside it lets nobody write.
+    expect(
+      (
+        await manage(
+          sandbox,
+          alice,
+          riders.did,
+          board,
+          "com.atproto.space.createSpace",
+          {
+            spaceType: "com.example.board",
+            skey: "main",
+            policy: {
+              $type: "org.atgrp.policy",
+              grants: [{ role: "admin", read: true }],
+              publicWrite: true
+            }
+          }
+        )
+      ).status
+    ).toBe(200);
+    await expect(
+      sandbox
+        .fetch("/xrpc/com.atproto.space.notifyRepoUpdate", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${await serviceAuth(sandbox, bob, "com.atproto.space.notifyRepoUpdate", riders.did)}`
+          },
+          body: JSON.stringify({
+            space: board,
+            repo: bob.did,
+            repoRev: TID.now(),
+            data: { $bytes: "5aAKqZkayKXuMQmETYSlVYO9IFcq0//NQnkvPDaxg60" }
+          })
+        })
+        .then((response) => response.status)
+    ).resolves.toBe(403);
+
+    // The group's own two spaces hold the group itself, under its policy alone: none of the baseline policies.
+    for (const policy of BASELINE) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each policy in turn
       await expect(
         manage(
           sandbox,

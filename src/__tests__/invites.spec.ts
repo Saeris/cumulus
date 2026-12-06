@@ -8,17 +8,21 @@ import { startSandbox, type Sandbox } from "./sandbox";
 import { expectSpecOutput, expectSpecRecord } from "./spec/conforms";
 import {
   call,
+  create,
   inboxOf,
   invite,
   inviteRecord,
   makeGroup,
   makeInbox,
-  readRepo,
+  membersOf,
+  membership,
   redeem,
-  writers,
+  remove,
+  writeAs,
   type Answer,
   type Group
 } from "./spec/groups";
+import { readRepo, writers } from "./spec/readers";
 
 /**
  * A group invites someone by writing an `org.atgrp.invite` in its own repo in their inbox, a space of theirs at their own PDS, and the host keeps its own list of what it sent, which is what redeems an invite. These drive it as members' apps do, over the network, against people on both PDS engines, and check what the host answers against its lexicons: what the reference host does (`group_invites.rs`, `group_join.rs`, `space.rs`), where the spec leaves it to the host.
@@ -461,6 +465,56 @@ describe("invites", () => {
       expect(joined).toMatchObject({
         status: 200,
         body: { status: "admitted" }
+      });
+    });
+  });
+
+  describe("the membership an invite leads to", () => {
+    /**
+     * An invite is approval given before someone is a member, and redeems whatever the join policy. A membership written straight into the members space, approving a request that waited, is the one the invite led to as much as one `requestJoin` writes; left waiting, the invite would let them back in after they were put out, past the approval the group asks of everyone else, on its word from before they were first admitted.
+     */
+    it("spends the invite, however the membership is written, so someone put out can't walk back in on it", async () => {
+      const hall = await makeGroup(sandbox, "alice", "hall", {
+        joinPolicy: "approval"
+      });
+      const members = membersOf(hall.did);
+
+      // Carol asks to join, and is invited while her request waits.
+      await expect(redeem(sandbox, carol, hall.did)).resolves.toMatchObject({
+        body: { status: "pending" }
+      });
+      ok("inviting carol", await invite(sandbox, alice, hall.did, carol.did));
+      // Alice approves her request by writing her membership.
+      ok(
+        "carol's membership, written by alice",
+        await writeAs(sandbox, alice, hall.did, members, [
+          create("org.atgrp.membership", carol.did, {
+            $type: "org.atgrp.membership",
+            ...membership(["member"])
+          })
+        ])
+      );
+
+      // Spent: off the group's list, and out of her inbox.
+      await expect(
+        asked(alice, "org.atgrp.internal.listInvites", {
+          params: { group: hall.did }
+        })
+      ).resolves.toMatchObject({ body: { invites: [] } });
+      expect([
+        ...(await readRepo(sandbox, inboxOf(carol.did), hall.did, carol))
+      ]).toEqual([]);
+
+      // Put out, she asks again, as anyone does.
+      ok(
+        "carol put out",
+        await writeAs(sandbox, alice, hall.did, members, [
+          remove("org.atgrp.membership", carol.did)
+        ])
+      );
+      await expect(redeem(sandbox, carol, hall.did)).resolves.toMatchObject({
+        status: 200,
+        body: { status: "pending" }
       });
     });
   });

@@ -14,11 +14,11 @@ import { fromBase16, toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import { P256Keypair } from "@atproto/crypto";
 import {
+  CLOCK_SKEW_SEC,
   createCommitMacHeaders,
   createDelegationToken,
   createRecordMacHeaders,
   createSpaceCredential,
-  decapsulate,
   parseSpaceToken,
   readRepoStar,
   readSpaceMetaStar,
@@ -29,6 +29,7 @@ import {
   writeSpaceMetaStar
 } from "@atproto/space";
 import { commitToJson } from "@getcirrus/spaces";
+import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
@@ -36,13 +37,19 @@ import { identityEvent } from "./events";
 import { integer, text } from "./sql";
 import {
   nextOperation,
+  PLC_MS,
   submit,
   withdraw,
   type Change,
   type Outstanding
 } from "./plc";
 import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
-import { Credentials, type Registration } from "./credentials";
+import {
+  Credentials,
+  REGISTRATIONS_AT_MOST,
+  SENDING_FOR_MS,
+  type Registration
+} from "./credentials";
 import { spaceAt } from "./rbac";
 import { recordJson } from "./repo/records";
 import {
@@ -86,10 +93,19 @@ import { narrow } from "./narrow";
 import { concrete, type OtherSet } from "./scopes";
 import { forHost } from "./service-auth";
 import type { JsonValue, Write } from "./repo/records";
-import { Inboxes, type InboxSettings } from "./experimental/inboxes";
 import { Invites } from "./invites";
+import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
-import { Spaces, writerUpdate, type Made, type SpaceCommit } from "./spaces";
+import { didRkey } from "./member-writes";
+import { MEMBER_RECORD } from "./space-policy";
+import { PublicWrites } from "./public-writes";
+import {
+  Spaces,
+  writerUpdate,
+  type Made,
+  type SpaceCommit,
+  type SpaceMember
+} from "./spaces";
 import {
   answer,
   answered,
@@ -106,6 +122,9 @@ const RETRY_MS = 5000;
 /** How many events are handed over at a time. */
 const BATCH = 100;
 
+/** A record's URI, a space's among them, as a `listRecords` cursor is one. */
+const RECORD_URI = v.pipe(v.string(), valicon.atUri());
+
 /** A code or refresh token refused, as OAuth names it. */
 const invalidGrant = (message: string): XrpcError =>
   new XrpcError(400, "invalid_grant", message);
@@ -113,14 +132,34 @@ const invalidGrant = (message: string): XrpcError =>
 /** How long a code waits on its client, as the reference has it. */
 const CODE_MS = 60_000;
 
-/** A group arriving from another host, while it does: the hash of the session `createAccount` gave, when the arrival lapses unless the directory names this host by then, and whether it does. */
-const ARRIVAL_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS arrival (
+/**
+ * Where a group arriving from another host stands, kept in its arrival's row (`arrival.state`):
+ * - `waiting`: its account made switched off (`arrive`), its PLC operation not sent to the directory by this host.
+ * - `submitting`: its operation sent (`submitPlcOperation`), kept so before it goes, and no answer heard: none yet, or none ever, the request having timed out or this object having stopped. The directory may have taken it.
+ * - `submitted`: the directory took it, or names this host as it holds the group: the group is this host's, and only switching it on (`activateArrived`) ends its arrival.
+ *
+ * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
+ */
+type ArrivalState = "waiting" | "submitting" | "submitted";
+
+/** A group arriving from another host, while it does: the hash of the session `createAccount` gave, when the arrival lapses unless the directory names this host by then, and where it stands (`ArrivalState`). */
+const arrivalTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     token_hash TEXT NOT NULL,
     lapses_at INTEGER NOT NULL,
-    submitted INTEGER NOT NULL DEFAULT 0
+    state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'submitting', 'submitted'))
   );
+`;
+
+/** The arrival as it was kept before it stood in a state, `submitted` or not: made again as `arrivalTable` has it, `submitted` if it was, `waiting` if not. */
+const ARRIVAL_STATES = `
+  DROP TABLE IF EXISTS arrival_states;
+  ${arrivalTable("arrival_states")}
+  INSERT INTO arrival_states (id, token_hash, lapses_at, state)
+    SELECT id, token_hash, lapses_at, CASE submitted WHEN 1 THEN 'submitted' ELSE 'waiting' END FROM arrival;
+  DROP TABLE arrival;
+  ALTER TABLE arrival_states RENAME TO arrival;
 `;
 
 /**
@@ -213,9 +252,20 @@ export class GroupDO extends DurableObject<Env> {
       },
       new Moderation(ctx.storage.sql),
       this.#activity,
-      configFrom(env).groupInboxes ? new Inboxes(ctx.storage.sql) : undefined
+      new PublicWrites(ctx.storage.sql)
     );
-    ctx.storage.sql.exec(ARRIVAL_SCHEMA);
+    ctx.storage.sql.exec(arrivalTable("arrival"));
+
+    const [arrival] = ctx.storage.sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'arrival'"
+      )
+      .toArray();
+
+    if (!text(arrival?.["sql"]).includes("state")) {
+      ctx.storage.sql.exec(ARRIVAL_STATES);
+    }
+
     ctx.storage.sql.exec(SIGNED_SCHEMA);
     // Events kept before this object last stopped, still to hand over.
     void ctx.blockConcurrencyWhile(async () => {
@@ -355,7 +405,7 @@ export class GroupDO extends DurableObject<Env> {
     const reads = (grant: string, space: string): boolean => {
       const held = this.#grants.byId(grant, now);
 
-      return held !== undefined && this.#group.reads(space, held.member);
+      return held !== undefined && this.#group.memberReads(space, held.member);
     };
     const gone = this.#credentials
       .bought(now)
@@ -374,7 +424,7 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
+  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
   async #sendNotices(): Promise<void> {
     const group = this.#repo.owner();
     const now = Date.now();
@@ -384,13 +434,16 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     for (
-      let due = this.#credentials.due(now, BATCH);
-      due.length > 0;
-      due = this.#credentials.due(now, BATCH)
+      let claimed = this.#credentials.claim(now, BATCH);
+      claimed.length > 0;
+      claimed = this.#credentials.claim(now, BATCH)
     ) {
+      // Should this object stop before it settles them, the alarm takes them again once their lease lapses.
+      // oxlint-disable-next-line eslint/no-await-in-loop -- before each round is sent
+      await this.#rearm(now + SENDING_FOR_MS);
       // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
       await Promise.all(
-        due.map(async (notice) => {
+        claimed.map(async (notice) => {
           const told = await deliverNotice(
             this.env,
             group,
@@ -401,7 +454,7 @@ export class GroupDO extends DurableObject<Env> {
           if (told === "retry" && notice.retries && notice.deliverBy > now) {
             this.#credentials.later(notice, now);
           } else {
-            this.#credentials.done(notice.id);
+            this.#credentials.done(notice);
           }
         })
       );
@@ -484,12 +537,6 @@ export class GroupDO extends DurableObject<Env> {
 
     if (sweep !== undefined) {
       await this.#rearm(sweep);
-    }
-
-    const arrival = this.#arrival();
-
-    if (arrival !== undefined && !arrival.submitted) {
-      await this.#rearm(arrival.lapsesAt);
     }
   }
 
@@ -1050,11 +1097,18 @@ export class GroupDO extends DurableObject<Env> {
 
   /** Whether the group's DID document names this host as it holds the group, as a PDS checks an account's before switching it on (`validDid`): this host's rotation key among its rotation keys, this host as its PDS, and the group's signing and KEM keys here as its own. */
   async #validDid(did: string): Promise<boolean> {
+    return (await this.#namesHere(did)) ?? false;
+  }
+
+  /** `#validDid`'s answer, or none if the directory gave no document (it refused, or failed): not reached in time is thrown. */
+  async #namesHere(did: string): Promise<boolean | undefined> {
     const config = configFrom(this.env);
-    const response = await fetch(`${config.plcUrl}/${did}/data`);
+    const response = await fetch(`${config.plcUrl}/${did}/data`, {
+      signal: AbortSignal.timeout(PLC_MS)
+    });
 
     if (!response.ok) {
-      return false;
+      return undefined;
     }
 
     const doc = await response.json<{
@@ -1511,7 +1565,11 @@ export class GroupDO extends DurableObject<Env> {
     space: string
   ): Promise<Answer<Uint8Array>> {
     return answer(async () => {
-      const { policy, writers } = this.#group.spaceMeta(member, scope, space);
+      const { policy, members, writers } = this.#group.spaceMeta(
+        member,
+        scope,
+        space
+      );
       const chunks: Uint8Array[] = [];
 
       for await (const chunk of writeSpaceMetaStar({
@@ -1519,7 +1577,11 @@ export class GroupDO extends DurableObject<Env> {
         space: space as never,
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a policy the host kept, as JSON
         policy: policy as never,
-        policyState: [],
+        // A memberspace's members, each keyed as its published record would be, as atproto's PDS carries them.
+        policyState: members.map(({ did, read, write }) => ({
+          key: `${MEMBER_RECORD}/${didRkey(did)}`,
+          value: { $type: MEMBER_RECORD, read, write }
+        })),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- writers by their DIDs
         writers: writers as never
       })) {
@@ -1533,25 +1595,61 @@ export class GroupDO extends DurableObject<Env> {
   // ── A group arriving from another host ─────────────────────────────
   // The arriving host's half of the standard account migration flow (`src/migration.ts`): the account made switched off, its repos, spaces and files taken in, its PLC operation submitted, and it switched on, each by the session `createAccount` gave, which lasts the arrival and no longer.
 
-  /** The arrival under way here, if the group is arriving: its session's hash, when it lapses unless the directory names this host by then, and whether it does. */
+  /** The arrival under way here, if the group is arriving: its session's hash, when it lapses unless the directory names this host by then, and where it stands. */
   #arrival():
-    | { tokenHash: string; lapsesAt: number; submitted: boolean }
+    | { tokenHash: string; lapsesAt: number; state: ArrivalState }
     | undefined {
     const [row] = this.ctx.storage.sql
-      .exec("SELECT token_hash, lapses_at, submitted FROM arrival")
+      .exec("SELECT token_hash, lapses_at, state FROM arrival")
       .toArray();
+    const state = row === undefined ? undefined : text(row["state"]);
 
-    return row === undefined
+    if (
+      state !== undefined &&
+      state !== "waiting" &&
+      state !== "submitting" &&
+      state !== "submitted"
+    ) {
+      throw new TypeError(`an arrival held the state ${state}`);
+    }
+
+    return row === undefined || state === undefined
       ? undefined
       : {
           tokenHash: text(row["token_hash"]),
           lapsesAt: integer(row["lapses_at"]),
-          submitted: integer(row["submitted"]) === 1
+          state
         };
   }
 
+  /** Moves the arrival from `from` to `to`, as `ArrivalState` has it: refused loudly if it is not in `from`. */
+  #moveArrival(from: ArrivalState, to: ArrivalState): void {
+    if (
+      this.ctx.storage.sql.exec(
+        "UPDATE arrival SET state = ? WHERE state = ?",
+        to,
+        from
+      ).rowsWritten !== 1
+    ) {
+      throw new Error(
+        `an arrival ${this.#arrival()?.state ?? "gone"} is not ${from}, to become ${to}`
+      );
+    }
+  }
+
+  /** The arrival is `submitted`, from `from`: the network told its identity changed (`#identity`), as a PDS tells it once the directory takes an account's operation. */
+  #submitted(from: ArrivalState, did: string, handle: string): void {
+    this.ctx.storage.transactionSync(() => {
+      if (from !== "submitted") {
+        this.#moveArrival(from, "submitted");
+      }
+
+      this.#repo.queue([identityEvent(did, handle, new Date().toISOString())]);
+    });
+  }
+
   /** The arrival under way here, or `InvalidRequest`: the group is here already, switched on, or was never brought here. */
-  #arriving(): { tokenHash: string; lapsesAt: number; submitted: boolean } {
+  #arriving(): { tokenHash: string; lapsesAt: number; state: ArrivalState } {
     const arrival = this.#arrival();
 
     if (arrival === undefined) {
@@ -1609,7 +1707,7 @@ export class GroupDO extends DurableObject<Env> {
         arrival === undefined ||
         did === undefined ||
         arrival.tokenHash !== tokenHash ||
-        (!arrival.submitted && arrival.lapsesAt <= now)
+        (arrival.state === "waiting" && arrival.lapsesAt <= now)
       ) {
         throw new XrpcError(
           401,
@@ -1660,16 +1758,46 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Ends an arrival whose session has lapsed before the directory named this host: what a move abandoned leaves here, so it squats on no DID and no handle. Once the directory names this host the group is this host's, and only switching it on ends its arrival. */
+  /** Ends an arrival whose session has lapsed while the directory does not name this host: what a move abandoned leaves here, so it squats on no DID and no handle. Decided in the serial section, after any send of its operation in flight has settled, and only once the directory has said it does not name this host: an arrival it names is the host's, `submitted`, and only switching it on ends it. Sets the alarm for when it is next to be looked at. */
   async #lapseArrival(now: number): Promise<void> {
-    const arrival = this.#arrival();
+    const next = await this.#serially(async (): Promise<number | undefined> => {
+      const arrival = this.#arrival();
+      const account = this.#repo.account();
 
-    if (
-      arrival !== undefined &&
-      !arrival.submitted &&
-      arrival.lapsesAt <= now
-    ) {
-      await this.#serially(async () => this.#discardArrival(true));
+      if (arrival === undefined || arrival.state === "submitted") {
+        return undefined;
+      }
+
+      if (arrival.lapsesAt > now || account === undefined) {
+        return arrival.lapsesAt;
+      }
+
+      let named: boolean | undefined;
+
+      try {
+        named = await this.#namesHere(account.did);
+      } catch (cause) {
+        // oxlint-disable-next-line no-console -- said in the log; the alarm asks again
+        console.error("asking the directory of a lapsed arrival failed", cause);
+      }
+
+      if (named === undefined) {
+        return now + WITHDRAW_RETRY_MS;
+      }
+
+      if (named) {
+        this.#submitted(arrival.state, account.did, account.handle);
+
+        return undefined;
+      }
+
+      await this.#discardArrival(true);
+
+      return undefined;
+    });
+
+    if (next !== undefined) {
+      await this.#rearm(next);
     }
   }
 
@@ -1909,14 +2037,33 @@ export class GroupDO extends DurableObject<Env> {
       // Asked here, before the directory names this host, as after that the old host cannot take the group back.
       this.#mayTakeIn(asked.founders);
 
-      await submit(configFrom(this.env).plcUrl, account.did, op.output);
+      // Kept before it goes, as the directory may take it whether or not its answer comes back: an arrival `submitting` is never forgotten while the directory may name this host.
+      const { state } = this.#arriving();
 
-      this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.sql.exec("UPDATE arrival SET submitted = 1");
-        this.#repo.queue([
-          identityEvent(account.did, account.handle, new Date().toISOString())
-        ]);
-      });
+      if (state === "waiting") {
+        this.#moveArrival("waiting", "submitting");
+      }
+
+      try {
+        await submit(configFrom(this.env).plcUrl, account.did, op.output);
+      } catch (cause) {
+        // Refused by the directory, which so did not take it: waiting again, as before this send. Not answered, it may have: left `submitting`.
+        if (
+          state === "waiting" &&
+          cause instanceof XrpcError &&
+          cause.error === "InvalidRequest"
+        ) {
+          this.#moveArrival("submitting", "waiting");
+        }
+
+        throw cause;
+      }
+
+      this.#submitted(
+        state === "submitted" ? "submitted" : "submitting",
+        account.did,
+        account.handle
+      );
 
       return undefined;
     });
@@ -1981,8 +2128,8 @@ export class GroupDO extends DurableObject<Env> {
     asked: MacAsked,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
-    const sharedSecret = decapsulate(
-      await P256Keypair.import(this.#repo.kemKey()),
+    const sharedSecret = await decapsulated(
+      await this.#repo.kem(),
       asDid(asked.keyShare)
     );
     const params = { ...asked, keyShare: asDid(asked.keyShare), sharedSecret };
@@ -2059,7 +2206,12 @@ export class GroupDO extends DurableObject<Env> {
         case "listRecords": {
           const prefix = `${space}/${group}/`;
 
-          if (asked.cursor !== undefined && !asked.cursor.startsWith(prefix)) {
+          // A record's URI, as a PDS reads a cursor (`isAtUriString`), and in the repo asked, as this host has it.
+          if (
+            asked.cursor !== undefined &&
+            (!v.is(RECORD_URI, asked.cursor) ||
+              !asked.cursor.startsWith(prefix))
+          ) {
             throw new XrpcError(
               400,
               "InvalidCursor",
@@ -2167,20 +2319,26 @@ export class GroupDO extends DurableObject<Env> {
       const last = changes.at(-1);
 
       return {
-        repos: changes.map(({ writer, prev }) => writerUpdate(writer, prev)),
-        ...(last !== undefined && { cursor: last.writer.spaceRev })
+        // Without the revision before each, as the lexicon says: only a syncer told of each change is told it.
+        repos: changes.map((writer) => writerUpdate(writer, undefined)),
+        ...(last !== undefined && { cursor: last.spaceRev })
       };
     });
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token (spent here) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
     readonly credentialKey: string;
     readonly delegation?:
-      | { readonly iss: string; readonly jti: string; readonly exp: number }
+      | {
+          readonly iss: string;
+          readonly sub: string;
+          readonly jti: string;
+          readonly exp: number;
+        }
       | undefined;
     readonly notify?: Registration | undefined;
   }): Promise<Answer<{ credential: string; spaceRev?: string }>> {
@@ -2193,10 +2351,30 @@ export class GroupDO extends DurableObject<Env> {
         throw new XrpcError(400, "SpaceDeleted", "the space was deleted");
       }
 
-      const policy = this.#group.policy(space);
+      // Spent as soon as it is known to be its signer's, as the reference has it: refused after this for whatever reason, it can't be traded again. Kept for as long as it would be taken, its `exp` and the skew past it.
+      if (delegation !== undefined) {
+        if (
+          !this.#grants.spend(
+            `delegation:${delegation.iss}`,
+            delegation.jti,
+            (delegation.exp + CLOCK_SKEW_SEC) * 1000,
+            now
+          )
+        ) {
+          throw new XrpcError(
+            400,
+            "InvalidDelegationToken",
+            "the delegation token was used already"
+          );
+        }
 
-      if (policy === undefined) {
-        throw new XrpcError(400, "SpaceNotFound", "space not found");
+        if (delegation.sub !== space) {
+          throw new XrpcError(
+            400,
+            "InvalidDelegationToken",
+            `a token for ${delegation.sub}, not ${space}`
+          );
+        }
       }
 
       const user = delegation?.iss;
@@ -2204,46 +2382,66 @@ export class GroupDO extends DurableObject<Env> {
         delegation === undefined
           ? undefined
           : this.#credentials.delegationGrant(delegation.jti);
-      let may =
-        user === undefined
-          ? policy.publicRead
-          : user === group || this.#group.reads(space, user);
+      /** Refuses, at `at`, a user the space does not let read, as if there were no such space, the registration they ask for withdrawn; and a syncer one too many for it, unless it renews. Whether `notify` is still to confirm: one never registered. */
+      const decide = (at: number): boolean => {
+        const policy = this.#group.policy(space);
 
-      if (grant !== undefined && may) {
-        const held = this.#grants.byId(grant, now);
-
-        may = held !== undefined && this.#group.reads(space, held.member);
-      }
-
-      if (!may) {
-        if (notify !== undefined) {
-          this.#credentials.unregister(space, notify);
+        if (policy === undefined) {
+          throw new XrpcError(400, "SpaceNotFound", "space not found");
         }
 
-        throw new XrpcError(400, "SpaceNotFound", "space not found");
-      }
+        let may =
+          user === undefined
+            ? policy.publicRead
+            : user === group || this.#group.reads(space, user);
 
-      if (
-        delegation !== undefined &&
-        !this.#grants.spend(
-          `delegation:${delegation.iss}`,
-          delegation.jti,
-          delegation.exp * 1000,
-          now
-        )
-      ) {
-        throw new XrpcError(
-          400,
-          "InvalidDelegationToken",
-          "the delegation token was used already"
+        if (grant !== undefined && may) {
+          const held = this.#grants.byId(grant, at);
+
+          may =
+            held !== undefined && this.#group.memberReads(space, held.member);
+        }
+
+        if (!may) {
+          if (notify !== undefined) {
+            this.#credentials.unregister(space, notify);
+          }
+
+          throw new XrpcError(400, "SpaceNotFound", "space not found");
+        }
+
+        const registered =
+          notify === undefined
+            ? undefined
+            : this.#credentials.registeredUntil(space, notify);
+
+        // Renewed if it is active already; else within the space's limit, and confirmed, now or when it first registered, as the reference has it.
+        if (
+          notify === undefined ||
+          (registered !== undefined && registered > at)
+        ) {
+          return false;
+        }
+
+        if (
+          this.#credentials.registrations(space, at) >= REGISTRATIONS_AT_MOST
+        ) {
+          throw new XrpcError(
+            400,
+            "TooManyRegistrations",
+            `the space has ${String(REGISTRATIONS_AT_MOST)} registrations`
+          );
+        }
+
+        return registered === undefined;
+      };
+
+      if (decide(now) && notify !== undefined) {
+        await confirmRegistration(
+          space,
+          notify,
+          configFrom(this.env).publicUrl
         );
-      }
-
-      if (
-        notify !== undefined &&
-        !this.#credentials.registered(space, notify)
-      ) {
-        await confirmRegistration(space, notify);
       }
 
       const credential = await createSpaceCredential({
@@ -2255,6 +2453,8 @@ export class GroupDO extends DurableObject<Env> {
       const { payload } = parseSpaceToken("credential", credential);
       const expiresAt = payload.exp * 1000;
 
+      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for an hour, and nothing would revoke it.
+      decide(Date.now());
       this.#credentials.issued(
         space,
         payload.jti,
@@ -2274,7 +2474,14 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** A delegation token the group signs for one of its spaces, for a grant whose member reads it now: kept as the grant's, so what it buys ends with the grant or its member's reading. */
+  /** The group's `#atproto` key, as a `did:key`, while it is active here: what its space credentials and delegation tokens are signed with, for the Worker to check them by without asking the directory for the group's own document. */
+  async signingKey(): Promise<string | undefined> {
+    return this.#repo.account()?.status === "active"
+      ? (await this.#repo.signer()).exportPublicKey("did")
+      : undefined;
+  }
+
+  /** A delegation token the group signs for a space, for a grant whose member reads it now: one of its own, which their roles read; or another account's, for one whose roles let them act as the group anywhere, as the reference has it from v0.14.0, for that space's host. Kept as the grant's, so what it buys ends with the grant or its member's reading. */
   async delegationToken(asked: {
     readonly member: string;
     readonly grant: string;
@@ -2282,10 +2489,12 @@ export class GroupDO extends DurableObject<Env> {
   }): Promise<Answer<string>> {
     return answer(async () => {
       const group = this.#active();
+      const at = spaceAt(asked.space);
+      const ours = at?.authority === group;
 
       if (
-        spaceAt(asked.space)?.authority !== group ||
-        this.#group.policy(asked.space) === undefined
+        at === undefined ||
+        (ours && this.#group.policy(asked.space) === undefined)
       ) {
         throw new XrpcError(
           400,
@@ -2294,14 +2503,18 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      if (!this.#group.reads(asked.space, asked.member)) {
+      if (
+        ours
+          ? !this.#group.memberReads(asked.space, asked.member)
+          : !this.#group.actsAnywhere(asked.member)
+      ) {
         throw new XrpcError(403, "NotAuthorized", "you do not read this space");
       }
 
       const token = await createDelegationToken({
         iss: asDid(group),
         sub: asSpace(asked.space),
-        aud: spaceHostAud(asDid(group)),
+        aud: spaceHostAud(asDid(at.authority)),
         keypair: await this.#repo.signer()
       });
       const { payload } = parseSpaceToken("delegation", token);
@@ -2330,13 +2543,68 @@ export class GroupDO extends DurableObject<Env> {
       }
 
       if (
-        !this.#group.reads(space, member) &&
+        !this.#group.memberReads(space, member) &&
         !this.#group.mayManage(space, member, "update")
       ) {
         throw new XrpcError(403, "NotAuthorized", "you do not read this space");
       }
 
       return { space, policy: this.#group.keptPolicy(space) };
+    });
+  }
+
+  /** Puts members on a memberspace's list, as `Group.putMembers` has it. */
+  async putMembers(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    members: readonly SpaceMember[]
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.putMembers(member, token, space, members);
+
+      return undefined;
+    });
+  }
+
+  /** Takes members off a memberspace's list, as `Group.removeMembers` has it. */
+  async removeMembers(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    dids: readonly string[]
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.removeMembers(member, token, space, dids);
+
+      return undefined;
+    });
+  }
+
+  /** A page of a memberspace's list, as `Group.listMembers` has it. */
+  listSpaceMembers(
+    member: string,
+    scope: string,
+    space: string,
+    cursor: string,
+    limit: number
+  ): Answer<ReturnType<Group["listMembers"]>> {
+    return answerNow(() =>
+      this.#group.listMembers(member, scope, space, cursor, limit)
+    );
+  }
+
+  /** Takes a repo out of a space's writer set, as `Group.removeWriter` has it. */
+  async removeWriter(
+    member: string,
+    token: TokenWrite,
+    space: string,
+    repo: string
+  ): Promise<Answer<undefined>> {
+    return this.#changing(() => {
+      this.#group.removeWriter(member, token, space, repo);
+
+      return undefined;
     });
   }
 
@@ -2370,37 +2638,26 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone. */
+  /** Ends a space, as `Group.deleteSpace` has it, and owes each syncer registered for it word that it is gone: nothing, for one deleted already. */
   async deleteSpace(
     member: string,
     token: TokenWrite,
     space: string
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
-      await this.#group.deleteSpace(member, token, space);
-      this.#credentials.deleted(space, Date.now());
+      if (
+        await this.#group.deleteSpace(
+          member,
+          token,
+          space,
+          this.#credentials.wasDeleted(space)
+        )
+      ) {
+        this.#credentials.deleted(space, Date.now());
+      }
 
       return undefined;
     });
-  }
-
-  /** Makes a space an inbox, or no inbox, as `Group.setInbox` has it (an experiment: `src/experimental/inboxes.ts`). */
-  async setInbox(
-    member: string,
-    token: TokenWrite,
-    space: string,
-    settings: InboxSettings | undefined
-  ): Promise<Answer<undefined>> {
-    return this.#changing(() => {
-      this.#group.setInbox(member, token, space, settings);
-
-      return undefined;
-    });
-  }
-
-  /** The inboxes the group advertises, as `Group.advertisedInboxes` has them. */
-  advertisedInboxes(): Answer<ReturnType<Group["advertisedInboxes"]>> {
-    return answerNow(() => this.#group.advertisedInboxes());
   }
 
   async requestJoin(

@@ -14,13 +14,12 @@ import {
   membersOf,
   metaOf,
   query,
-  readRepo,
   redeem,
   uninvite,
-  writers,
   type Answer,
   type Group
 } from "./groups";
+import { readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /**

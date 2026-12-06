@@ -3,6 +3,36 @@
  */
 import { integer, text } from "./sql";
 
+/** The table of word owed, as `name`: each notice's kind one of `Notice["kind"]`, and its state one of `Notice["state"]`, a lease while, and only while, it is being sent. */
+const noticeTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('notifySpaceUpdate', 'notifyCredentialsRevoked', 'notifyRepoUpdate')),
+    space TEXT NOT NULL,
+    target TEXT NOT NULL,
+    token TEXT NOT NULL,
+    body TEXT NOT NULL,
+    retries INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_at INTEGER NOT NULL,
+    deliver_by INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'owed' CHECK (state IN ('owed', 'sending')),
+    lease_until INTEGER,
+    CHECK ((state = 'sending') = (lease_until IS NOT NULL))
+  );
+`;
+
+/** The table of word owed as it was kept before its kinds were checked and its sending was a state: made again as `noticeTable` has it, each notice owed, as none can be being sent while this object starts. A notice of a kind no code writes (none ever was) is dropped, as it could never be sent: it was read as `notifySpaceUpdate` before, and sent as one to whatever it named. */
+const NOTICE_STATES = `
+  DROP TABLE IF EXISTS notice_states;
+  ${noticeTable("notice_states")}
+  INSERT INTO notice_states (id, kind, space, target, token, body, retries, attempts, next_at, deliver_by)
+    SELECT id, kind, space, target, token, body, retries, attempts, next_at, deliver_by FROM notice
+    WHERE kind IN ('notifySpaceUpdate', 'notifyCredentialsRevoked', 'notifyRepoUpdate');
+  DROP TABLE notice;
+  ALTER TABLE notice_states RENAME TO notice;
+`;
+
 export const CREDENTIALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS credential_issued (
     space TEXT NOT NULL,
@@ -39,18 +69,7 @@ export const CREDENTIALS_SCHEMA = `
     lapse_told INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space, endpoint, token)
   );
-  CREATE TABLE IF NOT EXISTS notice (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,
-    space TEXT NOT NULL,
-    target TEXT NOT NULL,
-    token TEXT NOT NULL,
-    body TEXT NOT NULL,
-    retries INTEGER NOT NULL,
-    attempts INTEGER NOT NULL DEFAULT 0,
-    next_at INTEGER NOT NULL,
-    deliver_by INTEGER NOT NULL
-  );
+  ${noticeTable("notice")}
   CREATE TABLE IF NOT EXISTS space_deleted (
     uri TEXT PRIMARY KEY
   );
@@ -68,6 +87,9 @@ export const SYNCER_RETRIES_MS = [
   12 * 60 * 60_000
 ];
 export const SYNCER_DELIVER_FOR_MS = 72 * 60 * 60_000;
+
+/** The most syncers registered for a space at once, lapsed ones not counted, as the reference group host has it: each is told of every change, so no reader may have the host call endpoints without bound. */
+export const REGISTRATIONS_AT_MOST = 64;
 
 /** Word of the group's own write owed to a space's authority elsewhere is tried for a day, the wait before each retry from ten seconds, doubling, up to an hour: as the reference's `DELIVER_FOR` and `retry_delay` have it. */
 export const REPO_UPDATE_DELIVER_FOR_MS = 24 * 60 * 60_000;
@@ -87,7 +109,19 @@ export interface Registration {
   readonly token: string;
 }
 
-/** Word owed to someone: `notifySpaceUpdate` to a syncer's endpoint, `notifyCredentialsRevoked` to a writer, by its DID, or `notifyRepoUpdate` to the authority of a space elsewhere the group wrote in, by its DID. */
+/** How long a sender holds word it claimed: longer than sending it can take (the target's DID resolved, three seconds at most, and the request, ten), so only a sender that stopped, its object evicted or crashed, loses it, and the word is taken again by the next to send. */
+export const SENDING_FOR_MS = 60_000;
+
+/**
+ * Word owed to someone: `notifySpaceUpdate` to a syncer's endpoint, `notifyCredentialsRevoked` to a writer, by its DID, or `notifyRepoUpdate` to the authority of a space elsewhere the group wrote in, by its DID.
+ *
+ * Every commit sends what is owed, and so does the alarm, each without waiting on the others, so a notice is sent by whichever claims it, and by no other while it holds it. Its states, kept in its row:
+ * - `owed`, from when it is made (`owe`): due at `next_at`, now for a notice just made, later for one tried before.
+ * - `sending`, once a sender claims it (`claim`), in one statement, so no two senders take the same notice: held until its lease (`lease_until`) lapses, `SENDING_FOR_MS` on, after which a sender that stopped holding it no longer does, and the next to send takes it again.
+ * - settled by the sender holding it: delivered, or given up (`done`), and forgotten; or, when it may land later, `owed` again at its next wait (`later`).
+ *
+ * The schema refuses a kind or a state not one of these, and a lease on a notice owed or none on one being sent. A sender whose lease lapsed and was taken by another settles nothing, as the notice is the other's now.
+ */
 export interface Notice {
   readonly id: number;
   readonly kind:
@@ -106,22 +140,38 @@ export interface Notice {
   readonly deliverBy: number;
 }
 
+/** A notice a sender claimed, held by it until `leaseUntil`: only a claimed notice is settled. */
+export interface Claimed extends Notice {
+  readonly leaseUntil: number;
+}
+
 const KINDS: ReadonlyArray<Notice["kind"]> = [
   "notifySpaceUpdate",
   "notifyCredentialsRevoked",
   "notifyRepoUpdate"
 ];
 
-const noticeOf = (row: Record<string, SqlStorageValue>): Notice => ({
+const kindOf = (value: SqlStorageValue | undefined): Notice["kind"] => {
+  const kind = KINDS.find((one) => one === text(value));
+
+  if (kind === undefined) {
+    throw new TypeError(`a notice held the kind ${text(value)}`);
+  }
+
+  return kind;
+};
+
+const claimedOf = (row: Record<string, SqlStorageValue>): Claimed => ({
   id: integer(row["id"]),
-  kind: KINDS.find((kind) => kind === text(row["kind"])) ?? "notifySpaceUpdate",
+  kind: kindOf(row["kind"]),
   space: text(row["space"]),
   target: text(row["target"]),
   token: text(row["token"]),
   body: JSON.parse(text(row["body"])) as unknown,
   retries: integer(row["retries"]) === 1,
   attempts: integer(row["attempts"]),
-  deliverBy: integer(row["deliver_by"])
+  deliverBy: integer(row["deliver_by"]),
+  leaseUntil: integer(row["lease_until"])
 });
 
 export class Credentials {
@@ -130,6 +180,16 @@ export class Credentials {
   constructor(sql: SqlStorage) {
     this.#sql = sql;
     sql.exec(CREDENTIALS_SCHEMA);
+
+    const [notice] = sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notice'"
+      )
+      .toArray();
+
+    if (!text(notice?.["sql"]).includes("lease_until")) {
+      sql.exec(NOTICE_STATES);
+    }
   }
 
   /** Keeps a credential issued to `user` (none for one anyone may have), and the grant whose delegation bought it, if one did. */
@@ -251,18 +311,31 @@ export class Credentials {
     );
   }
 
-  /** Whether `to` is registered for `space`, lapsed or not: it confirmed it asked to be, then. */
-  registered(space: string, to: Registration): boolean {
-    return (
-      this.#sql
-        .exec(
-          "SELECT 1 FROM registration WHERE space = ? AND endpoint = ? AND token = ?",
-          space,
-          to.endpoint,
-          to.token
-        )
-        .toArray().length > 0
-    );
+  /** Until when `to` is registered for `space`, lapsed or not (it confirmed it asked to be, then); none if it never was. */
+  registeredUntil(space: string, to: Registration): number | undefined {
+    const [row] = this.#sql
+      .exec(
+        "SELECT until FROM registration WHERE space = ? AND endpoint = ? AND token = ?",
+        space,
+        to.endpoint,
+        to.token
+      )
+      .toArray();
+
+    return row === undefined ? undefined : integer(row["until"]);
+  }
+
+  /** How many registrations for `space` have not lapsed by `now`. */
+  registrations(space: string, now: number): number {
+    const [row] = this.#sql
+      .exec(
+        "SELECT COUNT(*) AS n FROM registration WHERE space = ? AND until > ?",
+        space,
+        now
+      )
+      .toArray();
+
+    return integer(row?.["n"]);
   }
 
   /** Registers `to` for `space` until `until`, renewed with each credential, bound to the grant that bought it, if one did. */
@@ -389,7 +462,7 @@ export class Credentials {
     this.#sql.exec("DELETE FROM space_deleted WHERE uri = ?", space);
   }
 
-  /** Owes `target` word of `body`, tried now and, with `retries`, again until it lands or three days have passed (a day, for word of the group's own write in a space elsewhere, which word of a later write of the same repo in the same space replaces). */
+  /** Owes `target` word of `body`, tried now and, with `retries`, again until it lands or three days have passed (a day, for word of the group's own write in a space elsewhere, which word of a later write of the same repo in the same space replaces: at once while it is owed, and once its sender settles it while it is being sent). */
   owe(
     kind: Notice["kind"],
     space: string,
@@ -403,7 +476,7 @@ export class Credentials {
 
     if (repoUpdate) {
       this.#sql.exec(
-        "DELETE FROM notice WHERE kind = ? AND space = ? AND target = ?",
+        "DELETE FROM notice WHERE kind = ? AND space = ? AND target = ? AND state = 'owed'",
         kind,
         space,
         target
@@ -423,25 +496,52 @@ export class Credentials {
     );
   }
 
-  /** The word owed now, oldest first. */
-  due(now: number, limit: number): Notice[] {
+  /** Claims up to `limit` of the word due at `now`, oldest first, for one sender to send, until `SENDING_FOR_MS` on: what is owed by now, and what another sender claimed and held past its lease. In one statement, so no notice is claimed twice. */
+  claim(now: number, limit: number): Claimed[] {
     return this.#sql
       .exec(
-        "SELECT * FROM notice WHERE next_at <= ? ORDER BY id LIMIT ?",
+        `UPDATE notice SET state = 'sending', lease_until = ?
+         WHERE id IN (SELECT id FROM notice WHERE (state = 'owed' AND next_at <= ?) OR (state = 'sending' AND lease_until <= ?) ORDER BY id LIMIT ?)
+         RETURNING *`,
+        now + SENDING_FOR_MS,
+        now,
         now,
         limit
       )
       .toArray()
-      .map(noticeOf);
+      .map(claimedOf)
+      .toSorted((one, other) => one.id - other.id);
   }
 
-  /** The notice is delivered, or given up. */
-  done(id: number): void {
-    this.#sql.exec("DELETE FROM notice WHERE id = ?", id);
+  /** The notice, claimed, is delivered, or given up: forgotten, unless another sender holds it now. */
+  done(notice: Claimed): void {
+    this.#sql.exec(
+      "DELETE FROM notice WHERE id = ? AND state = 'sending' AND lease_until = ?",
+      notice.id,
+      notice.leaseUntil
+    );
   }
 
-  /** Tries the notice again after its next wait. */
-  later(notice: Notice, now: number): void {
+  /** The notice, claimed, may land later: owed again after its next wait, unless another sender holds it now. Word of the group's own write that word of a later one replaced meanwhile is given up instead. */
+  later(notice: Claimed, now: number): void {
+    const replaced =
+      notice.kind === "notifyRepoUpdate" &&
+      this.#sql
+        .exec(
+          "SELECT 1 FROM notice WHERE kind = ? AND space = ? AND target = ? AND id > ?",
+          notice.kind,
+          notice.space,
+          notice.target,
+          notice.id
+        )
+        .toArray().length > 0;
+
+    if (replaced) {
+      this.done(notice);
+
+      return;
+    }
+
     const wait =
       notice.kind === "notifyRepoUpdate"
         ? repoUpdateRetryMs(notice.attempts + 1)
@@ -450,16 +550,19 @@ export class Credentials {
           ];
 
     this.#sql.exec(
-      "UPDATE notice SET attempts = attempts + 1, next_at = ? WHERE id = ?",
+      "UPDATE notice SET state = 'owed', lease_until = NULL, attempts = attempts + 1, next_at = ? WHERE id = ? AND state = 'sending' AND lease_until = ?",
       now + (wait ?? 60_000),
-      notice.id
+      notice.id,
+      notice.leaseUntil
     );
   }
 
-  /** When the next word owed falls due, if any is. */
+  /** When the next word owed falls due, if any is: a notice owed at its time, one being sent when its lease lapses. */
   nextDue(): number | undefined {
     const [row] = this.#sql
-      .exec("SELECT MIN(next_at) AS at FROM notice")
+      .exec(
+        "SELECT MIN(CASE state WHEN 'owed' THEN next_at ELSE lease_until END) AS at FROM notice"
+      )
       .toArray();
     const at = row?.["at"];
 

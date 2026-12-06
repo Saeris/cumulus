@@ -18,6 +18,9 @@ import { invalid, XrpcError } from "./xrpc";
  * The PLC directory (`PLC_URL`): where a group's identity is published, as the reference host publishes it.
  */
 
+/** How long a request to the directory may take: a group's writes wait on those made in its serial section (signing, withdrawing, submitting an operation, switching it on), so a directory that hangs holds them no longer than this. */
+export const PLC_MS = 10_000;
+
 export interface Genesis {
   /** The group's signing key, its `#atproto` verification method. */
   readonly signingKey: DidKeyString;
@@ -73,7 +76,8 @@ export const publish = async (
       method: "POST",
       // A genesis carries no `If-Match` (Cirrus's plc.ts): that header is for a DID that exists.
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(operation)
+      body: JSON.stringify(operation),
+      signal: AbortSignal.timeout(PLC_MS)
     });
   } catch (cause) {
     throw failed(cause instanceof Error ? cause.message : String(cause));
@@ -104,7 +108,9 @@ const auditLog = async (
   plcUrl: string,
   did: string
 ): Promise<readonly Audited[]> => {
-  const response = await fetch(`${plcUrl}/${did}/log/audit`);
+  const response = await fetch(`${plcUrl}/${did}/log/audit`, {
+    signal: AbortSignal.timeout(PLC_MS)
+  });
 
   if (!response.ok) {
     throw new Error(
@@ -255,7 +261,8 @@ export const withdraw = async (
   const response = await fetch(`${plcUrl}/${did}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(again)
+    body: JSON.stringify(again),
+    signal: AbortSignal.timeout(PLC_MS)
   });
 
   if (!response.ok) {
@@ -281,7 +288,8 @@ export const submit = async (
     response = await fetch(`${plcUrl}/${did}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(operation)
+      body: JSON.stringify(operation),
+      signal: AbortSignal.timeout(PLC_MS)
     });
   } catch (cause) {
     throw new XrpcError(
@@ -326,7 +334,8 @@ export const tombstone = async (
         { type: "plc_tombstone", prev: last.cid },
         rotationKey
       )
-    )
+    ),
+    signal: AbortSignal.timeout(PLC_MS)
   });
 
   if (!ended.ok) {

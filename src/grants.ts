@@ -42,6 +42,7 @@ export const GRANTS_SCHEMA = `
     until INTEGER NOT NULL,
     PRIMARY KEY (kind, key)
   );
+  CREATE INDEX IF NOT EXISTS spent_until ON spent (until);
 `;
 
 /** How long a group token lasts, unrefreshed. */

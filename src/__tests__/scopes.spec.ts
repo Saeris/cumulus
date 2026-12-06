@@ -1,11 +1,30 @@
+import {
+  AccountPermission,
+  BlobPermission,
+  IdentityPermission,
+  IncludeScope,
+  RepoPermission,
+  RpcPermission,
+  SpacePermission
+} from "@atproto/oauth-scopes";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  accountPermission,
+  blobPermission,
   concrete,
   covers,
   expanded,
+  identityPermission,
+  includeScope,
+  once,
   Permissions,
+  READ_KEPT,
+  repoPermission,
+  rpcPermission,
   scopesOf,
-  setOf
+  setOf,
+  spacePermission,
+  type SpaceAt
 } from "../scopes";
 
 /**
@@ -151,5 +170,188 @@ describe("whether roles hold a scope", () => {
     ).toBe(false);
     expect(covers(["blob:image/*"], "blob:image/png", GROUP)).toBe(true);
     expect(covers(["blob:image/png"], "blob:image/*", GROUP)).toBe(false);
+  });
+});
+
+/** A seeded generator, so a failure repeats. */
+const seeded = (start: number): (() => number) => {
+  let seed = start;
+
+  return () => {
+    seed = (seed * 1_103_515_245 + 12_345) & 0x7f_ff_ff_ff;
+
+    return seed / 0x7f_ff_ff_ff;
+  };
+};
+
+/**
+ * Each scope string is read once and kept (`once`), so a decision no longer reads the same few strings over and over. Keeping them must change no answer: a kept reading is the reading of the string alone, the same whichever group or caller asks next, and a string let go and read again reads as it did. Scope strings come from clients, so only so many are kept.
+ */
+describe("a scope string read once", () => {
+  it("is read again only once more than so many others are read after it", () => {
+    const reads: string[] = [];
+    const read = once((scope) => {
+      reads.push(scope);
+
+      return scope.length;
+    });
+
+    for (let i = 0; i <= READ_KEPT; i++) {
+      read(`repo:com.example.n${i}`);
+      read("repo:com.example.n0");
+    }
+
+    // The first, asked again and again, was read twice: once, and once more after READ_KEPT others pushed it out.
+    expect(
+      reads.filter((scope) => scope === "repo:com.example.n0")
+    ).toHaveLength(2);
+    expect(reads).toHaveLength(READ_KEPT + 2);
+  });
+
+  it("answers every check as reading it afresh does, for any group, past the strings it keeps", () => {
+    const random = seeded(7);
+    const pick = <T>(of: readonly T[]): T =>
+      of[Math.floor(random() * of.length)] as T;
+    const some = <T>(of: readonly T[]): T[] => of.filter(() => random() < 0.4);
+    const groups = ["did:plc:riders", "did:plc:walkers"];
+    const types = [
+      "*",
+      "com.example.chat",
+      "org.atgrp.members",
+      "org.atgrp.inbox",
+      "not a type"
+    ];
+    const collections = [
+      "*",
+      "com.example.chat.message",
+      "org.atgrp.membership",
+      "com.atproto.label.record"
+    ];
+    const actions = [
+      "read",
+      "read_self",
+      "create",
+      "update",
+      "delete",
+      "bogus"
+    ];
+    const ops = ["create", "update", "delete", "bogus"];
+    const skeys = ["*", "self", "3jzfcijpj2z2a"];
+    // Each scope unique by a key of its own, so more strings are read than are kept, and those read early are read again after they were let go.
+    let n = 0;
+    const scope = (): string => {
+      n++;
+
+      switch (Math.floor(random() * 7)) {
+        case 0:
+        case 1:
+        case 2: {
+          const query = [
+            ...(random() < 0.5
+              ? [`authority=${pick(["self", "*", ...groups])}`]
+              : []),
+            `skey=${random() < 0.8 ? pick(skeys) : `k${n % 1500}`}`,
+            ...some(collections).map((one) => `collection=${one}`),
+            ...some(actions).map((one) => `action=${one}`),
+            ...(random() < 0.3 ? some(ops).map((one) => `manage=${one}`) : [])
+          ];
+
+          return `space:${pick(types)}?${query.join("&")}`;
+        }
+        case 3: {
+          return `repo:${pick(collections)}?action=${pick(actions)}`;
+        }
+        case 4: {
+          return `rpc:org.atgrp.n${n % 1500}?aud=${pick(["*", "did:web:host.test"])}`;
+        }
+        case 5: {
+          return pick([
+            "blob:image/*",
+            "blob:*/*",
+            "blob:text/plain",
+            "identity:handle",
+            "identity:*",
+            "account:status?action=manage"
+          ]);
+        }
+        default: {
+          return pick([
+            "include:org.atgrp.authManageAdmin",
+            "include:com.example.authFull",
+            "atproto",
+            "transition:generic"
+          ]);
+        }
+      }
+    };
+
+    for (let check = 0; check < 3000; check++) {
+      const group = pick(groups);
+      const held = Array.from({ length: 1 + Math.floor(random() * 4) }, scope);
+      const space: SpaceAt = {
+        authority: pick(groups),
+        spaceType: pick(types.slice(1, 4)),
+        skey: pick(skeys.slice(1))
+      };
+      const action = pick(actions);
+      const collection = pick(collections);
+      const op = pick(ops);
+      // The answers as `@atproto/oauth-scopes` gives them, each scope read afresh, its target as the host made one before.
+      const afresh = held.flatMap(
+        (one) =>
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a group is a DID
+          SpacePermission.fromString(one)?.withResolvedAuthority(
+            group as `did:${string}:${string}`
+          ) ?? []
+      );
+      const permissions = new Permissions(held, group);
+
+      expect(permissions.space(space, collection, action)).toBe(
+        afresh.some((one) =>
+          one.matches(
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as the host asked it
+            {
+              ...space,
+              action,
+              ...(action === "read" || action === "read_self"
+                ? {}
+                : { collection })
+            } as never
+          )
+        )
+      );
+      expect(permissions.manages(space, op)).toBe(
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as the host asked it
+        afresh.some((one) => one.matches({ ...space, manage: op } as never))
+      );
+
+      // And each reading kept is the string's own reading.
+      for (const one of held) {
+        expect(String(spacePermission(one))).toBe(
+          String(SpacePermission.fromString(one))
+        );
+        expect(String(repoPermission(one))).toBe(
+          String(RepoPermission.fromString(one))
+        );
+        expect(String(rpcPermission(one))).toBe(
+          String(RpcPermission.fromString(one))
+        );
+        expect(String(blobPermission(one))).toBe(
+          String(BlobPermission.fromString(one))
+        );
+        expect(String(identityPermission(one))).toBe(
+          String(IdentityPermission.fromString(one))
+        );
+        expect(String(accountPermission(one))).toBe(
+          String(AccountPermission.fromString(one))
+        );
+        expect(String(includeScope(one))).toBe(
+          String(IncludeScope.fromString(one))
+        );
+      }
+    }
+
+    // More strings were read than are kept: some were let go and read again.
+    expect(n).toBeGreaterThan(2 * READ_KEPT);
   });
 });

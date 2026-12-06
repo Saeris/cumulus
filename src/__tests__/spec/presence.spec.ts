@@ -6,17 +6,16 @@ import { expectSpecRecord } from "./conforms";
 import {
   call,
   makeGroup,
-  mayRead,
   membersOf,
   metaOf,
   query,
-  readRecord,
   requestJoin,
   spaceOf,
   update,
   writeAs,
   type Group
 } from "./groups";
+import { mayRead, readRecord } from "./readers";
 import { claim } from "./claim";
 
 /**

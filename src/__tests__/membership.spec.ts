@@ -3,11 +3,13 @@ import * as TID from "@atcute/tid";
 import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../lexicons";
+import { serviceJwt } from "../notices";
 import type { Write } from "../repo/records";
 import type { Answer } from "../xrpc";
 import {
   createGroup,
   HANDLE_DOMAIN,
+  ownIdentity,
   SERVICE_DID,
   serviceAuth,
   startSandbox,
@@ -88,9 +90,12 @@ const ask = async (
           headers: { ...headers, "content-type": "application/json" },
           body: JSON.stringify(body)
         });
-  const answer = await response.json<Record<string, unknown>>();
+  const text = await response.text();
+  // A procedure whose lexicon declares no output answers nothing: read as `{}`, as `asGroup` reads it.
+  const answer =
+    text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
 
-  if (response.status === 200) {
+  if (response.status === 200 && text !== "") {
     expect(issues(lxm, answer)).toEqual([]);
   }
 
@@ -1285,7 +1290,12 @@ describe("a group's members and roles", () => {
         }
       );
 
-      return { status: response.status, body: await response.json() };
+      const text = await response.text();
+
+      return {
+        status: response.status,
+        body: text === "" ? {} : (JSON.parse(text) as unknown)
+      };
     };
     const bytes = {
       $bytes: Buffer.alloc(32, 7).toString("base64").replace(/[=]+$/u, "")
@@ -1360,6 +1370,32 @@ describe("a group's members and roles", () => {
           body: { error: "InvalidRequest", message: "not a space: nope" }
         }
       );
+
+      // In the reference PDS's order: the token before the input, its issuer before its audience, and a revision too far ahead before whether the space was ever made.
+      const unsigned = await sandbox.fetch(
+        "/xrpc/com.atproto.space.notifyRepoUpdate",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ...update, space: "nope" })
+        }
+      );
+
+      expect(unsigned.status).toBe(401);
+      await expect(unsigned.json()).resolves.toMatchObject({
+        error: "MissingJwt"
+      });
+      await expect(notify(erin, update, SERVICE_DID)).resolves.toMatchObject({
+        status: 403,
+        body: { message: "notifyRepoUpdate's issuer is not the repo" }
+      });
+      await expect(
+        notify(dave, {
+          ...update,
+          space: `at:space/${club}/com.example.none/self`,
+          repoRev: TID.create((Date.now() + 3_600_000) * 1000, 0)
+        })
+      ).resolves.toMatchObject({ status: 400, body: { error: "FutureRev" } });
     });
 
     it("is not accepted once their repo there is empty again, as the digest they last told says", async () => {
@@ -1379,6 +1415,82 @@ describe("a group's members and roles", () => {
         )
       ).resolves.toEqual({ status: 200, body: {} });
       await expect(accepted()).resolves.toBe(false);
+    });
+
+    /**
+     * Word of a write is the account's own to give: a token from a service of the account (its labeler, `did#atproto_labeler`) is not the account saying its repo was written, so it moves nothing in a space's writer set, as the reference PDS and group host refuse it. The methods a person calls for themselves take a service of theirs as them, as the reference group host takes it.
+     */
+    it("is told only by the account itself, not by a service of it, which joins as the account all the same", async () => {
+      const own = await ownIdentity(sandbox);
+      const labeler = `${own.did}#atproto_labeler`;
+      const signed = async (iss: string, lxm: string, aud: string) =>
+        `Bearer ${await serviceJwt(own.key, { iss, aud, lxm })}`;
+      const notifying = async (iss: string): Promise<unknown> => {
+        const lxm = "com.atproto.space.notifyRepoUpdate";
+        const response = await sandbox.fetch(`/xrpc/${lxm}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: await signed(iss, lxm, `${club}#atproto_pds`)
+          },
+          body: JSON.stringify({
+            space: members(club),
+            repo: own.did,
+            repoRev: TID.now(),
+            data: bytes
+          })
+        });
+
+        const text = await response.text();
+
+        return {
+          status: response.status,
+          body: text === "" ? {} : (JSON.parse(text) as unknown)
+        };
+      };
+      const standing = async (): Promise<unknown> => {
+        const lxm = "org.atgrp.internal.getGroup";
+        const response = await sandbox.fetch(`/xrpc/${lxm}?group=${club}`, {
+          headers: { authorization: await signed(own.did, lxm, SERVICE_DID) }
+        });
+
+        return (
+          (await response.json<Record<string, unknown>>())["group"] as {
+            viewer: { accepted?: boolean };
+          }
+        ).viewer.accepted;
+      };
+
+      expect(
+        (
+          await sandbox.fetch("/xrpc/org.atgrp.requestJoin", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: await signed(
+                labeler,
+                "org.atgrp.requestJoin",
+                SERVICE_DID
+              )
+            },
+            body: JSON.stringify({ group: club })
+          })
+        ).status
+      ).toBe(200);
+      await expect(standing()).resolves.toBe(false);
+      await expect(notifying(labeler)).resolves.toEqual({
+        status: 403,
+        body: {
+          error: "Forbidden",
+          message: "notifyRepoUpdate's issuer is not the repo"
+        }
+      });
+      await expect(standing()).resolves.toBe(false);
+      await expect(notifying(own.did)).resolves.toEqual({
+        status: 200,
+        body: {}
+      });
+      await expect(standing()).resolves.toBe(true);
     });
   });
 });

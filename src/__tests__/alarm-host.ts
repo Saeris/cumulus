@@ -1,7 +1,10 @@
 /**
- * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
+ * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
  */
+import { Credentials } from "../credentials";
+import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
+import { Moderation, type Queued } from "../moderation";
 
 export { HostDO } from "../host-do";
 // oxlint-disable-next-line import/no-default-export -- a Worker's handlers are its module's default export
@@ -11,5 +14,128 @@ export class GroupDO extends Base {
   /** The group's alarm, now: after anything running in the object that it waits on, as the runtime's would. */
   async runAlarm(): Promise<void> {
     await this.alarm();
+  }
+
+  /** The alarm `lapse` started. */
+  #lapsing: Promise<void> | undefined;
+
+  /** The arrival under way here lapsed, as if a day had passed, and the alarm started on it, as the runtime starts it then: answered as soon as the alarm has started, so a test may let go what it waits on; `lapsed` answers once it is done. */
+  lapse(): void {
+    this.ctx.storage.sql.exec(
+      "UPDATE arrival SET lapses_at = ?",
+      Date.now() - 1
+    );
+    this.#lapsing = this.alarm();
+  }
+
+  async lapsed(): Promise<void> {
+    await this.#lapsing;
+  }
+
+  /** The tables of word owed and of the moderation queue's subjects made again as an object kept them before their kinds and statuses were checked, with `notices` and `subjects` in them, then read as this object reads them when it starts, twice: what they hold after, what is claimed of the word owed, and what the schema says to a status no subject may have. */
+  keptBefore(
+    notices: readonly { kind: string; nextAt: number }[],
+    subjects: readonly { subject: string; status: string }[]
+  ): {
+    notices: Record<string, SqlStorageValue>[];
+    claimed: number[];
+    subjects: (Queued | undefined)[];
+    refused: string;
+  } {
+    const { sql } = this.ctx.storage;
+
+    sql.exec(`
+      DROP TABLE notice;
+      CREATE TABLE notice (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, space TEXT NOT NULL, target TEXT NOT NULL, token TEXT NOT NULL, body TEXT NOT NULL, retries INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, deliver_by INTEGER NOT NULL);
+      DROP TABLE mod_subject;
+      CREATE TABLE mod_subject (subject TEXT PRIMARY KEY, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+    `);
+
+    for (const { kind, nextAt } of notices) {
+      sql.exec(
+        "INSERT INTO notice (kind, space, target, token, body, retries, attempts, next_at, deliver_by) VALUES (?, 'at:space/did:plc:a/b.c/d', 'did:plc:t', '', '{}', 1, 2, ?, ?)",
+        kind,
+        nextAt,
+        nextAt + 60_000
+      );
+    }
+
+    for (const { subject, status } of subjects) {
+      sql.exec(
+        "INSERT INTO mod_subject (subject, status, created_at, updated_at) VALUES (?, ?, 1, 2)",
+        subject,
+        status
+      );
+    }
+
+    // Each started as the object starts it, then again, as it starts again and again: the second finds nothing to make again.
+    const credentials = [new Credentials(sql), new Credentials(sql)];
+    const moderation = [new Moderation(sql), new Moderation(sql)];
+    const claimed =
+      credentials
+        .at(-1)
+        ?.claim(Date.now(), 10)
+        .map(({ id }) => id) ?? [];
+    const queued = subjects.map(({ subject }) =>
+      moderation.at(-1)?.subject(subject)
+    );
+    let refused = "";
+
+    try {
+      sql.exec(
+        "UPDATE mod_subject SET status = 'escalated' WHERE subject = ?",
+        subjects[0]?.subject ?? ""
+      );
+    } catch (cause) {
+      refused = cause instanceof Error ? cause.message : String(cause);
+    }
+
+    return {
+      notices: sql
+        .exec(
+          "SELECT id, kind, attempts, next_at, state, lease_until FROM notice ORDER BY id"
+        )
+        .toArray(),
+      claimed,
+      subjects: queued,
+      refused
+    };
+  }
+
+  /** The table of what was spent made again as an object kept it before it was indexed by when each lapses, with `spent` in it, then started as this object starts it, twice: what it holds after, its indexes, and how what lapsed is forgotten as each new thing is spent. */
+  spentBefore(spent: readonly { key: string; until: number }[]): {
+    spent: Record<string, SqlStorageValue>[];
+    indexes: Record<string, SqlStorageValue>[];
+    plan: Record<string, SqlStorageValue>[];
+  } {
+    const { sql } = this.ctx.storage;
+
+    sql.exec(`
+      DROP TABLE spent;
+      CREATE TABLE spent (kind TEXT NOT NULL, key TEXT NOT NULL, until INTEGER NOT NULL, PRIMARY KEY (kind, key));
+    `);
+
+    for (const { key, until } of spent) {
+      sql.exec(
+        "INSERT INTO spent (kind, key, until) VALUES ('dpop', ?, ?)",
+        key,
+        until
+      );
+    }
+
+    // Started as the object starts it, then again.
+    void [new Grants(sql), new Grants(sql)];
+
+    return {
+      spent: sql.exec("SELECT key, until FROM spent ORDER BY key").toArray(),
+      indexes: sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'spent' AND sql IS NOT NULL"
+        )
+        .toArray(),
+      plan: sql
+        .exec("EXPLAIN QUERY PLAN DELETE FROM spent WHERE until <= ?", 0)
+        .toArray()
+    };
   }
 }

@@ -15,7 +15,6 @@ import {
   revokeConnectedApp,
   searchActors
 } from "./absent";
-import { CLOSE, closeInbox, LIST, SET, setInbox } from "./experimental/inboxes";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
@@ -36,13 +35,8 @@ import {
   logout,
   switchTo
 } from "./console";
-import {
-  checkAddress,
-  CREATE_GROUP,
-  createGroup,
-  groupObject,
-  hostObject
-} from "./groups";
+import { checkAddress, CREATE_GROUP, createGroup } from "./groups";
+import { groupObject, hostObject } from "./objects";
 import {
   activateAccount,
   activateArriving,
@@ -68,7 +62,7 @@ import {
 } from "./migration";
 import { hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
-import { checkParams, INPUT_AT_MOST } from "./lexicons";
+import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
   cancelJoinRequest,
   denyJoinRequest,
@@ -86,6 +80,7 @@ import {
   signedIn,
   type Asking
 } from "./membership";
+import { changeMembers, listSpaceMembers } from "./memberspace";
 import {
   querySelfHistory,
   querySubjectHistory,
@@ -115,7 +110,7 @@ import {
   spaceRead
 } from "./space-reads";
 import {
-  answered,
+  checkEncoding,
   failure,
   inactive,
   invalid,
@@ -571,15 +566,19 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
-  "com.atproto.space.getSpace": async (c, config) =>
-    c.json(
-      await getSpace(
-        c.env,
-        config,
-        c.req.raw.headers,
-        new URL(c.req.url).searchParams
-      )
-    ),
+  "com.atproto.space.getSpace": async (c, config) => {
+    const params = queryOf(c, "com.atproto.space.getSpace");
+
+    return c.json(await getSpace(c.env, config, c.req.raw.headers, params));
+  },
+
+  "com.atproto.memberspace.listMembers": async (c, config) => {
+    const params = queryOf(c, "com.atproto.memberspace.listMembers");
+
+    return c.json(
+      await listSpaceMembers(c.env, config, c.req.raw.headers, params)
+    );
+  },
 
   "com.atproto.admin.getSubjectStatus": async (c, config) =>
     c.json(
@@ -735,28 +734,30 @@ const queries: Readonly<Record<string, Method>> = {
     )
 };
 
-/** A procedure's JSON input, read whole up to the most any method reads. */
-const input = async (c: Ctx): Promise<unknown> => {
-  if (!(c.req.header("content-type") ?? "").startsWith("application/json")) {
-    throw invalid("the input is application/json");
-  }
+/** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
+const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
+  const bytes = await c.req.arrayBuffer();
 
-  const text = await c.req.text();
+  checkEncoding(c.req.raw.headers, "application/json", bytes.byteLength === 0);
 
-  if (text.length > INPUT_AT_MOST) {
+  if (bytes.byteLength > most) {
     throw new XrpcError(
       413,
       "PayloadTooLargeError",
-      `a JSON input is at most ${String(INPUT_AT_MOST)} bytes`
+      `a JSON input is at most ${String(most)} bytes`
     );
   }
 
   try {
-    return JSON.parse(text) as unknown;
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch {
     throw invalid("the input is not JSON");
   }
 };
+
+/** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */
+const WRITE_AT_MOST = 1_000_000;
+const DELETE_AT_MOST = 150 * 1024;
 
 const procedures: Readonly<Record<string, Method>> = {
   [CREATE_GROUP]: async (c, config) =>
@@ -806,22 +807,42 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.space.createRecord": async (c, config) =>
     c.json(
-      await spaceCreateRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spaceCreateRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.putRecord": async (c, config) =>
     c.json(
-      await spacePutRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spacePutRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.deleteRecord": async (c, config) =>
     c.json(
-      await spaceDeleteRecord(c.env, config, c.req.raw.headers, await input(c))
+      await spaceDeleteRecord(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, DELETE_AT_MOST)
+      )
     ),
 
   "com.atproto.space.applyWrites": async (c, config) =>
     c.json(
-      await spaceApplyWrites(c.env, config, c.req.raw.headers, await input(c))
+      await spaceApplyWrites(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, WRITE_AT_MOST)
+      )
     ),
 
   "com.atproto.repo.createRecord": async (c, config) =>
@@ -902,6 +923,39 @@ const procedures: Readonly<Record<string, Method>> = {
         config,
         c.req.raw.headers,
         "com.atproto.space.deleteSpace",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.space.removeWriter": async (c, config) =>
+    c.json(
+      await manageSpace(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.space.removeWriter",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.memberspace.putMembers": async (c, config) =>
+    c.json(
+      await changeMembers(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.memberspace.putMembers",
+        await input(c)
+      )
+    ),
+
+  "com.atproto.memberspace.removeMembers": async (c, config) =>
+    c.json(
+      await changeMembers(
+        c.env,
+        config,
+        c.req.raw.headers,
+        "com.atproto.memberspace.removeMembers",
         await input(c)
       )
     ),
@@ -1145,46 +1199,6 @@ app.get("/img/:did/:cid", async (c) =>
   )
 );
 
-// An experiment of this host's own, no part of the spec (`src/experimental/inboxes.ts`): answered only while `EXPERIMENTAL_GROUP_INBOXES` is on, and otherwise as a path the host never had.
-app.use("/experimental/*", async (c, next) => {
-  if (configFrom(c.env).groupInboxes) {
-    await next();
-
-    return;
-  }
-
-  return c.notFound();
-});
-
-app.post(SET, async (c) =>
-  c.json(
-    await setInbox(c.env, configFrom(c.env), c.req.raw.headers, await input(c))
-  )
-);
-
-app.post(CLOSE, async (c) =>
-  c.json(
-    await closeInbox(
-      c.env,
-      configFrom(c.env),
-      c.req.raw.headers,
-      await input(c)
-    )
-  )
-);
-
-// A group's inboxes it advertises, to anyone: each with its type and the collections it takes.
-app.get(LIST, async (c) => {
-  const { did } = await groupNamed(
-    c,
-    param(new URL(c.req.url).searchParams, "group")
-  );
-
-  return c.json({
-    inboxes: await answered(groupObject(c.env, did).advertisedInboxes())
-  });
-});
-
 app.get("/.well-known/atproto-did", async (c) => {
   const name = hostName(new URL(c.req.url).host);
   const group = await hostObject(c.env).find(name);
@@ -1194,13 +1208,26 @@ app.get("/.well-known/atproto-did", async (c) => {
     : c.body(null, 404);
 });
 
+// A query is asked by GET, or HEAD, which Hono answers as GET without its body; a procedure by POST.
 app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
   const nsid = c.req.param("nsid");
   const config = configFrom(c.env);
-  const method = c.req.method === "GET" ? queries[nsid] : procedures[nsid];
+  const method = c.req.method === "POST" ? procedures[nsid] : queries[nsid];
 
   if (method !== undefined) {
-    return method(c, config);
+    const answer = await method(c, config);
+
+    // A procedure whose lexicon declares no output answers a success with nothing, as atproto's server ends a handler that returns nothing: no `{}`, and no Content-Type.
+    if (c.req.method === "POST" && answer.ok && answersNothing(nsid)) {
+      const headers = new Headers(answer.headers);
+
+      headers.delete("content-type");
+      headers.delete("content-length");
+
+      return new Response(null, { status: answer.status, headers });
+    }
+
+    return answer;
   }
 
   const expected =

@@ -8,7 +8,7 @@
 import type { Config, Env } from "./config";
 import { sha256 } from "./dpop";
 import { tokenFor } from "./grants";
-import { groupObject, hostObject } from "./groups";
+import { groupObject, hostObject } from "./objects";
 import { checkInput } from "./lexicons";
 import { groupNotFound } from "./group";
 import { caller, signedIn, type Asking } from "./membership";

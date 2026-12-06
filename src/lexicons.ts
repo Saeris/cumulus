@@ -67,7 +67,12 @@ import identitySignPlcOperation from "../lexicons/upstream/com/atproto/identity/
 import identitySubmitPlcOperation from "../lexicons/upstream/com/atproto/identity/submitPlcOperation.json";
 import labelRecord from "../lexicons/upstream/com/atproto/label/record.json";
 import managedspacePolicy from "../lexicons/upstream/com/atproto/managedspace/policy.json";
+import memberspaceDefs from "../lexicons/upstream/com/atproto/memberspace/defs.json";
+import memberspaceListMembers from "../lexicons/upstream/com/atproto/memberspace/listMembers.json";
+import memberspaceMember from "../lexicons/upstream/com/atproto/memberspace/member.json";
 import memberspacePolicy from "../lexicons/upstream/com/atproto/memberspace/policy.json";
+import memberspacePutMembers from "../lexicons/upstream/com/atproto/memberspace/putMembers.json";
+import memberspaceRemoveMembers from "../lexicons/upstream/com/atproto/memberspace/removeMembers.json";
 import personalspacePolicy from "../lexicons/upstream/com/atproto/personalspace/policy.json";
 import repoApplyWrites from "../lexicons/upstream/com/atproto/repo/applyWrites.json";
 import repoCreateRecord from "../lexicons/upstream/com/atproto/repo/createRecord.json";
@@ -110,6 +115,7 @@ import spaceNotifyRepoUpdate from "../lexicons/upstream/com/atproto/space/notify
 import spaceNotifySpaceUpdate from "../lexicons/upstream/com/atproto/space/notifySpaceUpdate.json";
 import spacePolicy from "../lexicons/upstream/com/atproto/space/policy.json";
 import spacePutRecord from "../lexicons/upstream/com/atproto/space/putRecord.json";
+import spaceRemoveWriter from "../lexicons/upstream/com/atproto/space/removeWriter.json";
 import spaceUpdateSpace from "../lexicons/upstream/com/atproto/space/updateSpace.json";
 import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
 import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
@@ -150,7 +156,12 @@ const DOCS = [
   identitySubmitPlcOperation,
   labelRecord,
   managedspacePolicy,
+  memberspaceDefs,
+  memberspaceListMembers,
+  memberspaceMember,
   memberspacePolicy,
+  memberspacePutMembers,
+  memberspaceRemoveMembers,
   personalspacePolicy,
   repoApplyWrites,
   repoCreateRecord,
@@ -193,6 +204,7 @@ const DOCS = [
   spaceNotifySpaceUpdate,
   spacePolicy,
   spacePutRecord,
+  spaceRemoveWriter,
   spaceUpdateSpace,
   syncGetBlob,
   syncListBlobs,
@@ -309,6 +321,17 @@ const method = (nsid: string): XrpcDefinition => {
   return def;
 };
 
+/** Whether `nsid` is a procedure whose lexicon declares no output, so that a success answers nothing. */
+export const answersNothing = (nsid: string): boolean => {
+  const def = lexicons[nsid]?.["main"];
+
+  return (
+    def?.kind === "definition" &&
+    def.type === "procedure" &&
+    def.output === undefined
+  );
+};
+
 /**
  * `input` as the procedure `nsid`'s lexicon describes it, or refused as `InvalidRequest`.
  */
@@ -372,6 +395,13 @@ export const checkParams = (
   }
 
   return read;
+};
+
+/** Whether `value` is what the lexicon `nsid`'s `main`, an object or a record, describes: for one of atproto's own policies, or a memberspace's member, read from an archive that no method's input has checked. */
+export const describes = (nsid: string, value: unknown): boolean => {
+  const schema = lexicons[nsid]?.["main"];
+
+  return schema?.kind === "schema" && v.is(schema, value);
 };
 
 /**

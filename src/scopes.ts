@@ -46,6 +46,50 @@ export interface PermissionSet {
   readonly permissions: readonly Listed[];
 }
 
+/** How many scope strings each reading of {@link once} keeps. */
+export const READ_KEPT = 1024;
+
+/**
+ * `read`, as it reads a scope string, with each string read once: a permission is decided many times over the same few strings, which reading again cost most of a decision. Scope strings come from clients, so only the last {@link READ_KEPT} strings read are kept, the oldest let go first; and what is kept is what the string alone says, nothing of the group or the caller asking.
+ */
+export const once = <T>(
+  read: (scope: string) => T | null
+): ((scope: string) => T | null) => {
+  const kept = new Map<string, T | null>();
+
+  return (scope) => {
+    if (kept.has(scope)) {
+      return kept.get(scope) ?? null;
+    }
+
+    const parsed = read(scope);
+    const oldest = kept.keys().next();
+
+    if (kept.size >= READ_KEPT && oldest.done !== true) {
+      kept.delete(oldest.value);
+    }
+
+    kept.set(scope, parsed);
+
+    return parsed;
+  };
+};
+
+/** `scope` read as each kind of permission atproto has, or `null` for one it is not: each string read once ({@link once}). */
+export const spacePermission = once((scope) =>
+  SpacePermission.fromString(scope)
+);
+export const repoPermission = once((scope) => RepoPermission.fromString(scope));
+export const rpcPermission = once((scope) => RpcPermission.fromString(scope));
+export const blobPermission = once((scope) => BlobPermission.fromString(scope));
+export const identityPermission = once((scope) =>
+  IdentityPermission.fromString(scope)
+);
+export const accountPermission = once((scope) =>
+  AccountPermission.fromString(scope)
+);
+export const includeScope = once((scope) => IncludeScope.fromString(scope));
+
 /** The standard's permission sets, by NSID. */
 const SETS: ReadonlyMap<string, PermissionSet> = new Map(
   [
@@ -59,7 +103,7 @@ const SETS: ReadonlyMap<string, PermissionSet> = new Map(
 
 /** The standard's permission set that `scope` includes, if it is one: `include:org.atgrp.authModerate`. */
 export const permissionSetOf = (scope: string): PermissionSet | undefined => {
-  const nsid = IncludeScope.fromString(scope)?.nsid;
+  const nsid = includeScope(scope)?.nsid;
 
   return nsid === undefined || scope !== `include:${nsid}`
     ? undefined
@@ -131,7 +175,7 @@ export type OtherSets = ReadonlyMap<string, OtherSet>;
 
 /** The `include:` scope `scope` is, if it is of another app's set: none of the standard's. */
 export const otherInclude = (scope: string): IncludeScope | undefined => {
-  const include = IncludeScope.fromString(scope) ?? undefined;
+  const include = includeScope(scope) ?? undefined;
 
   return include === undefined || include.nsid.startsWith(`${NS}.`)
     ? undefined
@@ -168,7 +212,7 @@ const spaceScope = (
   scope: string,
   group: string
 ): SpacePermission | undefined => {
-  const parsed = SpacePermission.fromString(scope) ?? undefined;
+  const parsed = spacePermission(scope) ?? undefined;
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a group is a DID
   return parsed?.withResolvedAuthority(group as `did:${string}:${string}`);
@@ -191,7 +235,7 @@ export const concrete = (
 
   for (const scope of granted.flatMap(listed)) {
     let made = scope.replaceAll("authority=self", `authority=${group}`);
-    const space = SpacePermission.fromString(made);
+    const space = spacePermission(made);
     const readOnly =
       space !== null &&
       space.manage === undefined &&
@@ -208,7 +252,7 @@ export const concrete = (
       made += made.includes("?") ? "&collection=*" : "?collection=*";
     }
 
-    const blob = BlobPermission.fromString(made);
+    const blob = blobPermission(made);
     const each =
       blob === null
         ? [made]
@@ -224,23 +268,28 @@ export const concrete = (
   return out;
 };
 
-/** The target of a space check: `space`, and the action asked, of a `collection` for a write. */
+/** The target of a space check: `space`, and the action asked, of a `collection` for a write, or the op managing it. Every target has every part, in one order, `undefined` where nothing is asked, so the matcher sees objects of one shape. */
 const target = (
   space: SpaceAt,
-  action: string,
-  collection: string | undefined
+  action: string | undefined,
+  collection: string | undefined,
+  manage: string | undefined
 ): SpacePermissionMatch =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the space's parts and the action are as `@atproto/oauth-scopes` matches them; one it doesn't know matches nothing
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the space's parts, the action and the op are as `@atproto/oauth-scopes` matches them; one it doesn't know matches nothing
   ({
-    ...space,
+    spaceType: space.spaceType,
+    authority: space.authority,
+    skey: space.skey,
     action,
-    ...(action === "read" || action === "read_self" ? {} : { collection })
+    collection:
+      action === "read" || action === "read_self" ? undefined : collection,
+    manage
   }) as unknown as SpacePermissionMatch;
 
 /** Whether a blob scope among `held` takes uploads of `accept`, a type or a pattern of them: one naming it, or a pattern holding it. */
 const takes = (held: readonly string[], accept: string): boolean =>
   held.some((scope) =>
-    (BlobPermission.fromString(scope)?.accept ?? []).some((pattern) => {
+    (blobPermission(scope)?.accept ?? []).some((pattern) => {
       const kind = pattern.endsWith("/*") ? pattern.slice(0, -1) : undefined;
 
       return (
@@ -262,21 +311,13 @@ export class Permissions {
 
   constructor(scopes: readonly string[], group: string) {
     this.#identities = scopes.flatMap(
-      (scope) => IdentityPermission.fromString(scope) ?? []
+      (scope) => identityPermission(scope) ?? []
     );
-    this.#accounts = scopes.flatMap(
-      (scope) => AccountPermission.fromString(scope) ?? []
-    );
-    this.#blobs = scopes.filter(
-      (scope) => BlobPermission.fromString(scope) !== null
-    );
-    this.#rpcs = scopes.flatMap(
-      (scope) => RpcPermission.fromString(scope) ?? []
-    );
+    this.#accounts = scopes.flatMap((scope) => accountPermission(scope) ?? []);
+    this.#blobs = scopes.filter((scope) => blobPermission(scope) !== null);
+    this.#rpcs = scopes.flatMap((scope) => rpcPermission(scope) ?? []);
     this.#spaces = scopes.flatMap((scope) => spaceScope(scope, group) ?? []);
-    this.#repos = scopes.flatMap(
-      (scope) => RepoPermission.fromString(scope) ?? []
-    );
+    this.#repos = scopes.flatMap((scope) => repoPermission(scope) ?? []);
   }
 
   /** May they `action` (`read`, `read_self`, `create`, `update`, `delete`) in `space`, on a `collection` record for a write? */
@@ -285,7 +326,7 @@ export class Permissions {
     collection: string | undefined,
     action: string
   ): boolean {
-    const asked = target(space, action, collection);
+    const asked = target(space, action, collection, undefined);
 
     return this.#spaces.some((scope) => scope.matches(asked));
   }
@@ -315,8 +356,7 @@ export class Permissions {
 
   /** May they `op` (`create`, `update`, `delete`) `space` itself? */
   manages(space: SpaceAt, op: string): boolean {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an op it doesn't know matches nothing
-    const asked = { ...space, manage: op } as unknown as SpacePermissionMatch;
+    const asked = target(space, undefined, undefined, op);
 
     return this.#spaces.some((scope) => scope.matches(asked));
   }
@@ -339,9 +379,9 @@ export class Permissions {
 /** `scope` as written for comparison: `self` made `group`, then as `@atproto/oauth-scopes` writes it. */
 const written = (scope: string, group: string): string =>
   spaceScope(scope, group)?.toString() ??
-  RepoPermission.fromString(scope)?.toString() ??
-  RpcPermission.fromString(scope)?.toString() ??
-  BlobPermission.fromString(scope)?.toString() ??
+  repoPermission(scope)?.toString() ??
+  rpcPermission(scope)?.toString() ??
+  blobPermission(scope)?.toString() ??
   scope;
 
 /**
@@ -359,10 +399,10 @@ export const covers = (
   }
 
   const holding = held.filter(
-    (one) => SpacePermission.fromString(one)?.manage === undefined
+    (one) => spacePermission(one)?.manage === undefined
   );
   const permissions = new Permissions(holding, group);
-  const repo = RepoPermission.fromString(scope);
+  const repo = repoPermission(scope);
 
   if (repo !== null) {
     return repo.collection.every((collection) =>
@@ -370,12 +410,12 @@ export const covers = (
     );
   }
 
-  const rpc = RpcPermission.fromString(scope);
+  const rpc = rpcPermission(scope);
 
   if (rpc !== null) {
     return rpc.lxm.every((lxm) =>
       held.some((one) => {
-        const theirs = RpcPermission.fromString(one);
+        const theirs = rpcPermission(one);
 
         return (
           theirs !== null &&
@@ -386,7 +426,7 @@ export const covers = (
     );
   }
 
-  const blob = BlobPermission.fromString(scope);
+  const blob = blobPermission(scope);
 
   if (blob !== null) {
     return blob.accept.every((accept) => takes(holding, accept));
@@ -407,7 +447,7 @@ export const covers = (
   if (space.manage !== undefined) {
     return space.manage.every((op) =>
       held.some((one) => {
-        const theirs = SpacePermission.fromString(one);
+        const theirs = spacePermission(one);
 
         return (
           theirs !== null &&

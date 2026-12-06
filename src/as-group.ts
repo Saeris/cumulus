@@ -5,7 +5,7 @@ import type { Config, Env } from "./config";
 import { random, sha256 } from "./dpop";
 import { groupNotFound } from "./group";
 import { tokenFor } from "./grants";
-import { groupObject, hostObject } from "./groups";
+import { groupObject, hostObject } from "./objects";
 import { checkInput } from "./lexicons";
 import { isInbox } from "./invites";
 import { spaceAt } from "./rbac";
@@ -50,11 +50,7 @@ export const getGroupAuth = async (
 
   const at = spaceAt(space);
 
-  // Another account's space of another type, with the experiment on (`src/experimental/inboxes.ts`), where the group writes as far as the member's roles grant it across the group.
-  if (
-    at === undefined ||
-    (at.authority !== group && !isInbox(at) && !config.groupInboxes)
-  ) {
+  if (at === undefined || (at.authority !== group && !isInbox(at))) {
     throw invalid("not one of this group's spaces");
   }
 
@@ -116,7 +112,7 @@ export const getSession = async (
   };
 };
 
-/** `com.atproto.space.createSpace`, `updateSpace` or `deleteSpace`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */
+/** `com.atproto.space.createSpace`, `updateSpace`, `deleteSpace` or `removeWriter`, as the group, with its input as the standard's lexicon describes it: what the group's object answers. */
 export const manageSpace = async (
   env: Env,
   config: Config,
@@ -124,7 +120,8 @@ export const manageSpace = async (
   nsid:
     | "com.atproto.space.createSpace"
     | "com.atproto.space.updateSpace"
-    | "com.atproto.space.deleteSpace",
+    | "com.atproto.space.deleteSpace"
+    | "com.atproto.space.removeWriter",
   body: unknown
 ): Promise<Record<string, unknown>> => {
   checkInput(nsid, body);
@@ -139,6 +136,7 @@ export const manageSpace = async (
     spaceType: string;
     skey?: string;
     policy: unknown;
+    repo: string;
   };
 
   if (nsid === "com.atproto.space.createSpace") {
@@ -156,9 +154,11 @@ export const manageSpace = async (
   await answered(
     nsid === "com.atproto.space.updateSpace"
       ? group.updateSpace(member, as, asked.space, asked.policy)
-      : group.deleteSpace(member, as, asked.space)
+      : nsid === "com.atproto.space.removeWriter"
+        ? group.removeWriter(member, as, asked.space, asked.repo)
+        : group.deleteSpace(member, as, asked.space)
   );
 
-  // No output is declared: an empty object, as the reference answers.
+  // No output is declared: the route answers nothing.
   return {};
 };

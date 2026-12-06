@@ -29,7 +29,9 @@ export const inboxOf = (did: string): string => spaceUri(did, INBOX, "self");
 /** Whether `at` is someone's inbox. */
 export const isInbox = (at: SpaceAt): boolean => at.spaceType === INBOX;
 
-/** An invite the group sent, waiting, as the host keeps it. */
+/**
+ * An invite the group sent, waiting, as the host keeps it. It has one state, waiting, while its row is here, from when the group writes it (`Group.#writeInvite`, to someone not a member) until it is gone, by any of: redeemed (`requestJoin`); spent by any membership written for its invitee, created, changed or deleted, in that membership's own transaction (`Group.#write`); declined; deleted by the group, which revokes it; or lapsed (`sweepInvites`). Gone, it is gone: an invite after it is another, written only to someone not a member then. So none outlives its invitee's first membership, and none admits them again once they are put out.
+ */
 export interface Invite {
   readonly seq: number;
   readonly invitee: string;

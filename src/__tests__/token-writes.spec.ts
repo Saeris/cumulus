@@ -44,6 +44,13 @@ const expectOutput = (nsid: string, body: unknown): void => {
   ).toEqual([]);
 };
 
+/** A rule the group keeps, titled `title`. */
+const aRule = (title: string): Record<string, unknown> => ({
+  $type: "org.atgrp.rule",
+  title,
+  text: "As written."
+});
+
 const membership = (
   action: "create" | "update" | "delete",
   member: string,
@@ -404,30 +411,61 @@ describe("writing as the group with a token", () => {
       }
     });
 
-    for (const [collection, rkey] of [
-      ["org.atgrp.space", "3mabcdefghij2"],
-      ["com.atproto.space.policy", "self"]
-    ] as const) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
-      const refused = await asGroup(
-        sandbox,
-        steward,
-        "com.atproto.space.putRecord",
-        {
-          body: {
+    const index = await asGroup(
+      sandbox,
+      steward,
+      "com.atproto.space.putRecord",
+      {
+        body: {
+          repo: group,
+          space: membersOf(group),
+          collection: "org.atgrp.space",
+          rkey: "3mabcdefghij2",
+          record: { $type: "org.atgrp.space" }
+        }
+      }
+    );
+
+    expect(index).toMatchObject({
+      status: 403,
+      body: { error: "ScopeMissing" }
+    });
+
+    // A space's published policy and members are the host's to write from its configuration, in any repo, as a PDS refuses a direct write of either: `InvalidRequest`, before the token's scope is asked, by every write method.
+    for (const collection of [
+      "com.atproto.space.policy",
+      "com.atproto.memberspace.member"
+    ]) {
+      const record = { $type: collection };
+      const asked = { repo: group, space: membersOf(group), collection };
+
+      for (const [nsid, body] of [
+        ["com.atproto.space.createRecord", { ...asked, record }],
+        ["com.atproto.space.putRecord", { ...asked, rkey: "self", record }],
+        ["com.atproto.space.deleteRecord", { ...asked, rkey: "self" }],
+        [
+          "com.atproto.space.applyWrites",
+          {
             repo: group,
             space: membersOf(group),
-            collection,
-            rkey,
-            record: { $type: collection }
+            writes: [
+              {
+                $type: "com.atproto.space.applyWrites#delete",
+                collection,
+                rkey: "self"
+              }
+            ]
           }
-        }
-      );
-
-      expect(refused).toMatchObject({
-        status: 403,
-        body: { error: "ScopeMissing" }
-      });
+        ]
+      ] as const) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        await expect(
+          asGroup(sandbox, steward, nsid, { body })
+        ).resolves.toMatchObject({
+          status: 400,
+          body: { error: "InvalidRequest" }
+        });
+      }
     }
 
     // A rule, as an admin's token writes one, at a TID, without saying where.
@@ -463,6 +501,175 @@ describe("writing as the group with a token", () => {
         }
       })
     ).resolves.toEqual({ status: 200, body: {} });
+  });
+
+  it("answers a write in a space as a PDS answers it, so an app written for an account's spaces writes in a group's unchanged", async () => {
+    const steward = await groupToken(sandbox, alice, group, membersOf(group));
+    const space = membersOf(group);
+    const write = async (
+      nsid: string,
+      body: Record<string, unknown>
+    ): Promise<{ status: number; body: Record<string, unknown> }> =>
+      asGroup(sandbox, steward, nsid, {
+        body: { repo: group, space, ...body }
+      });
+
+    // A record with no `$type` takes its collection's, as `prepareWrite` fills it in; one naming another is refused.
+    const untyped = await write("com.atproto.space.createRecord", {
+      collection: "org.atgrp.rule",
+      record: { title: "Untyped", text: "No type." }
+    });
+
+    expect(untyped).toMatchObject({
+      status: 200,
+      body: { validationStatus: "valid" }
+    });
+    expectSpecRecord(
+      "org.atgrp.rule",
+      await sandbox.call(
+        "GROUP",
+        group,
+        "spaceRecord",
+        space,
+        "org.atgrp.rule",
+        String(untyped.body["uri"]).split("/").at(-1)
+      )
+    );
+    await expect(
+      write("com.atproto.space.createRecord", {
+        collection: "org.atgrp.rule",
+        record: { ...aRule("Mistyped"), $type: "org.atgrp.role" }
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+
+    // The refusals each lexicon names: a create over a record, and an update or delete in a batch of one that isn't there.
+    const rkey = "3mabcdefghij3";
+
+    expect(
+      (
+        await write("com.atproto.space.createRecord", {
+          collection: "org.atgrp.rule",
+          rkey,
+          record: aRule("Once")
+        })
+      ).status
+    ).toBe(200);
+    await expect(
+      write("com.atproto.space.createRecord", {
+        collection: "org.atgrp.rule",
+        rkey,
+        record: aRule("Twice")
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "RecordAlreadyExists" }
+    });
+
+    for (const action of ["update", "delete"] as const) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      await expect(
+        write("com.atproto.space.applyWrites", {
+          writes: [
+            {
+              $type: `com.atproto.space.applyWrites#${action}`,
+              collection: "org.atgrp.rule",
+              rkey: "3mabcdefghij4",
+              ...(action === "update" && { value: aRule("Nobody's") })
+            }
+          ]
+        })
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "RecordNotFound" }
+      });
+    }
+
+    // `validate: false` answers no `validationStatus`, for a single write or each of a batch's; `validate: true` refuses a record whose lexicon the host doesn't know, before anything else is asked of it.
+    const unvalidated = await write("com.atproto.space.putRecord", {
+      collection: "org.atgrp.rule",
+      rkey,
+      record: aRule("Unvalidated"),
+      validate: false
+    });
+
+    expect(unvalidated.status).toBe(200);
+    expect(unvalidated.body).not.toHaveProperty("validationStatus");
+
+    const batch = await write("com.atproto.space.applyWrites", {
+      validate: false,
+      writes: [
+        {
+          $type: "com.atproto.space.applyWrites#create",
+          collection: "org.atgrp.rule",
+          value: aRule("Batched")
+        }
+      ]
+    });
+
+    expect(batch.status).toBe(200);
+    expect(
+      (batch.body["results"] as Record<string, unknown>[])[0]
+    ).not.toHaveProperty("validationStatus");
+    await expect(
+      write("com.atproto.space.createRecord", {
+        collection: "com.example.unknown",
+        record: { $type: "com.example.unknown" },
+        validate: true
+      })
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "InvalidRequest" }
+    });
+
+    // A body is counted in bytes, as a PDS reads it: 1,000,000 for a write that carries records, 150 KiB for a delete. A record of a million characters of three bytes each is over, though fewer than a million UTF-16 units.
+    await expect(
+      write("com.atproto.space.createRecord", {
+        collection: "org.atgrp.rule",
+        record: aRule("€".repeat(340_000))
+      })
+    ).resolves.toMatchObject({
+      status: 413,
+      body: { error: "PayloadTooLargeError" }
+    });
+    await expect(
+      write("com.atproto.space.deleteRecord", {
+        collection: "org.atgrp.rule",
+        rkey,
+        padding: "a".repeat(150 * 1024)
+      })
+    ).resolves.toMatchObject({
+      status: 413,
+      body: { error: "PayloadTooLargeError" }
+    });
+
+    // A record over 1 MiB of DRISL is refused, as `MAX_RECORD_SIZE` refuses it, though its JSON is under the body's limit: `9e15` is four bytes of JSON and nine of DRISL.
+    const large = await proven(
+      sandbox,
+      steward.key,
+      "/xrpc/com.atproto.space.createRecord",
+      {
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          repo: group,
+          space,
+          collection: "org.atgrp.rule",
+          record: { ...aRule("Too large"), numbers: "NUMBERS" }
+        }).replace(
+          '"NUMBERS"',
+          `[${Array.from({ length: 120_000 }, () => "9e15").join(",")}]`
+        ),
+        token: steward.token
+      }
+    );
+
+    expect(large.status).toBe(400);
+    await expect(large.json()).resolves.toMatchObject({
+      error: "InvalidRequest",
+      message: expect.stringMatching(/large/u)
+    });
   });
 
   it("takes an image for the group's avatar, of a type the token holds, linked only once uploaded, and serves no file a record doesn't reference publicly", async () => {

@@ -59,6 +59,27 @@ export const OAUTH_ERRORS: ReadonlySet<string> = new Set([
 export const invalid = (message: string): XrpcError =>
   new XrpcError(400, "InvalidRequest", message);
 
+/** Refuses a procedure's input as atproto's `xrpc-server` refuses it, in its words: none sent (`empty`), no `Content-Type`, or one other than `encoding` (any at all, where the lexicon takes every encoding), read lower-cased and its parameters dropped. */
+export const checkEncoding = (
+  headers: Headers,
+  encoding: string,
+  empty: boolean
+): void => {
+  if (empty) {
+    throw invalid("A request body is expected but none was provided");
+  }
+
+  const type = headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
+
+  if (type === undefined || type === "") {
+    throw invalid("Request encoding (Content-Type) required but not provided");
+  }
+
+  if (encoding !== "*/*" && type !== encoding) {
+    throw invalid(`Wrong request encoding (Content-Type): ${type}`);
+  }
+};
+
 export const unauthorized = (error: string, message: string): XrpcError =>
   new XrpcError(401, error, message);
 

@@ -1,9 +1,9 @@
 /**
  * The reference host's own methods for what this host does not have, which its console asks as it draws its pages: AI apps a member connected over MCP (`mcp.rs`), app passwords (`app_passwords.rs`), an account moved in from the console (`account_move.rs`) and a typeahead service to find accounts by (`actor_search.rs`). None is the spec's, and none is faked: each answers what is true here, that there are none, or refuses what can't apply in the method's own words, after asking who calls and of which group as the reference asks.
  */
-import { groupObject } from "./groups";
 import { checkInput } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
+import { groupObject } from "./objects";
 import { answered, XrpcError } from "./xrpc";
 
 const INTERNAL = "org.atgrp.internal";

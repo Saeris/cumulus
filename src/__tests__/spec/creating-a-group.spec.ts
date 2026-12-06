@@ -25,19 +25,16 @@ import {
   didDocument,
   eventually,
   makeGroup,
-  mayRead,
   membersOf,
   membership,
   metaOf,
   query,
-  readRecord,
-  readRepo,
   requestJoin,
   update,
   writeAs,
-  writers,
   type Group
 } from "./groups";
+import { mayRead, readRecord, readRepo, writers } from "./readers";
 import { claim } from "./claim";
 
 /** A record's list at `key`, or none. */

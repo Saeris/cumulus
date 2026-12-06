@@ -3,18 +3,17 @@
  *
  * The records' lists are of objects (`{role}`), but for a role's `permissions` and `canAssign`, and a membership's `roles`, which are strings alone, as the proposal has them.
  */
-import {
-  RepoPermission,
-  RpcPermission,
-  SpacePermission
-} from "@atproto/oauth-scopes";
+import type { SpacePermission } from "@atproto/oauth-scopes";
 import {
   NS,
   Permissions,
   WRITES,
   concrete,
+  repoPermission,
+  rpcPermission,
   scopesOf,
   setOf,
+  spacePermission,
   type SpaceAt
 } from "./scopes";
 
@@ -186,8 +185,7 @@ export class Policy {
     for (const scope of this.permissions(roles)) {
       const held = new Permissions([scope], this.space.authority);
 
-      for (const collection of SpacePermission.fromString(scope)?.collection ??
-        []) {
+      for (const collection of spacePermission(scope)?.collection ?? []) {
         for (const action of WRITES) {
           if (held.space(this.space, collection, action)) {
             add(out, collection, action);
@@ -342,7 +340,7 @@ export const actionsOf = (scopes: readonly string[]): Action[] => {
       continue;
     }
 
-    const rpc = RpcPermission.fromString(scope);
+    const rpc = rpcPermission(scope);
 
     if (rpc !== null) {
       for (const [method, action] of BY_METHOD) {
@@ -354,7 +352,7 @@ export const actionsOf = (scopes: readonly string[]): Action[] => {
       continue;
     }
 
-    const space = SpacePermission.fromString(scope);
+    const space = spacePermission(scope);
 
     if (space !== null) {
       spaceActions(space, out);
@@ -412,7 +410,7 @@ export const repoCollectionsFor = (
   [
     ...new Set(
       theirs(granted, roles).flatMap(
-        (scope) => RepoPermission.fromString(scope)?.collection ?? []
+        (scope) => repoPermission(scope)?.collection ?? []
       )
     )
   ].toSorted();
