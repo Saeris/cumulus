@@ -2114,11 +2114,15 @@ export class GroupDO extends DurableObject<Env> {
     return account.did;
   }
 
-  /** The MAC headers of `asked`, a MAC a reader asked for, over `vouched`: a record's URI and CID, or a commit. */
+  /** The MAC headers of `asked`, a MAC a reader asked for, over `vouched`: a record's URI and CID, or a commit; none, where a session asked for none. */
   async #mac(
-    asked: MacAsked,
+    asked: MacAsked | undefined,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
+    if (asked === undefined) {
+      return {};
+    }
+
     const params = {
       ...asked,
       secret: await decapsulated(await this.#repo.kem(), asked.keyShare)
@@ -2141,14 +2145,16 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued: refused if the credential was revoked since. Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
+   * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued, refused if the credential was revoked since; or for a session acting as the group whose member reads its repo there now (`Group.readsOwn`: in one of its own spaces, a member who reads it or may change it; in another account's, one whose roles act as the group anywhere, or may invite, in an inbox). Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
    */
   async spaceRead(asked: SpaceReadAsked): Promise<Answer<SpaceReadAnswer>> {
     return answer(async () => {
       const group = this.#active();
-      const { space } = asked;
+      const { space, reader } = asked;
 
-      if (this.#credentials.revoked(space, asked.jti, Date.now())) {
+      if (reader.kind === "session") {
+        this.#group.readsOwn(reader.member, reader.scope, space);
+      } else if (this.#credentials.revoked(space, reader.jti, Date.now())) {
         throw new XrpcError(
           401,
           "CredentialRevoked",

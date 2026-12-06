@@ -704,12 +704,19 @@ export const ownSpaceRead = async (
   const group = groupObject(env, token.group);
   const { member, scope } = token.grant;
 
-  if (params["repo"] !== token.group || spaceAt(space) === undefined) {
+  const at = spaceAt(space);
+
+  if (params["repo"] !== token.group || at === undefined) {
     throw new XrpcError(
       400,
       "RepoNotFound",
       `no repo ${String(params["repo"])} in ${space} for this session`
     );
+  }
+
+  // As the reference asks, the scope before the member's roles.
+  if (!token.permissions.space(at, undefined, "read_self")) {
+    throw scopeMissing(`space:${at.spaceType}?action=read_self`);
   }
 
   switch (nsid) {

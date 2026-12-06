@@ -1,7 +1,7 @@
 /**
  * The group as its spaces' authority and as the repo host of its own repo in each, as the reference group host answers it (`space_api.rs`, `authority_api.rs`, `group_spaces.rs`):
  *
- * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `getBlob`, a file the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request.
+ * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `getBlob`, a file the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request; and `getRecord`, `listRecords`, `getLatestCommit` and `listRepoOps` for a session acting as the group, of its own repo in a space it reads, as a PDS answers its account's own session there, with a MAC only if one is asked (the reference's from v0.14.0, `space_api.rs` `asked`).
  * - `authorizeSpaceSync`, which gives such a credential; `listWriters`, the writer set, to a credential for the authority; and, to a session as the group, `getDelegationToken` (a delegation the group signs, to buy a credential as any reader does) and `getSpace`.
  *
  * The credential is checked here, in the Worker; whether it has been revoked since is the group's object's to say, as it answers.
@@ -29,6 +29,7 @@ import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
 import { checkInput } from "./lexicons";
+import { bySession } from "./migration";
 import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./rbac";
 import { acting } from "./resource";
@@ -41,16 +42,25 @@ export interface MacAsked {
   readonly signatureParams: string;
 }
 
-/** A read of the group's repo in a space, as its object is asked it. */
+/** Who reads the group's repo in a space: a space credential the group issued (its `jti`: whether it was revoked since is the group's object's to say), or a session acting as the group (the member who approved it, and its scope), whose member must read the space at the read, as `Group.readsOwn` asks. */
+export type SpaceReader =
+  | { readonly kind: "credential"; readonly jti: string }
+  | {
+      readonly kind: "session";
+      readonly member: string;
+      readonly scope: string;
+    };
+
+/** A read of the group's repo in a space, as its object is asked it: the MAC asked for, which a credential's reader always asks and a session may not. */
 export type SpaceReadAsked = {
   readonly space: string;
-  readonly jti: string;
+  readonly reader: SpaceReader;
 } & (
   | {
       readonly kind: "getRecord";
       readonly collection: string;
       readonly rkey: string;
-      readonly mac: MacAsked;
+      readonly mac: MacAsked | undefined;
     }
   | {
       readonly kind: "listRecords";
@@ -59,13 +69,16 @@ export type SpaceReadAsked = {
       readonly limit: number;
       readonly excludeValues: boolean;
     }
-  | { readonly kind: "getLatestCommit" | "getRepo"; readonly mac: MacAsked }
+  | {
+      readonly kind: "getLatestCommit" | "getRepo";
+      readonly mac: MacAsked | undefined;
+    }
   | {
       readonly kind: "listRepoOps";
       readonly after: { readonly rev: string; readonly idx: number };
       readonly limit: number;
       readonly excludeValues: boolean;
-      readonly mac: MacAsked;
+      readonly mac: MacAsked | undefined;
     }
 );
 
@@ -199,8 +212,12 @@ const credential = async (
   return { jti: verified.jti };
 };
 
-/** The MAC of `profile` the request's `Accept-Signature` asks for: every read that vouches for a record or a commit must ask for one. */
-const macOf = (headers: Headers, profile: SpaceMacProfile): MacAsked => {
+/** The MAC of `profile` the request's `Accept-Signature` asks for: every read by a space credential that vouches for a record or a commit must ask for one; a session as the group may ask for none, as a PDS answers its account's own session. */
+const macOf = (
+  headers: Headers,
+  profile: SpaceMacProfile,
+  reader: SpaceReader
+): MacAsked | undefined => {
   let asked: MacAsked | undefined;
 
   try {
@@ -212,7 +229,7 @@ const macOf = (headers: Headers, profile: SpaceMacProfile): MacAsked => {
     throw refused(cause, 400, "InvalidSpaceMac");
   }
 
-  if (asked === undefined) {
+  if (asked === undefined && reader.kind === "credential") {
     throw new XrpcError(
       400,
       "InvalidSpaceMac",
@@ -246,15 +263,47 @@ const privately = (
   return body;
 };
 
-/** The space a read names, and the group whose repo it is, once the credential lets the request read it. */
+/** The space a read of `nsid` names, the group whose repo it is, and who reads it: a space credential that lets the request read it; or a session acting as the group, reading the group's own repo (`RepoNotFound` for another's) as far as its scope reads there (`ScopeMissing`), in the reference's order, the member's roles asked by the group's object. */
 const asked = async (
   env: Env,
   config: Config,
   headers: Headers,
+  nsid: string,
   params: Record<string, unknown>
-): Promise<{ space: string; group: string; jti: string }> => {
+): Promise<{ space: string; group: string; reader: SpaceReader }> => {
   const space = String(params["space"]);
   const repo = String(params["repo"]);
+
+  if (bySession(headers)) {
+    const token = await acting(env, config, headers, "GET", `/xrpc/${nsid}`);
+    const at = spaceAt(space);
+
+    if (repo !== token.group) {
+      throw new XrpcError(400, "RepoNotFound", `no repo ${repo} here`);
+    }
+
+    if (
+      at === undefined ||
+      !token.permissions.space(at, undefined, "read_self")
+    ) {
+      throw new XrpcError(
+        403,
+        "ScopeMissing",
+        `the token's scope does not hold space:${at?.spaceType ?? "*"}?action=read_self`
+      );
+    }
+
+    return {
+      space,
+      group: repo,
+      reader: {
+        kind: "session",
+        member: token.grant.member,
+        scope: token.grant.scope
+      }
+    };
+  }
+
   const { jti } = await credential(env, headers, config, space, repo);
   const found = await hostObject(env).find(repo);
 
@@ -262,10 +311,21 @@ const asked = async (
     throw new XrpcError(400, "RepoNotFound", `no repo ${repo} here`);
   }
 
-  return { space, group: repo, jti };
+  return { space, group: repo, reader: { kind: "credential", jti } };
 };
 
-/** One of the reads of the group's repo in a space, `nsid`, with its parameters as its lexicon read them. */
+/** `reader`'s credential: `getRepo` and `getBlob` by a session are `ownSpaceRead`'s, which `app.ts` routes them to, so a session here is a mistake of the host's. */
+const credentialReader = (
+  reader: SpaceReader
+): Extract<SpaceReader, { kind: "credential" }> => {
+  if (reader.kind !== "credential") {
+    throw new Error("a session's getRepo and getBlob are ownSpaceRead's");
+  }
+
+  return reader;
+};
+
+/** One of the reads of the group's repo in a space, `nsid`, with its parameters as its lexicon read them: by a space credential, or, but for `getRepo` and `getBlob` (`ownSpaceRead`), by a session acting as the group. */
 export const spaceRead = async (
   env: Env,
   config: Config,
@@ -273,7 +333,13 @@ export const spaceRead = async (
   nsid: string,
   params: Record<string, unknown>
 ): Promise<Response> => {
-  const { space, group, jti } = await asked(env, config, headers, params);
+  const { space, group, reader } = await asked(
+    env,
+    config,
+    headers,
+    nsid,
+    params
+  );
   const object = groupObject(env, group);
   const text = (name: string): string | undefined =>
     typeof params[name] === "string" ? params[name] : undefined;
@@ -291,23 +357,25 @@ export const spaceRead = async (
 
   switch (nsid) {
     case "com.atproto.space.getRecord": {
+      const mac = macOf(headers, RECORD_MAC_PROFILE, reader);
+
       return json(
         {
           kind: "getRecord",
           space,
-          jti,
+          reader,
           collection: String(params["collection"]),
           rkey: String(params["rkey"]),
-          mac: macOf(headers, RECORD_MAC_PROFILE)
+          mac
         },
-        RECORD_MAC_PROFILE
+        mac === undefined ? undefined : RECORD_MAC_PROFILE
       );
     }
     case "com.atproto.space.listRecords": {
       return json({
         kind: "listRecords",
         space,
-        jti,
+        reader,
         collection: text("collection"),
         cursor: text("cursor"),
         limit: limit(50),
@@ -315,18 +383,15 @@ export const spaceRead = async (
       });
     }
     case "com.atproto.space.getLatestCommit": {
+      const mac = macOf(headers, COMMIT_MAC_PROFILE, reader);
+
       return json(
-        {
-          kind: "getLatestCommit",
-          space,
-          jti,
-          mac: macOf(headers, COMMIT_MAC_PROFILE)
-        },
-        COMMIT_MAC_PROFILE
+        { kind: "getLatestCommit", space, reader, mac },
+        mac === undefined ? undefined : COMMIT_MAC_PROFILE
       );
     }
     case "com.atproto.space.listRepoOps": {
-      const mac = macOf(headers, COMMIT_MAC_PROFILE);
+      const mac = macOf(headers, COMMIT_MAC_PROFILE, reader);
       const cursor = text("cursor");
       let after = { rev: text("since") ?? "", idx: Number.MAX_SAFE_INTEGER };
 
@@ -344,18 +409,22 @@ export const spaceRead = async (
         {
           kind: "listRepoOps",
           space,
-          jti,
+          reader,
           after,
           limit: limit(100),
           excludeValues,
           mac
         },
-        COMMIT_MAC_PROFILE
+        mac === undefined ? undefined : COMMIT_MAC_PROFILE
       );
     }
     case "com.atproto.space.getBlob": {
       const held = await answered<BlobRow>(
-        object.spaceBlob({ space, jti, cid: String(params["cid"]) })
+        object.spaceBlob({
+          space,
+          jti: credentialReader(reader).jti,
+          cid: String(params["cid"])
+        })
       );
       const file = await env.BLOBS.get(blobKey(group, held.cid));
 
@@ -382,8 +451,8 @@ export const spaceRead = async (
         object.spaceRead({
           kind: "getRepo",
           space,
-          jti,
-          mac: macOf(headers, COMMIT_MAC_PROFILE)
+          reader,
+          mac: macOf(headers, COMMIT_MAC_PROFILE, credentialReader(reader))
         })
       );
 

@@ -20,7 +20,7 @@ It is early.
 
 **What is tested, and how.** What Cumulus does is tested in a sandbox, never on the network: the built Worker runs under Miniflare on the real `workerd`, with [Terrarium][terrarium] as its network, a PLC directory in the same process and real PDSes on two engines (Cirrus and the reference `@atproto/pds`), and nothing reaching the internet. The suite makes groups, joins and writes in them as members' apps do, reads them as any reader does, runs the reference host's two example apps end to end as they are, and draws the reference's console against it; it holds the host to the spec's lexicons and to a register of every sentence in the spec that binds a host (see [Compatibility](#-compatibility)). CI runs all of it on each push to `main` and each pull request.
 
-**What has never been done.** Cumulus has not been deployed, nor run with `wrangler dev`, nor on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has run is as a sandbox's group host, which [Getting started](#-getting-started) shows.
+**What has never been done.** Cumulus has not been deployed, nor run with `wrangler dev`, nor on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has been tested is as a sandbox's group host, which [Getting started](#-getting-started) shows.
 
 > [!NOTE]
 >

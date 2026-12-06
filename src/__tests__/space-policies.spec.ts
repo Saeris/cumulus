@@ -773,6 +773,129 @@ describe("a group's spaces under atproto's own policies", () => {
     });
   });
 
+  // An app that answers in someone's inbox as the club must find what it wrote there before, or it answers twice: so the club's session reads its own records in another account's space one at a time and listed, as an account's session reads its own repo on its PDS, as the reference host has it from v0.14.0.
+  it("reads its own records in another account's space to a session as the club, as far as its scope reads there and its member acts as it anywhere", async () => {
+    const answer = "com.example.calendar.answer";
+    const franks = spaceOf(frank.did, INBOX);
+    const scope = `atproto space:${INBOX}?authority=*&collection=${answer}&action=read&action=create`;
+    const read = async (
+      session: { token: string; key: Parameters<typeof asGroup>[1]["key"] },
+      nsid: string,
+      params: Record<string, string> = {}
+    ) =>
+      asGroup(sandbox, session, `com.atproto.space.${nsid}`, {
+        params: { space: franks, repo: club.did, ...params }
+      });
+
+    ok("Frank's own inbox", await makeInbox(sandbox, frank, INBOX));
+
+    const alices = await groupSession(sandbox, alice, club.did, scope);
+    const written = await asGroup(
+      sandbox,
+      alices,
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: club.did,
+          space: franks,
+          collection: answer,
+          record: { $type: answer, answer: "yes" }
+        }
+      }
+    );
+
+    ok("the club's answer", written);
+
+    const uri = String(written.body["uri"]);
+    const rkey = uri.split("/").at(-1) ?? "";
+
+    // Listed and one at a time, with no MAC, which a reader with a credential asks for and the group's own session needn't.
+    await expect(read(alices, "listRecords")).resolves.toMatchObject({
+      status: 200,
+      body: {
+        records: [
+          { collection: answer, rkey, value: { $type: answer, answer: "yes" } }
+        ]
+      }
+    });
+    await expect(
+      read(alices, "getRecord", { collection: answer, rkey })
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { uri, value: { answer: "yes" } }
+    });
+
+    const latest = await read(alices, "getLatestCommit");
+
+    expect(latest).toMatchObject({
+      status: 200,
+      body: { commit: { repo: club.did, space: franks } }
+    });
+    await expect(read(alices, "listRepoOps")).resolves.toMatchObject({
+      status: 200,
+      body: {
+        ops: [{ collection: answer, rkey }],
+        commit: latest.body["commit"]
+      }
+    });
+
+    // And in a space of the club's own, as its member reads it.
+    await expect(
+      read(alices, "listRecords", { space: inbox })
+    ).resolves.toMatchObject({ status: 200, body: { records: [] } });
+
+    // Only the club's own repo there: Frank's is his PDS's to serve.
+    await expect(
+      read(alices, "listRecords", { repo: frank.did })
+    ).resolves.toMatchObject({ status: 400, body: { error: "RepoNotFound" } });
+
+    // A session whose scope only writes there reads nothing of it.
+    const writesOnly = await groupSession(
+      sandbox,
+      alice,
+      club.did,
+      `atproto space:${INBOX}?authority=*&collection=${answer}&action=create`
+    );
+
+    await expect(
+      Promise.all([
+        read(writesOnly, "listRecords"),
+        read(writesOnly, "getRepo")
+      ])
+    ).resolves.toMatchObject([
+      { status: 403, body: { error: "ScopeMissing" } },
+      { status: 403, body: { error: "ScopeMissing" } }
+    ]);
+
+    // Dave, made an admin, reads it as the club; once he isn't one his roles no longer act as the club anywhere, and the same session reads it no more.
+    const roles = async (held: string[]) =>
+      writeAs(sandbox, alice, club.did, membersOf(club.did), [
+        {
+          $type: "com.atproto.space.applyWrites#update",
+          collection: "org.atgrp.membership",
+          rkey: dave.did,
+          value: {
+            $type: "org.atgrp.membership",
+            roles: held,
+            createdAt: new Date().toISOString()
+          }
+        }
+      ]);
+
+    ok("Dave an admin", await roles(["member", "admin"]));
+
+    const daves = await groupSession(sandbox, dave, club.did, scope);
+
+    await expect(read(daves, "listRecords")).resolves.toMatchObject({
+      status: 200
+    });
+    ok("Dave a member again", await roles(["member"]));
+    await expect(read(daves, "listRecords")).resolves.toMatchObject({
+      status: 403,
+      body: { error: "NotAuthorized" }
+    });
+  });
+
   // A group moving to another host carries each space as it is, its members among it, or the space would let in others there.
   it("carries a memberspace's members out with it, as atproto's PDS does", async () => {
     const allowed = spaceOf(club.did, INBOX, "allowed");
