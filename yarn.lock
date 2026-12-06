@@ -5,6 +5,17 @@ __metadata:
   version: 10
   cacheKey: 10
 
+"@atcute/atproto@npm:^5.0.0":
+  version: 5.0.0
+  resolution: "@atcute/atproto@npm:5.0.0"
+  dependencies:
+    "@atcute/lexicons": "npm:^3.0.0"
+  peerDependencies:
+    "@atcute/lexicons": ^3.0.0
+  checksum: 10/e15fe6332d58e16e698223b6772fe1af694aa63f98f35bcb663ad888672fcdd434fcf50ff9c774e1b020e599ab53ce509386e96e238294c26f24b2fdbf11f15c
+  languageName: node
+  linkType: hard
+
 "@atcute/car@npm:6.1.1, @atcute/car@npm:^6.1.1":
   version: 6.1.1
   resolution: "@atcute/car@npm:6.1.1"
@@ -55,6 +66,18 @@ __metadata:
     "@atcute/multibase": "npm:^1.2.5"
     "@atcute/uint8array": "npm:^1.2.0"
   checksum: 10/0e273ec7a10dcfb55acf7340360d0a5c80cac0b956cb771cfa83f8ad76b68cd745b9ac9d2785eab5c3089ca48506265574bdc142f288b28c89760351e02e2b73
+  languageName: node
+  linkType: hard
+
+"@atcute/client@npm:^6.0.0":
+  version: 6.0.0
+  resolution: "@atcute/client@npm:6.0.0"
+  dependencies:
+    "@atcute/identity": "npm:^3.0.0"
+    "@atcute/lexicons": "npm:^3.0.0"
+  peerDependencies:
+    "@atcute/lexicons": ^3.0.0
+  checksum: 10/f58c3120273a8490d9ca145c6c404fb1ee4466584bd61723202e9edca6c31a8b79bd6e998392d6b9acb39db9b2de453abcc069431af60d4b9cc706fd2a58e179
   languageName: node
   linkType: hard
 
@@ -319,6 +342,29 @@ __metadata:
     "@atcute/cid": ^2.5.0
     "@atcute/lexicons": ^3.0.0
   checksum: 10/9ac2c2550c05a0aab0f15e0e4041a7326255f5af37789de313ed45bcb1a2ee91e260298463a17b7ad18710d98a9703fc3592606f5479bdc5eb20e7e0b93f3a7e
+  languageName: node
+  linkType: hard
+
+"@atcute/space-client@npm:^0.1.0":
+  version: 0.1.0
+  resolution: "@atcute/space-client@npm:0.1.0"
+  dependencies:
+    "@atcute/atproto": "npm:^5.0.0"
+    "@atcute/cbor": "npm:^2.3.8"
+    "@atcute/cid": "npm:^2.5.0"
+    "@atcute/client": "npm:^6.0.0"
+    "@atcute/crypto": "npm:^3.0.0"
+    "@atcute/identity": "npm:^3.0.0"
+    "@atcute/identity-resolver": "npm:^3.0.0"
+    "@atcute/lexicons": "npm:^3.0.0"
+    "@atcute/multibase": "npm:^1.2.5"
+    "@atcute/space": "npm:^0.1.0"
+    "@atcute/uint8array": "npm:^1.2.1"
+  peerDependencies:
+    "@atcute/client": ^6.0.0
+    "@atcute/identity-resolver": ^3.0.0
+    "@atcute/lexicons": ^3.0.0
+  checksum: 10/f9144409c26059353c0cf841fde49ed45744affa4aec2731fadff7b067c9f879c4256fb3d508639b58872903f0f886222fae14fef462db5bb6bd06342baebcf6
   languageName: node
   linkType: hard
 
@@ -3535,6 +3581,7 @@ __metadata:
     "@atcute/multibase": "npm:^1.2.5"
     "@atcute/repo": "npm:^2.0.0"
     "@atcute/space": "npm:^0.1.0"
+    "@atcute/space-client": "npm:^0.1.0"
     "@atcute/tid": "npm:^1.1.4"
     "@atcute/uint8array": "npm:^1.2.1"
     "@atproto/crypto": "npm:^0.5.9"

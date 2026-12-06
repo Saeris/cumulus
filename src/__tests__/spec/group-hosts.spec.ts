@@ -212,11 +212,10 @@ describe('the section "Group hosts"', () => {
     expect(credential).toBeDefined();
 
     // ...answers for the group's repo in the space, each commit vouched for by the group's MAC, which the reader checks...
-    const { body } = await space.getLatestCommit({
-      repo: group.did as `did:plc:${string}`
-    });
-
-    expect(body.commit).toMatchObject({
+    await expect(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a DID
+      space.getLatestCommit(group.did as `did:plc:${string}`)
+    ).resolves.toMatchObject({
       repo: group.did,
       space: membersOf(group.did)
     });

@@ -1,8 +1,6 @@
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { Client, l } from "@atproto/lex";
-import { SpaceReader, delegationTokenProviderFor } from "@atproto/lex-space";
 import {
   buildAtprotoLoopbackClientMetadata,
   JoseKey,
@@ -25,11 +23,12 @@ import {
   type Sandbox
 } from "./sandbox";
 import { expectSpecOutput, expectSpecRecord } from "./spec/conforms";
+import { allRecords, reader } from "./spec/readers";
 
 /**
  * An independent client signs in as a group: atproto's own OAuth client (`@atproto/oauth-client-node`, the spaces beta's; the reference's `read-a-group` example uses it, naming the alpha's), as that example runs it, against cumulus. Nothing here is cumulus's code but the host: the client finds the host from the group's DID document, pushes its request, takes the browser's way back, exchanges the code, keeps the session's DPoP key and nonces, refreshes and signs out. The member signs in at their own PDS in a real browser, and approves with the console's cookie, as the reference's console page does.
  *
- * `read-a-group` keeps the session only if its approver's roles hold what `include:org.atgrp.authManageAdmin` grants, and reads the group's members space as the group, then asks for its join requests; the calls here are its, in its order (`spec/flows.ts`).
+ * `read-a-group` keeps the session only if its approver's roles hold what `include:org.atgrp.authManageAdmin` grants, and reads the group's members space as the group, then asks for its join requests; the calls here are its, in its order (`spec/flows.ts`). It reads the spaces with `@atproto/lex-space`'s reader; here they are read with `@atcute/space-client`'s, each repo whole and checked against its commit's MAC (`../space-reads.spec.ts` holds the host to both).
  */
 
 let sandbox: Sandbox;
@@ -49,36 +48,13 @@ const SCOPE = [
 
 const ADMIN_SET = "include:org.atgrp.authManageAdmin";
 
-// The example's two spaces, declared as it declares them.
-const meta = l.space("literal:self", "org.atgrp.meta", [
-  l.record(
-    "literal:self",
-    "org.atgrp.about",
-    l.object({ displayName: l.string() })
-  ),
-  l.record(
-    "literal:self",
-    "org.atgrp.config",
-    l.object({ joinPolicy: l.string() })
-  )
-]);
-const members = l.space("literal:self", "org.atgrp.members", [
-  l.record(
-    "any",
-    "org.atgrp.role",
-    l.object({ permissions: l.optional(l.array(l.string())) })
-  ),
-  l.record(
-    "any",
-    "org.atgrp.membership",
-    l.object({ roles: l.array(l.string()) })
-  ),
-  l.record(
-    "literal:self",
-    "org.atgrp.confirmation",
-    l.object({ createdAt: l.string() })
-  )
-]);
+/** The collections the example declares in its two spaces: what it reads of each, as it reads them. */
+const META = ["org.atgrp.about", "org.atgrp.config"];
+const MEMBERS = [
+  "org.atgrp.role",
+  "org.atgrp.membership",
+  "org.atgrp.confirmation"
+];
 
 /** What the host's token endpoint answered, each time: the example reads `member` from it, which the client doesn't keep. */
 const answers: { grant: string; body: Record<string, unknown> }[] = [];
@@ -201,35 +177,64 @@ const signInAsGroup = async (
 /** The members whose confirmations, read from their own PDSes with the group's credential, the reader found. */
 const confirmed = new Set<string>();
 
+/** Delegation tokens the group signs, asked for with `session`, as an app signed in as the group buys a credential. */
+const delegatedBy =
+  (session: OAuthSession) =>
+  async (space: string): Promise<string> =>
+    (
+      await (
+        await session.fetchHandler(
+          `/xrpc/com.atproto.space.getDelegationToken?space=${encodeURIComponent(space)}`
+        )
+      ).json<{ token: string }>()
+    ).token;
+
+/** The group's space `type`, read with `@atcute/space-client`'s reader, signed in as the group by `session` or signed out without one: each record of a collection the example declares, checked against the spec. */
+const readSpace = async (
+  type: "meta" | "members",
+  session?: OAuthSession
+): Promise<
+  { repo: string; collection: string; rkey: string; value: unknown }[]
+> => {
+  const declared = type === "meta" ? META : MEMBERS;
+  const found = (
+    await allRecords(
+      reader(
+        sandbox,
+        `at:space/${group}/org.atgrp.${type}/self`,
+        session === undefined ? undefined : delegatedBy(session)
+      )
+    )
+  ).filter(({ collection }) => declared.includes(collection));
+
+  for (const { collection, value } of found) {
+    expectSpecRecord(collection, value);
+  }
+
+  return found;
+};
+
 /** Whether the approver's roles hold the admin set, as read-a-group decides it from the members space it read. */
 const approverIsAdmin = async (
   session: OAuthSession,
   approver: string
 ): Promise<boolean> => {
-  const client = new Client(session);
   const roles = new Map<string, readonly string[]>();
   const memberships = new Map<string, readonly string[]>();
 
-  for await (const record of SpaceReader.openSpace(
-    members,
-    { authority: group as `did:plc:${string}` },
-    {
-      delegationTokenProvider: delegationTokenProviderFor(client.agent),
-      fetch: fetchInSandbox
-    }
-  ).allRecords()) {
-    if (!record.valid) {
-      continue;
-    }
-
-    expectSpecRecord(record.collection, record.record);
+  for (const record of await readSpace("members", session)) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the spec's lexicon checked it
+    const { permissions, roles: held } = record.value as {
+      permissions?: string[];
+      roles?: string[];
+    };
 
     if (record.collection === "org.atgrp.role") {
-      roles.set(record.rkey, record.record.permissions ?? []);
+      roles.set(record.rkey, permissions ?? []);
     }
 
     if (record.collection === "org.atgrp.membership") {
-      memberships.set(record.rkey, record.record.roles);
+      memberships.set(record.rkey, held ?? []);
     }
 
     if (record.collection === "org.atgrp.confirmation") {
@@ -331,18 +336,7 @@ describe("an independent client signing in as a group", () => {
   });
 
   it("reads what anyone may of the group, signed out, as read-a-group does first", async () => {
-    const shown: string[] = [];
-
-    for await (const record of SpaceReader.openSpace(
-      meta,
-      { authority: group as `did:plc:${string}` },
-      { fetch: fetchInSandbox }
-    ).allRecords()) {
-      if (record.valid) {
-        expectSpecRecord(record.collection, record.record);
-        shown.push(record.collection);
-      }
-    }
+    const shown = (await readSpace("meta")).map(({ collection }) => collection);
 
     expect(shown.toSorted()).toEqual(["org.atgrp.about", "org.atgrp.config"]);
   });
@@ -367,22 +361,9 @@ describe("an independent client signing in as a group", () => {
       expect([...confirmed]).toContain(bob.did);
 
       // What its members see of its meta space, read as the group.
-      const client = new Client(session);
-      const shown: string[] = [];
-
-      for await (const record of SpaceReader.openSpace(
-        meta,
-        { authority: group as `did:plc:${string}` },
-        {
-          delegationTokenProvider: delegationTokenProviderFor(client.agent),
-          fetch: fetchInSandbox
-        }
-      ).allRecords()) {
-        if (record.valid) {
-          expectSpecRecord(record.collection, record.record);
-          shown.push(record.collection);
-        }
-      }
+      const shown = (await readSpace("meta", session)).map(
+        ({ collection }) => collection
+      );
 
       expect(shown.toSorted()).toEqual(["org.atgrp.about", "org.atgrp.config"]);
 

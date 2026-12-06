@@ -78,6 +78,7 @@ import {
 } from "./groups";
 import {
   fromPds,
+  listAll,
   mayRead,
   reader,
   readerFor,
@@ -218,15 +219,7 @@ const approveAt = async (
 const postsOf = async (
   read: ReturnType<typeof reader>,
   repo: string
-): Promise<string[]> => {
-  const found: string[] = [];
-
-  for await (const record of read.records({ repo: repo as never })) {
-    found.push(record.rkey);
-  }
-
-  return found;
-};
+): Promise<string[]> => (await listAll(read, repo)).map(({ rkey }) => rkey);
 
 /** The handle the group moving halfway asks for at the new host. */
 const halfHandle = (): string => `half${fresh.handleDomain}`;
@@ -1149,17 +1142,12 @@ describe('the section "Migration"', () => {
     });
 
     it(claim("spec.migrate-without-disruption"), async () => {
-      const revsOf = async (person: Account): Promise<Map<string, string>> => {
-        const revs = new Map<string, string>();
-
-        for await (const writer of readerFor(fresh, forum, person).writers()) {
-          if (writer.$type === "com.atproto.space.defs#repoWrite") {
-            revs.set(writer.repo, writer.repoRev);
-          }
-        }
-
-        return revs;
-      };
+      const revsOf = async (person: Account): Promise<Map<string, string>> =>
+        new Map(
+          (await readerFor(fresh, forum, person).getWriterSet()).writers.map(
+            ({ repo, repoRev }) => [repo, repoRev]
+          )
+        );
       const was = await revsOf(alice);
 
       // Its members are members there as they were, none asking to join again.
