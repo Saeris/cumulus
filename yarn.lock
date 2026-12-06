@@ -46,7 +46,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/cbor@npm:^2.3.3, @atcute/cbor@npm:^2.3.7, @atcute/cbor@npm:^2.3.8":
+"@atcute/cbor@npm:^2.3.3, @atcute/cbor@npm:^2.3.8":
   version: 2.3.8
   resolution: "@atcute/cbor@npm:2.3.8"
   dependencies:
@@ -59,7 +59,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.4.2, @atcute/cid@npm:^2.5.0":
+"@atcute/cid@npm:^2.4.1, @atcute/cid@npm:^2.5.0":
   version: 2.5.0
   resolution: "@atcute/cid@npm:2.5.0"
   dependencies:
@@ -81,7 +81,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/crypto@npm:^2.3.0, @atcute/crypto@npm:^2.4.1, @atcute/crypto@npm:^2.4.4":
+"@atcute/crypto@npm:^2.3.0, @atcute/crypto@npm:^2.4.1":
   version: 2.4.4
   resolution: "@atcute/crypto@npm:2.4.4"
   dependencies:
@@ -103,29 +103,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/did-plc@npm:1.0.2":
-  version: 1.0.2
-  resolution: "@atcute/did-plc@npm:1.0.2"
-  dependencies:
-    "@atcute/cbor": "npm:^2.3.7"
-    "@atcute/cid": "npm:^2.4.2"
-    "@atcute/crypto": "npm:^2.4.4"
-    "@atcute/identity": "npm:^2.0.2"
-    "@atcute/lexicons": "npm:^2.1.0"
-    "@atcute/multibase": "npm:^1.2.5"
-    "@atcute/uint8array": "npm:^1.1.5"
-    "@atcute/util-fetch": "npm:^2.0.2"
-    valibot: "npm:^1.5.0"
-  peerDependencies:
-    "@atcute/cbor": ^2.0.0
-    "@atcute/cid": ^2.0.0
-    "@atcute/identity": ^2.0.0
-    "@atcute/lexicons": ^2.0.0
-  checksum: 10/f9063ccb90beb0d8f731e099076396d20fc85fc3d0db5cda6bd2b1a258b2d38d063e025ba712afb4981701d199afc7d3f200a50da969ee9e8df2d323923cc197
-  languageName: node
-  linkType: hard
-
-"@atcute/did-plc@npm:^2.0.0":
+"@atcute/did-plc@npm:2.0.0, @atcute/did-plc@npm:^2.0.0":
   version: 2.0.0
   resolution: "@atcute/did-plc@npm:2.0.0"
   dependencies:
@@ -187,18 +165,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/identity@npm:^2.0.2":
-  version: 2.0.2
-  resolution: "@atcute/identity@npm:2.0.2"
-  dependencies:
-    "@atcute/lexicons": "npm:^2.0.3"
-    valibot: "npm:^1.4.2"
-  peerDependencies:
-    "@atcute/lexicons": ^2.0.0
-  checksum: 10/8050539e9ef6d43e739777b95d8851d355d634e15e57e20f1333477e92e88b8c6c0fa4103b1e6b60f95fb2f318a52176b824809a1eb8ab047ad55193cfd531b9
-  languageName: node
-  linkType: hard
-
 "@atcute/identity@npm:^3.0.0":
   version: 3.0.0
   resolution: "@atcute/identity@npm:3.0.0"
@@ -254,19 +220,6 @@ __metadata:
     "@standard-schema/spec": "npm:^1.1.0"
     esm-env: "npm:^1.2.2"
   checksum: 10/ee866bdc20179a741b31ca4d768ada36db478892b29615bec695a2c5b2536ceb7087925d3ccfacfbdd6a139afea0009838ed579e4d0dd5b145dc023b2e942f57
-  languageName: node
-  linkType: hard
-
-"@atcute/lexicons@npm:^2.0.3, @atcute/lexicons@npm:^2.1.0":
-  version: 2.1.1
-  resolution: "@atcute/lexicons@npm:2.1.1"
-  dependencies:
-    "@atcute/uint8array": "npm:^1.1.5"
-    "@atcute/util-text": "npm:^1.3.4"
-    "@oomfware/eval": "npm:^0.1.0"
-    "@standard-schema/spec": "npm:^1.1.0"
-    esm-env: "npm:^1.2.2"
-  checksum: 10/960d7b52efeb5b598b88a30a8e249e9655f807f8284e01ee79a1e560b13c3a5463b4d6ebd01c4418e5cd387a94321a56aaaeb087ee927ca4dc2d47595d53fba5
   languageName: node
   linkType: hard
 
@@ -433,7 +386,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@atcute/util-fetch@npm:^2.0.2, @atcute/util-fetch@npm:^2.1.0":
+"@atcute/util-fetch@npm:^2.1.0":
   version: 2.1.0
   resolution: "@atcute/util-fetch@npm:2.1.0"
   dependencies:
@@ -3596,7 +3549,7 @@ __metadata:
     "@cloudflare/workers-types": "npm:^5.20261119.1"
     "@getcirrus/oauth-provider": "npm:0.8.0"
     "@saeris/configs": "npm:^1.7.0"
-    "@saeris/terrarium": "npm:^0.12.0"
+    "@saeris/terrarium": "npm:^0.15.0"
     "@saeris/valicon": "npm:^0.5.0"
     "@types/node": "npm:^26.6.6"
     hono: "npm:^4.13.23"
@@ -3615,15 +3568,15 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@saeris/terrarium@npm:^0.12.0":
-  version: 0.12.0
-  resolution: "@saeris/terrarium@npm:0.12.0"
+"@saeris/terrarium@npm:^0.15.0":
+  version: 0.15.0
+  resolution: "@saeris/terrarium@npm:0.15.0"
   dependencies:
     "@atcute/car": "npm:6.1.1"
     "@atcute/cbor": "npm:^2.3.8"
     "@atcute/cid": "npm:^2.5.0"
-    "@atcute/crypto": "npm:^2.4.4"
-    "@atcute/did-plc": "npm:1.0.2"
+    "@atcute/crypto": "npm:^3.0.0"
+    "@atcute/did-plc": "npm:2.0.0"
     "@bomb.sh/router": "npm:0.8.0"
     "@clack/prompts": "npm:1.9.0"
     bcryptjs: "npm:^3.0.3"
@@ -3659,7 +3612,7 @@ __metadata:
       optional: true
   bin:
     terrarium: dist/cli.mjs
-  checksum: 10/09ec70fda5ac6543899a6135f1d12c1de50800d4be1d1cea377b9068db31cd47d478a836e56de17c1c3d4f79f73a24c15a1bcb3961fd8215f9955138d99e9590
+  checksum: 10/80ed05fe37e097ec57a0b6f49ea68dc34ca943b74f60dcff8f0d783adcef06c0a8a77672e5bf662e2bcf024094ad029de512adc003f4fc690683cc77913ad988
   languageName: node
   linkType: hard
 
@@ -7298,7 +7251,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"valibot@npm:^1.4.2, valibot@npm:^1.5.0":
+"valibot@npm:^1.5.0":
   version: 1.5.0
   resolution: "valibot@npm:1.5.0"
   peerDependencies:
