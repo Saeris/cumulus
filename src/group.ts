@@ -11,7 +11,7 @@ import * as v from "valibot";
 import type { Activity } from "./activity";
 import type { BlobRow } from "./blobs";
 import { inviteEntry, memberEntry } from "./events";
-import { checkRecord } from "./lexicons";
+import { checkRecord, describes } from "./lexicons";
 import {
   bookOf,
   didRkey,
@@ -64,8 +64,11 @@ import {
 import {
   asJson,
   keptAs,
+  MANAGED,
+  MEMBER,
   MEMBER_RECORD,
   normalized,
+  PERSONAL,
   publishesMembers,
   publishesPolicy,
   type SpacePolicy
@@ -2451,7 +2454,7 @@ export class Group {
   }
 
   /**
-   * What the group keeps of its space at `uri` as its authority, beside its own repo there, for a session `member` signed in, its scope `scope`, that reads it (`#readsOwn`): the space's policy, and its writer set, each repo at the revisions it is at. What `com.atproto.space.exportSpaceMeta` carries to another host. The requests waiting to join and the moderation queue are private to this host, and stay.
+   * What the group keeps of its space at `uri` as its authority, beside its own repo there, for a session `member` signed in, its scope `scope`, that reads it (`#readsOwn`): the space's policy, a memberspace's members, and its writer set, each repo at the revisions it is at. What `com.atproto.space.exportSpaceMeta` carries to another host. The requests waiting to join and the moderation queue are private to this host, and stay.
    */
   spaceMeta(
     member: string,
@@ -2459,6 +2462,7 @@ export class Group {
     uri: string
   ): {
     policy: unknown;
+    members: SpaceMember[];
     writers: Array<{
       did: string;
       repoRev: string;
@@ -2485,6 +2489,10 @@ export class Group {
 
     return {
       policy: this.keptPolicy(uri),
+      members:
+        this.spacePolicy(uri)?.kind === "member"
+          ? this.#spaces.members(uri, "", Number.MAX_SAFE_INTEGER)
+          : [],
       writers: this.#spaces
         .writers(uri)
         .filter((writer) => !writer.removed)
@@ -2498,12 +2506,15 @@ export class Group {
   }
 
   /**
-   * Keeps a space of a group arriving from another host, as that host exported it (`com.atproto.space.exportSpaceMeta`), as a PDS's `importSpaceMeta` takes one: the space made here under its policy, which must be an `org.atgrp.policy`, the only policy this host keeps a group's spaces under, and its writer set as it was there. A space of the group's own, made here once.
+   * Keeps a space of a group arriving from another host, as that host exported it (`com.atproto.space.exportSpaceMeta`), as a PDS's `importSpaceMeta` takes one: the space made here under its policy, an `org.atgrp.policy` or one of atproto's this host keeps (`src/space-policy.ts`, `UnsupportedPolicy` for any other), a memberspace with its members, and its writer set as it was there. A policy or member its lexicon doesn't describe, or state its policy keeps none of, is `InvalidSpaceMeta`, as atproto's PDS refuses it, rather than dropped, which would quietly change who may do what there. A space of the group's own, made here once.
    */
   importSpaceMeta(archive: {
     readonly space: string;
     readonly policy: unknown;
-    readonly policyState: readonly unknown[];
+    readonly policyState: ReadonlyArray<{
+      readonly key: string;
+      readonly value: unknown;
+    }>;
     readonly writers: ReadonlyArray<{
       did: string;
       repoRev: string;
@@ -2526,25 +2537,58 @@ export class Group {
       );
     }
 
-    if (field(archive.policy, "$type") !== POLICY) {
-      throw bad(
-        "UnsupportedPolicy",
-        `a group's spaces are kept under ${POLICY}`
-      );
+    const kind = field(archive.policy, "$type");
+
+    if (kind === POLICY) {
+      checkRecord(POLICY, archive.policy);
+
+      // An org.atgrp.policy keeps everything in the group's records: state beside them is none this host knows how to keep.
+      if (archive.policyState.length > 0) {
+        throw bad(
+          "UnsupportedPolicy",
+          `${POLICY} keeps no state beside the group's records`
+        );
+      }
+    } else if (
+      typeof kind === "string" &&
+      [PERSONAL, MEMBER, MANAGED].includes(kind) &&
+      !describes(kind, archive.policy)
+    ) {
+      throw bad("InvalidSpaceMeta", `the policy is no ${kind}`);
     }
 
-    checkRecord(POLICY, archive.policy);
+    const policy =
+      kind === POLICY ? keptAs(archive.policy) : normalized(archive.policy);
+    const members = archive.policyState.map(({ key, value }): SpaceMember => {
+      const [named, rkey = ""] = key.split("/");
+      const did = rkeyDid(rkey);
 
-    // An org.atgrp.policy keeps everything in the group's records: state beside them is none this host knows how to keep.
-    if (archive.policyState.length > 0) {
-      throw bad(
-        "UnsupportedPolicy",
-        `${POLICY} keeps no state beside the group's records`
-      );
-    }
+      if (
+        policy.kind !== "member" ||
+        named !== MEMBER_RECORD ||
+        !v.is(DID, did)
+      ) {
+        throw bad("InvalidSpaceMeta", `unrecognized policy state: ${key}`);
+      }
+
+      if (!describes(MEMBER_RECORD, value)) {
+        throw bad("InvalidSpaceMeta", `no member at ${key}`);
+      }
+
+      return {
+        did,
+        read: field(value, "read") === true,
+        write: field(value, "write") === true
+      };
+    });
 
     this.#transaction(() => {
-      this.#spaces.create(archive.space, archive.policy);
+      this.#spaces.create(archive.space, asJson(policy));
+
+      for (const { did, read, write } of members) {
+        this.#spaces.putMember(archive.space, did, read, write);
+      }
+
       this.#spaces.importWriters(archive.space, archive.writers);
     });
   }

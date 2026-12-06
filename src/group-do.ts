@@ -96,6 +96,8 @@ import type { JsonValue, Write } from "./repo/records";
 import { Invites } from "./invites";
 import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
+import { didRkey } from "./member-writes";
+import { MEMBER_RECORD } from "./space-policy";
 import { PublicWrites } from "./public-writes";
 import {
   Spaces,
@@ -1563,7 +1565,11 @@ export class GroupDO extends DurableObject<Env> {
     space: string
   ): Promise<Answer<Uint8Array>> {
     return answer(async () => {
-      const { policy, writers } = this.#group.spaceMeta(member, scope, space);
+      const { policy, members, writers } = this.#group.spaceMeta(
+        member,
+        scope,
+        space
+      );
       const chunks: Uint8Array[] = [];
 
       for await (const chunk of writeSpaceMetaStar({
@@ -1571,7 +1577,11 @@ export class GroupDO extends DurableObject<Env> {
         space: space as never,
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a policy the host kept, as JSON
         policy: policy as never,
-        policyState: [],
+        // A memberspace's members, each keyed as its published record would be, as atproto's PDS carries them.
+        policyState: members.map(({ did, read, write }) => ({
+          key: `${MEMBER_RECORD}/${didRkey(did)}`,
+          value: { $type: MEMBER_RECORD, read, write }
+        })),
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- writers by their DIDs
         writers: writers as never
       })) {

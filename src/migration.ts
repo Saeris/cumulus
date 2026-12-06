@@ -598,7 +598,7 @@ export const arrivingUpload = async (
   };
 };
 
-/** Takes in one of the arriving group's spaces, its policy and writer set, from the archive its old host exported (`exportSpaceMeta`), as `com.atproto.space.importSpaceMeta` does: only under `org.atgrp.policy` (`UnsupportedPolicy` otherwise), and before its repo there. */
+/** Takes in one of the arriving group's spaces, its policy, members and writer set, from the archive its old host exported (`exportSpaceMeta`), as `com.atproto.space.importSpaceMeta` does: under `org.atgrp.policy` or one of atproto's policies the host keeps, with a memberspace's members (`Group.importSpaceMeta`), and before its repo there. */
 export const importSpaceMeta = async (
   env: Env,
   config: Config,

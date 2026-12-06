@@ -397,6 +397,13 @@ export const checkParams = (
   return read;
 };
 
+/** Whether `value` is what the lexicon `nsid`'s `main`, an object or a record, describes: for one of atproto's own policies, or a memberspace's member, read from an archive that no method's input has checked. */
+export const describes = (nsid: string, value: unknown): boolean => {
+  const schema = lexicons[nsid]?.["main"];
+
+  return schema?.kind === "schema" && v.is(schema, value);
+};
+
 /**
  * Refuses a record of one of the group's own collections (`org.atgrp.*`), or a label the group writes (`com.atproto.label.record`), that is not what its lexicon describes; a record of any other collection, or of one of ours with no lexicon here, passes unread, as the reference has it.
  */

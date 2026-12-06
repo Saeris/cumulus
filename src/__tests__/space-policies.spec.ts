@@ -1,7 +1,8 @@
 import * as TID from "@atcute/tid";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { asGroup, groupToken } from "./as-group";
+import { readSpaceMetaStar } from "@atproto/space";
+import { asGroup, groupToken, proven } from "./as-group";
 import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../public-writes";
 import { groupSession } from "./oauth-app";
 import { expectSpecPolicy } from "./spec/conforms";
@@ -768,6 +769,46 @@ describe("a group's spaces under atproto's own policies", () => {
       status: 400,
       body: { error: "InvalidRequest" }
     });
+  });
+
+  // A group moving to another host carries each space as it is, its members among it, or the space would let in others there.
+  it("carries a memberspace's members out with it, as atproto's PDS does", async () => {
+    const allowed = spaceOf(club.did, INBOX, "allowed");
+    const session = await groupSession(
+      sandbox,
+      alice,
+      club.did,
+      `atproto space:${INBOX}?action=read`
+    );
+    const response = await proven(
+      sandbox,
+      session.key,
+      `/xrpc/com.atproto.space.exportSpaceMeta?${new URLSearchParams({ space: allowed }).toString()}`,
+      { method: "GET", token: session.token }
+    );
+    const meta = await readSpaceMetaStar([
+      new Uint8Array(await response.arrayBuffer())
+    ]);
+
+    expect(meta.policy).toEqual({
+      $type: MEMBER,
+      publicRead: false,
+      publicWrite: false,
+      publishPolicy: false,
+      publishMembers: false
+    });
+    expect(meta.policyState).toEqual(
+      [
+        { did: dave.did, read: true, write: false },
+        { did: gina.did, read: false, write: true }
+      ]
+        .toSorted((a, b) => (a.did < b.did ? -1 : 1))
+        .map(({ did, read, write }) => ({
+          key: `com.atproto.memberspace.member/${did}`,
+          value: { $type: "com.atproto.memberspace.member", read, write }
+        }))
+    );
+    expect(meta.writers.map(({ did }) => did)).toEqual([gina.did]);
   });
 
   /** Word of a write of `repo`'s in `space`, its digest `data`, given the club's object as the host gives it once the repo's own PDS has proved who it is: its answer. */

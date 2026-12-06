@@ -1520,14 +1520,21 @@ describe('the section "Migration"', () => {
       );
       const archive = async (
         policy: unknown,
-        authority = half.did
+        authority = half.did,
+        {
+          skey = "main",
+          policyState = []
+        }: {
+          skey?: string;
+          policyState?: { key: string; value: unknown }[];
+        } = {}
       ): Promise<Uint8Array> => {
         const chunks: Uint8Array[] = [];
 
         for await (const chunk of writeSpaceMetaStar({
-          space: spaceOf(authority, FORUM, "main") as never,
+          space: spaceOf(authority, FORUM, skey) as never,
           policy: policy as never,
-          policyState: [],
+          policyState: policyState as never,
           writers: []
         })) {
           chunks.push(chunk);
@@ -1543,17 +1550,48 @@ describe('the section "Migration"', () => {
           })
         );
 
-      // A space under a policy the new host keeps no group's spaces under (here a PDS's baseline one) is refused: nothing arrives that the host could not enforce.
+      // A space under a policy the new host keeps no group's spaces under (here a PDS's baseline one that asks an app it would never ask) is refused: nothing arrives that the host could not enforce.
       await expect(
         importing(
           await archive({
-            $type: "com.atproto.memberspace.policy",
-            publicWrite: true
+            $type: "com.atproto.managedspace.policy",
+            managingApp: "did:web:app.example#app"
           })
         )
       ).resolves.toMatchObject({
         status: 400,
         body: { error: "UnsupportedPolicy" }
+      });
+      // One under a baseline policy it does enforce arrives with its member list, as atproto's PDS carries it; state it can't read is refused, never dropped, which would quietly change who may write there.
+      const listed = {
+        key: `com.atproto.memberspace.member/${alice.did}`,
+        value: {
+          $type: "com.atproto.memberspace.member",
+          read: true,
+          write: false
+        }
+      };
+
+      await expect(
+        importing(
+          await archive(
+            { $type: "com.atproto.memberspace.policy", publicWrite: true },
+            half.did,
+            { skey: "inbox", policyState: [listed] }
+          )
+        )
+      ).resolves.toEqual({ status: 200, body: {} });
+      await expect(
+        importing(
+          await archive(
+            { $type: "com.atproto.personalspace.policy" },
+            half.did,
+            { skey: "drafts", policyState: [listed] }
+          )
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "InvalidSpaceMeta" }
       });
       // Another account's space is not the group's to bring: `NotAuthorized`, a 400, as atproto's `assertSpaceAuthority` answers it.
       await expect(
