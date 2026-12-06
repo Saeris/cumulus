@@ -1,6 +1,6 @@
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { groupSession } from "./oauth-app";
+import { asMember, groupSession, loopbackClient, push } from "./oauth-app";
 import { startSandbox, type Sandbox } from "./sandbox";
 import {
   admit,
@@ -19,6 +19,7 @@ const SET = "com.example.authPosts";
 const POST = "com.example.post";
 const LIKE = "com.example.like";
 const SCOPE = `atproto include:${SET}`;
+const CALLBACK = "http://127.0.0.1/callback";
 
 /** The set as its publisher's lexicon has it: writing posts and likes in the account's repo. */
 const authPosts = {
@@ -30,6 +31,43 @@ const authPosts = {
       title: "Posts",
       permissions: [
         { type: "permission", resource: "repo", collection: [POST, LIKE] }
+      ]
+    }
+  }
+};
+
+/** A chat app's type of space, as its publisher declares it, and its set, which asks for such spaces as an app built for accounts' spaces does: writing messages in them and making them. */
+const CHANNEL = "com.example.channel";
+const MESSAGE = "com.example.message";
+const CHAT = "com.example.authChat";
+const channel = {
+  lexicon: 1,
+  id: CHANNEL,
+  defs: {
+    main: { type: "space", title: "Chat channel", collections: [MESSAGE] }
+  }
+};
+const authChat = {
+  lexicon: 1,
+  id: CHAT,
+  defs: {
+    main: {
+      type: "permission-set",
+      title: "Chat",
+      permissions: [
+        {
+          type: "permission",
+          resource: "space",
+          spaceType: CHANNEL,
+          collection: [MESSAGE],
+          action: ["read", "create"]
+        },
+        {
+          type: "permission",
+          resource: "space",
+          spaceType: CHANNEL,
+          manage: ["create"]
+        }
       ]
     }
   }
@@ -52,7 +90,11 @@ describe("another app's permission set, resolved from where it is published", ()
     poster = sandbox.accounts["bob"]!;
     writer = sandbox.accounts["carol"]!;
     member = sandbox.accounts["dave"]!;
-    await sandbox.terrarium.publishLexicons("posts", [authPosts]);
+    await sandbox.terrarium.publishLexicons("posts", [
+      authPosts,
+      channel,
+      authChat
+    ]);
     group = await makeGroup(sandbox, "alice", "posting");
 
     const roles = await writeAs(
@@ -99,6 +141,65 @@ describe("another app's permission set, resolved from where it is published", ()
       "atproto",
       `repo:${POST}`,
       `repo:${LIKE}`
+    ]);
+  });
+
+  // A group signed in to a chat app built for accounts' spaces could make no channel and post in none while a set's space parts were dropped, as the reference host found with Colibri (v0.14.0).
+  it("gives its space parts to a member whose roles reach them, though the group has no such space yet", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const session = await groupSession(
+      sandbox,
+      alice,
+      group.did,
+      `atproto include:${CHAT}`
+    );
+    const scope = String(session.body["scope"]).split(" ");
+
+    // The founder's admin role writes every collection of the group's spaces and makes spaces, so the whole set, made concrete.
+    expect(scope).toEqual([
+      "atproto",
+      `space:${CHANNEL}?collection=${MESSAGE}&action=read&action=create`,
+      `space:${CHANNEL}?manage=create`
+    ]);
+    // A plain member makes nothing and writes nowhere: none of it.
+    await expect(
+      groupSession(sandbox, member, group.did, `atproto include:${CHAT}`).then(
+        ({ body }) => String(body["scope"]).split(" ")
+      )
+    ).resolves.toEqual(["atproto"]);
+  });
+
+  // The approval page names each type of space by its lexicon's title, and says what a scope that names no collection would write, as a PDS's consent page does.
+  it("names each type of space a request asks for as its lexicon declares it, and leaves out one that doesn't resolve", async () => {
+    const asked = `atproto space:org.atgrp.meta?action=read space:${CHANNEL}?action=read space:com.example.nowhere?action=read`;
+    const started = await push(sandbox, loopbackClient(asked, CALLBACK), {
+      redirect_uri: CALLBACK,
+      scope: asked,
+      login_hint: group.did
+    });
+    const shown = await asMember(
+      sandbox,
+      sandbox.accounts["alice"]!,
+      "org.atgrp.internal.getAuthorization",
+      { params: { requestUri: started.requestUri } }
+    );
+
+    expect(shown.body["spaces"]).toEqual([
+      {
+        nsid: CHANNEL,
+        title: "Chat channel",
+        collections: [{ collection: MESSAGE }]
+      },
+      {
+        nsid: "org.atgrp.meta",
+        title: "Group info",
+        collections: [
+          { collection: "org.atgrp.about" },
+          { collection: "org.atgrp.config" },
+          { collection: "com.atproto.label.record" },
+          { collection: "com.atproto.space.policy" }
+        ]
+      }
     ]);
   });
 });

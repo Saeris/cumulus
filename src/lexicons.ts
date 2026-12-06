@@ -25,7 +25,9 @@ import invite from "../lexicons/org/atgrp/invite.json";
 import labeler from "../lexicons/org/atgrp/labeler.json";
 import leaveGroup from "../lexicons/org/atgrp/leaveGroup.json";
 import listJoinRequests from "../lexicons/org/atgrp/listJoinRequests.json";
+import members from "../lexicons/org/atgrp/members.json";
 import membership from "../lexicons/org/atgrp/membership.json";
+import meta from "../lexicons/org/atgrp/meta.json";
 import modDefs from "../lexicons/org/atgrp/mod/defs.json";
 import querySelfHistory from "../lexicons/org/atgrp/mod/querySelfHistory.json";
 import querySubjectHistory from "../lexicons/org/atgrp/mod/querySubjectHistory.json";
@@ -230,7 +232,9 @@ const DOCS = [
   listInvites,
   listJoinRequests,
   listMembers,
+  members,
   membership,
+  meta,
   modDefs,
   policy,
   querySelfHistory,
@@ -247,6 +251,13 @@ const DOCS = [
 ];
 
 export const lexicons = compileLexicons(DOCS);
+
+/** The main def of `nsid`'s lexicon, if it is one of this host's. */
+export const mainOf = (nsid: string): unknown => {
+  const doc = DOCS.find((one) => one.id === nsid);
+
+  return doc === undefined ? undefined : Reflect.get(doc.defs, "main");
+};
 
 /** A parameter as a query's lexicon declares it. */
 interface Param {

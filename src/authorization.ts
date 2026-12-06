@@ -16,9 +16,9 @@ import { consoleOthers } from "./console";
 import { actorView } from "./did-resolver";
 import { clientOf } from "./oauth-clients";
 import { pendingRequest, redirectTo } from "./oauth";
-import { permissionSets } from "./permission-sets";
+import { permissionSets, spaceDeclaration } from "./permission-sets";
 import type { Pushed } from "./requests";
-import { permissionSetOf, type OtherSet } from "./scopes";
+import { permissionSetOf, spacePermission, type OtherSet } from "./scopes";
 import { answered, inactive, XrpcError } from "./xrpc";
 
 const INTERNAL = "org.atgrp.internal";
@@ -136,8 +136,27 @@ const labels = (
         ];
   });
 
+/** Each type of space `scopes` names, but `*`, as its lexicon declares it, once each, in NSID order: one whose lexicon doesn't resolve, or isn't a space's, is left out, and the page shows its NSID. */
+const spaces = async (
+  config: Config,
+  scopes: readonly string[]
+): Promise<unknown[]> => {
+  const types = new Set(
+    scopes.flatMap((scope) => {
+      const type = spacePermission(scope)?.spaceType;
+
+      return type === undefined || type === "*" ? [] : [type];
+    })
+  );
+  const declared = await Promise.all(
+    [...types].toSorted().map(async (type) => spaceDeclaration(config, type))
+  );
+
+  return declared.filter((one) => one !== undefined);
+};
+
 /**
- * An app's pending request to sign in as a group, as the caller would approve it: the app, what it asked for, and the groups they may sign it in as (the one its `login_hint` names, or every group here where they hold a role), each with what their roles there would let it do.
+ * An app's pending request to sign in as a group, as the caller would approve it: the app, what it asked for (with each type of space it and what a group would give in its place name, as the reference has it from v0.11.0), and the groups they may sign it in as (the one its `login_hint` names, or every group here where they hold a role), each with what their roles there would let it do.
  */
 export const getAuthorization = async (
   asking: Asking,
@@ -179,6 +198,7 @@ export const getAuthorization = async (
     client: appView(config, request.clientId, metadata),
     requested: asked.map((scope) => ({ scope })),
     labels: labels([...asked, ...granted], sets),
+    spaces: await spaces(config, [...asked, ...granted]),
     groups: offered,
     ...(hint !== undefined && { loginHint: hint }),
     // cumulus's own: the app asked to make a group (`prompt=create`), which the page makes with createGroup before approving for it.
