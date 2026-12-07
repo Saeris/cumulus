@@ -8,6 +8,7 @@ import {
 } from "@atcute/crypto";
 import { fromBase16 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
+import { refuseUnlessFounder } from "./founders";
 import { groupHandle, isGroupAddress } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
@@ -146,16 +147,7 @@ export const createGroup = async (
 
   const founder = await signedIn(CREATE_GROUP);
 
-  if (
-    config.groupFounders.length > 0 &&
-    !config.groupFounders.includes(founder)
-  ) {
-    throw new XrpcError(
-      403,
-      "NotAllowed",
-      "this host is not starting groups for you"
-    );
-  }
+  await refuseUnlessFounder(env, config, founder);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has just checked it
   const group = body as NewGroup;

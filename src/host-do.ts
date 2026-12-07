@@ -17,6 +17,13 @@ import {
 } from "./events";
 import { blob, integer, text } from "./sql";
 import type { Pending } from "./repo/engine";
+import {
+  Founders,
+  type Admitted,
+  type Founder,
+  type InviteCode,
+  type Redeemed
+} from "./founders";
 import { Requests, type Pushed, type Spend } from "./requests";
 import { invalid } from "./xrpc";
 
@@ -85,12 +92,14 @@ const registered = (row: Record<string, SqlStorageValue>): Registered => ({
 export class HostDO extends DurableObject<Env> {
   readonly #sql: SqlStorage;
   readonly #requests: Requests;
+  readonly #founders: Founders;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#sql = ctx.storage.sql;
     this.#sql.exec(SCHEMA);
     this.#requests = new Requests(ctx.storage.sql);
+    this.#founders = new Founders(ctx.storage);
 
     // The relays asked to read the firehose as the host first wakes, and every 20 minutes after: a relay that stopped reading reads again only when asked.
     void ctx.blockConcurrencyWhile(async () => {
@@ -316,6 +325,53 @@ export class HostDO extends DurableObject<Env> {
 
   keepLexicon(nsid: string, doc: string | null, now: number): void {
     this.#requests.keepLexicon(nsid, doc, now);
+  }
+
+  /** Whether `did` is a founder admitted here (`src/founders.ts`). */
+  isFounder(did: string): boolean {
+    return this.#founders.isFounder(did);
+  }
+
+  /** Every founder admitted here, by DID. */
+  founderDids(): string[] {
+    return this.#founders.dids();
+  }
+
+  addFounder(
+    did: string,
+    admitted: Extract<Admitted, { by: string }>,
+    now: number
+  ): void {
+    this.#founders.add(did, admitted, now);
+  }
+
+  removeFounder(did: string): void {
+    this.#founders.remove(did);
+  }
+
+  founders(before: number, limit: number): Founder[] {
+    return this.#founders.founders(before, limit);
+  }
+
+  createInviteCode(
+    code: string,
+    useCount: number,
+    by: string,
+    now: number
+  ): void {
+    this.#founders.createCode(code, useCount, by, now);
+  }
+
+  disableInviteCode(code: string): boolean {
+    return this.#founders.disableCode(code);
+  }
+
+  inviteCodes(before: number, limit: number): InviteCode[] {
+    return this.#founders.codes(before, limit);
+  }
+
+  redeemInviteCode(code: string, did: string, now: number): Redeemed {
+    return this.#founders.redeem(code, did, now);
   }
 
   /** When the group `did` was made here, in milliseconds since the epoch. */

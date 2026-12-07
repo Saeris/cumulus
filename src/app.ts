@@ -18,6 +18,16 @@ import {
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import { getSubjectStatus, updateSubjectStatus } from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
+import {
+  addFounder,
+  createInviteCode,
+  disableInviteCode,
+  listFounders,
+  listInviteCodes,
+  redeemAdmission,
+  redeemInviteCode,
+  removeFounder
+} from "./founders";
 import { authorize, par, revoke, serverMetadata, token } from "./oauth";
 import {
   approveAuthorization,
@@ -89,6 +99,7 @@ import {
   submitReport,
   updateSubject
 } from "./moderating";
+import { getPreferences, putPreferences } from "./preferences";
 import { recordJson } from "./repo/records";
 import {
   repoApplyWrites,
@@ -97,6 +108,7 @@ import {
   repoPutRecord,
   spaceApplyWrites,
   spaceCreateRecord,
+  spaceClearRecords,
   spaceDeleteRecord,
   spacePutRecord,
   uploadBlob
@@ -107,6 +119,7 @@ import {
   getDelegationToken,
   getSpace,
   listWriters,
+  notifyCredentialsRevoked,
   spaceRead
 } from "./space-reads";
 import {
@@ -200,7 +213,7 @@ const queries: Readonly<Record<string, Method>> = {
     c.json({
       did: config.serviceDid,
       availableUserDomains: [config.handleDomain],
-      inviteCodeRequired: true,
+      inviteCodeRequired: config.inviteRequired,
       blobUploadLimit: 50 * 1024 * 1024,
       links: {},
       contact: {}
@@ -426,6 +439,10 @@ const queries: Readonly<Record<string, Method>> = {
   "com.atproto.sync.subscribeRepos": async (c) =>
     hostObject(c.env).fetch(c.req.raw),
 
+  // A group's preferences in Bluesky's apps (`src/preferences.ts`), as the reference keeps them from v0.12.0.
+  "app.bsky.actor.getPreferences": async (c, config) =>
+    c.json(await getPreferences(c.env, config, c.req.raw.headers)),
+
   "com.atproto.server.getSession": async (c, config) =>
     c.json(await getSession(c.env, config, c.req.raw.headers)),
 
@@ -585,6 +602,22 @@ const queries: Readonly<Record<string, Method>> = {
       await getSubjectStatus(
         asking(c, config),
         queryOf(c, "com.atproto.admin.getSubjectStatus")
+      )
+    ),
+
+  "org.atgrp.internal.listInviteCodes": async (c, config) =>
+    c.json(
+      await listInviteCodes(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listInviteCodes")
+      )
+    ),
+
+  "org.atgrp.internal.listFounders": async (c, config) =>
+    c.json(
+      await listFounders(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listFounders")
       )
     ),
 
@@ -835,6 +868,27 @@ const procedures: Readonly<Record<string, Method>> = {
       )
     ),
 
+  "app.bsky.actor.putPreferences": async (c, config) => {
+    await putPreferences(
+      c.env,
+      config,
+      c.req.raw.headers,
+      await input(c, DELETE_AT_MOST)
+    );
+
+    return c.body(null, 200);
+  },
+
+  "com.atproto.space.clearRecords": async (c, config) =>
+    c.json(
+      await spaceClearRecords(
+        c.env,
+        config,
+        c.req.raw.headers,
+        await input(c, DELETE_AT_MOST)
+      )
+    ),
+
   "com.atproto.space.applyWrites": async (c, config) =>
     c.json(
       await spaceApplyWrites(
@@ -963,6 +1017,16 @@ const procedures: Readonly<Record<string, Method>> = {
   "com.atproto.space.authorizeSpaceSync": async (c, config) =>
     c.json(await authorizeSpaceSync(c.env, config, await input(c))),
 
+  "com.atproto.space.notifyCredentialsRevoked": async (c, config) =>
+    c.json(
+      await notifyCredentialsRevoked(
+        c.env,
+        config,
+        c.req.header("authorization"),
+        await input(c)
+      )
+    ),
+
   "com.atproto.space.notifyRepoUpdate": async (c, config) =>
     c.json(await notifyRepoUpdate(asking(c, config), await input(c))),
 
@@ -971,6 +1035,25 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
     c.json(await declineInvite(asking(c, config), await input(c))),
+
+  // Who this host starts groups for (`src/founders.ts`), as the reference has it from v0.10.0.
+  "org.atgrp.internal.redeemInviteCode": async (c, config) =>
+    c.json(await redeemInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.redeemAdmission": async (c, config) =>
+    c.json(await redeemAdmission(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.createInviteCode": async (c, config) =>
+    c.json(await createInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.disableInviteCode": async (c, config) =>
+    c.json(await disableInviteCode(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.addFounder": async (c, config) =>
+    c.json(await addFounder(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.removeFounder": async (c, config) =>
+    c.json(await removeFounder(asking(c, config), await input(c))),
 
   // The reference's own, for what this host doesn't have (`src/absent.ts`): each refused but the first, which disconnects what isn't connected.
   "org.atgrp.internal.revokeConnectedApp": async (c, config) =>

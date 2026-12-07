@@ -23,11 +23,38 @@ describe("the host's config", () => {
       plcUrl: "https://plc.directory",
       handleDomain: ".test",
       consoleUrl: "https://host.test",
+      // Closed: groups are started for its founders alone, as the reference's are from v0.10.0, until an invite is asked of no one.
+      inviteRequired: true,
       groupFounders: [],
+      founderIssuers: [],
       crawlers: [],
       // Nobody runs it, so nobody takes a group down, unless it is told who does.
       hostAdmins: []
     });
+  });
+
+  it("asks an invite unless told not to, as the reference reads INVITE_REQUIRED, and refuses settings that contradict each other", () => {
+    expect(configFrom(env({ INVITE_REQUIRED: "false" })).inviteRequired).toBe(
+      false
+    );
+    expect(configFrom(env({ INVITE_REQUIRED: "off" })).inviteRequired).toBe(
+      false
+    );
+    expect(configFrom(env({ INVITE_REQUIRED: "on" })).inviteRequired).toBe(
+      true
+    );
+    expect(() => configFrom(env({ INVITE_REQUIRED: "maybe" }))).toThrow(
+      "INVITE_REQUIRED is true or false, not maybe"
+    );
+    // Founders named, and a host open to anyone: which it is can't be guessed.
+    expect(() =>
+      configFrom(
+        env({ INVITE_REQUIRED: "false", GROUP_FOUNDERS: "did:plc:alice" })
+      )
+    ).toThrow(/GROUP_FOUNDERS names founders, and INVITE_REQUIRED is off/u);
+    expect(
+      configFrom(env({ GROUP_FOUNDERS: "did:plc:alice" })).groupFounders
+    ).toEqual(["did:plc:alice"]);
   });
 
   it("encodes a port in its did:web, as the method requires", () => {

@@ -19,8 +19,11 @@ interface StatusAttr {
   readonly ref?: string;
 }
 
-/** Refuses a caller of `lxm` who is not one of the host's operators. */
-const operator = async (asking: Asking, lxm: string): Promise<void> => {
+/** The caller of `lxm`, refused unless they are one of the host's operators. */
+export const operator = async (
+  asking: Asking,
+  lxm: string
+): Promise<string> => {
   const me = await signedIn(asking, lxm);
 
   if (!asking.config.hostAdmins.includes(me)) {
@@ -30,6 +33,8 @@ const operator = async (asking: Asking, lxm: string): Promise<void> => {
       "only this host's operators may do this"
     );
   }
+
+  return me;
 };
 
 /** The group `did` is, here and not deleted, taken down or not; `NotFound` otherwise, as a PDS answers of a subject it doesn't hold. */

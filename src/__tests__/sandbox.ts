@@ -125,7 +125,7 @@ export interface SandboxOptions {
   readonly accounts: readonly string[];
   /** Accounts on the reference PDS (`@atproto/pds`, the spaces beta), which they share, by name. */
   readonly reference?: readonly string[];
-  /** Who the host starts groups for, by name: anyone when left out. */
+  /** Who the host starts groups for, by name (`GROUP_FOUNDERS`, an invite required of anyone else): anyone (`INVITE_REQUIRED=false`) when left out. */
   readonly founders?: readonly string[];
   /** Who runs the host (`HOST_ADMINS`), by name: nobody when left out. */
   readonly admins?: readonly string[];
@@ -187,11 +187,14 @@ export const startSandbox = async ({
             HANDLE_DOMAIN,
             CONSOLE_URL,
             PDS_CRAWLERS: RELAY,
-            ...(founders !== undefined && {
-              GROUP_FOUNDERS: founders
-                .map((name) => accounts[name]?.did ?? name)
-                .join(",")
-            }),
+            // Anyone may start a group unless founders are named, as Terrarium runs a group host.
+            ...(founders === undefined
+              ? { INVITE_REQUIRED: "false" }
+              : {
+                  GROUP_FOUNDERS: founders
+                    .map((name) => accounts[name]?.did ?? name)
+                    .join(",")
+                }),
             ...(admins !== undefined && {
               HOST_ADMINS: admins
                 .map((name) => accounts[name]?.did ?? name)

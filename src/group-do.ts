@@ -34,6 +34,8 @@ import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
+import type { Founding } from "./founders";
+import { Preferences } from "./preferences";
 import { integer, text } from "./sql";
 import {
   nextOperation,
@@ -223,6 +225,7 @@ export class GroupDO extends DurableObject<Env> {
   readonly #blobs: Blobs;
   readonly #credentials: Credentials;
   readonly #activity: Activity;
+  readonly #preferences: Preferences;
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -237,6 +240,7 @@ export class GroupDO extends DurableObject<Env> {
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
     this.#activity = new Activity(ctx.storage.sql);
+    this.#preferences = new Preferences(ctx.storage.sql);
     this.#group = new Group(
       this.#repo,
       new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
@@ -570,6 +574,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs.forget();
       this.#credentials.forget();
       this.#activity.forget();
+      this.#preferences.forget();
     });
   }
 
@@ -1010,6 +1015,58 @@ export class GroupDO extends DurableObject<Env> {
       const made = await this.#group.writeAs(member, space, writes, token);
 
       // Who reads less now ends what their grants bought.
+      this.#endGrantReads();
+
+      return made;
+    });
+  }
+
+  /** Refuses `member` unless their roles still let an app call another service as the group (`repo:*`), as Bluesky's AppView's preferences ask. */
+  #mayPrefer(member: string): void {
+    this.#active();
+
+    if (!this.#group.actsAnywhere(member)) {
+      throw new XrpcError(
+        403,
+        "Forbidden",
+        "the member who signed this app in may no longer call other services as the group"
+      );
+    }
+  }
+
+  /** The group's preferences in Bluesky's apps, to a token `member` approved (`src/preferences.ts`). */
+  preferences(member: string): Answer<unknown[]> {
+    return answerNow(() => {
+      this.#mayPrefer(member);
+
+      return this.#preferences.all();
+    });
+  }
+
+  /** Puts `preferences` as the group's in Bluesky's apps, in place of those kept, with a token `member` approved. */
+  putPreferences(
+    member: string,
+    preferences: readonly unknown[]
+  ): Answer<undefined> {
+    return answerNow(() => {
+      this.#mayPrefer(member);
+      this.ctx.storage.transactionSync(() => {
+        this.#preferences.put(preferences);
+      });
+
+      return undefined;
+    });
+  }
+
+  /** Clears the group's own repo in `space` with a token `member` approved, as `Group.clear` has it. */
+  async clearWithToken(
+    member: string,
+    space: string,
+    token: TokenWrite
+  ): Promise<Answer<readonly Made[]>> {
+    return this.#changing(async () => {
+      const made = await this.#group.clear(member, space, token);
+
       this.#endGrantReads();
 
       return made;
@@ -1713,11 +1770,14 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
-  /** Refuses to take in an arriving group whose members space is not here yet (`GroupNotFound`), or, where this host starts groups only for some (`founders`), none of whom is among those its roles let configure it (`NotAllowed`): who may bring a group here is who may start one, as a group's founder is its first admin, read from the group's own records since the service auth that brought it names the group and no person. */
-  #mayTakeIn(founders: readonly string[]): void {
+  /** Refuses to take in an arriving group whose members space is not here yet (`GroupNotFound`), or, where this host starts groups only for its founders (`founding`), none of whom is among those its roles let configure it (`NotAllowed`): who may bring a group here is who may start one, as a group's founder is its first admin, read from the group's own records since the service auth that brought it names the group and no person. */
+  #mayTakeIn(founding: Founding): void {
     this.#group.ensure();
 
-    if (founders.length > 0 && !this.#group.configuredByAny(founders)) {
+    if (
+      founding.kind === "founders" &&
+      !this.#group.configuredByAny(founding.founders)
+    ) {
       throw new XrpcError(
         403,
         "NotAllowed",
@@ -1740,6 +1800,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#credentials.forget();
       this.#grants.forget();
       this.#activity.forget();
+      this.#preferences.forget();
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
     await this.#dropFiles(did);
@@ -1972,7 +2033,7 @@ export class GroupDO extends DurableObject<Env> {
     asked: {
       readonly rotationKey: string;
       readonly publicUrl: string;
-      readonly founders: readonly string[];
+      readonly founding: Founding;
     }
   ): Promise<Answer<undefined>> {
     return this.#changing(async () => {
@@ -2026,7 +2087,7 @@ export class GroupDO extends DurableObject<Env> {
       }
 
       // Asked here, before the directory names this host, as after that the old host cannot take the group back.
-      this.#mayTakeIn(asked.founders);
+      this.#mayTakeIn(asked.founding);
 
       // Kept before it goes, as the directory may take it whether or not its answer comes back: an arrival `submitting` is never forgotten while the directory may name this host.
       const { state } = this.#arriving();
@@ -2061,11 +2122,9 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Switches on a group arriving from another host, as `com.atproto.server.activateAccount` switches on an account a PDS took in: only once its repo is here and its DID document names this host as it holds the group, so two hosts never both act for it; never while it is taken down; and, where this host starts groups only for some (`founders`), only if one of them is among those the group's roles let configure it, as a group's founder is its first admin. Then its `#account`, `#identity` and `#sync` events, what it keeps beside its records made again from them (`Group.settleArrival`), and its arrival ended, the session that brought it with it.
+   * Switches on a group arriving from another host, as `com.atproto.server.activateAccount` switches on an account a PDS took in: only once its repo is here and its DID document names this host as it holds the group, so two hosts never both act for it; never while it is taken down; and, where this host starts groups only for its founders (`founding`), only if one of them is among those the group's roles let configure it, as a group's founder is its first admin. Then its `#account`, `#identity` and `#sync` events, what it keeps beside its records made again from them (`Group.settleArrival`), and its arrival ended, the session that brought it with it.
    */
-  async activateArrived(
-    founders: readonly string[]
-  ): Promise<Answer<undefined>> {
+  async activateArrived(founding: Founding): Promise<Answer<undefined>> {
     return this.#changing(async () => {
       this.#arriving();
 
@@ -2087,7 +2146,7 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
-      this.#mayTakeIn(founders);
+      this.#mayTakeIn(founding);
 
       this.ctx.storage.transactionSync(() => {
         this.#repo.activateArrived(blocks);
@@ -2114,11 +2173,15 @@ export class GroupDO extends DurableObject<Env> {
     return account.did;
   }
 
-  /** The MAC headers of `asked`, a MAC a reader asked for, over `vouched`: a record's URI and CID, or a commit. */
+  /** The MAC headers of `asked`, a MAC a reader asked for, over `vouched`: a record's URI and CID, or a commit; none, where a session asked for none. */
   async #mac(
-    asked: MacAsked,
+    asked: MacAsked | undefined,
     vouched: { uri: string; cid: string } | SpaceCommitJson
   ): Promise<Record<string, string>> {
+    if (asked === undefined) {
+      return {};
+    }
+
     const params = {
       ...asked,
       secret: await decapsulated(await this.#repo.kem(), asked.keyShare)
@@ -2141,14 +2204,16 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued: refused if the credential was revoked since. Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
+   * A read of the group's own repo in `space`, for a credential (`jti`) its authority, this group, issued, refused if the credential was revoked since; or for a session acting as the group whose member reads its repo there now (`Group.readsOwn`: in one of its own spaces, a member who reads it or may change it; in another account's, one whose roles act as the group anywhere, or may invite, in an inbox). Its JSON or bytes, and the MAC over what it vouches for, if one is asked.
    */
   async spaceRead(asked: SpaceReadAsked): Promise<Answer<SpaceReadAnswer>> {
     return answer(async () => {
       const group = this.#active();
-      const { space } = asked;
+      const { space, reader } = asked;
 
-      if (this.#credentials.revoked(space, asked.jti, Date.now())) {
+      if (reader.kind === "session") {
+        this.#group.readsOwn(reader.member, reader.scope, space);
+      } else if (this.#credentials.revoked(space, reader.jti, Date.now())) {
         throw new XrpcError(
           401,
           "CredentialRevoked",
@@ -2281,6 +2346,15 @@ export class GroupDO extends DurableObject<Env> {
         }
       }
     });
+  }
+
+  /** Keeps `jtis`, credentials another space's authority issued for `space` and says are revoked, as revoked until `until`, when they would have lapsed: the group's repo there reads to none of them. */
+  credentialsRevoked(
+    space: string,
+    jtis: readonly string[],
+    until: number
+  ): void {
+    this.#credentials.revoke(space, jtis, until);
   }
 
   /** A page of the writer set of `space`, for a credential (`jti`) for this group as its authority. */

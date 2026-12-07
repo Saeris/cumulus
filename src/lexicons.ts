@@ -13,6 +13,14 @@ import defs from "../lexicons/org/atgrp/defs.json";
 import denyJoinRequest from "../lexicons/org/atgrp/denyJoinRequest.json";
 import createGroup from "../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../lexicons/org/atgrp/internal/defs.json";
+import redeemInviteCode from "../lexicons/org/atgrp/internal/redeemInviteCode.json";
+import createInviteCode from "../lexicons/org/atgrp/internal/createInviteCode.json";
+import disableInviteCode from "../lexicons/org/atgrp/internal/disableInviteCode.json";
+import listInviteCodes from "../lexicons/org/atgrp/internal/listInviteCodes.json";
+import addFounder from "../lexicons/org/atgrp/internal/addFounder.json";
+import removeFounder from "../lexicons/org/atgrp/internal/removeFounder.json";
+import listFounders from "../lexicons/org/atgrp/internal/listFounders.json";
+import redeemAdmission from "../lexicons/org/atgrp/internal/redeemAdmission.json";
 import declineInvite from "../lexicons/org/atgrp/internal/declineInvite.json";
 import getActorGroups from "../lexicons/org/atgrp/internal/getActorGroups.json";
 import getActorInvites from "../lexicons/org/atgrp/internal/getActorInvites.json";
@@ -25,7 +33,9 @@ import invite from "../lexicons/org/atgrp/invite.json";
 import labeler from "../lexicons/org/atgrp/labeler.json";
 import leaveGroup from "../lexicons/org/atgrp/leaveGroup.json";
 import listJoinRequests from "../lexicons/org/atgrp/listJoinRequests.json";
+import members from "../lexicons/org/atgrp/members.json";
 import membership from "../lexicons/org/atgrp/membership.json";
+import meta from "../lexicons/org/atgrp/meta.json";
 import modDefs from "../lexicons/org/atgrp/mod/defs.json";
 import querySelfHistory from "../lexicons/org/atgrp/mod/querySelfHistory.json";
 import querySubjectHistory from "../lexicons/org/atgrp/mod/querySubjectHistory.json";
@@ -94,6 +104,7 @@ import spaceAuthorizeSpaceSync from "../lexicons/upstream/com/atproto/space/auth
 import spaceCreateRecord from "../lexicons/upstream/com/atproto/space/createRecord.json";
 import spaceCreateSpace from "../lexicons/upstream/com/atproto/space/createSpace.json";
 import spaceDefs from "../lexicons/upstream/com/atproto/space/defs.json";
+import spaceClearRecords from "../lexicons/upstream/com/atproto/space/clearRecords.json";
 import spaceDeleteRecord from "../lexicons/upstream/com/atproto/space/deleteRecord.json";
 import spaceDeleteSpace from "../lexicons/upstream/com/atproto/space/deleteSpace.json";
 import spaceExportSpaceMeta from "../lexicons/upstream/com/atproto/space/exportSpaceMeta.json";
@@ -127,6 +138,14 @@ import { invalid, type XrpcError } from "./xrpc";
 export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
+  redeemInviteCode,
+  createInviteCode,
+  disableInviteCode,
+  listInviteCodes,
+  addFounder,
+  removeFounder,
+  listFounders,
+  redeemAdmission,
   getGroupAuth,
   approveAuthorization,
   declineAuthorization,
@@ -183,6 +202,7 @@ const DOCS = [
   spaceCreateRecord,
   spaceCreateSpace,
   spaceDefs,
+  spaceClearRecords,
   spaceDeleteRecord,
   spaceDeleteSpace,
   spaceExportSpaceMeta,
@@ -230,7 +250,9 @@ const DOCS = [
   listInvites,
   listJoinRequests,
   listMembers,
+  members,
   membership,
+  meta,
   modDefs,
   policy,
   querySelfHistory,
@@ -247,6 +269,13 @@ const DOCS = [
 ];
 
 export const lexicons = compileLexicons(DOCS);
+
+/** The main def of `nsid`'s lexicon, if it is one of this host's. */
+export const mainOf = (nsid: string): unknown => {
+  const doc = DOCS.find((one) => one.id === nsid);
+
+  return doc === undefined ? undefined : Reflect.get(doc.defs, "main");
+};
 
 /** A parameter as a query's lexicon declares it. */
 interface Param {

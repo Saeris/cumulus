@@ -299,7 +299,7 @@
         },
         "canCreateGroup": {
           "type": "boolean",
-          "description": "Only on the caller's own view, from getActor: whether this host lets them start a group (createGroup)."
+          "description": "Only on the caller's own view, from getActor and getViewer: whether this host starts groups for them (createGroup, and moving a group or an account here): as one of its operators or founders, or for anyone, when it asks no invite. False until they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission), or an operator adds them."
         }
       }
     },

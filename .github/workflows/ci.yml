@@ -36,19 +36,19 @@ jobs:
       # playwright-core brings no browser of its own: the one its version drives, headless.
       - run: yarn playwright-core install --with-deps --only-shell chromium
 
-      # The reference's console (bluesky-social/group-host v0.8.0, the version Terrarium's engine patch targets), built as its own Dockerfile builds it, for the tests that draw its pages (CUMULUS_GROUP_CONSOLE). Plain Node: its build is kept, by its tag.
+      # The reference's console (bluesky-social/group-host v0.14.0, the version whose lexicons and examples cumulus follows, and the one Terrarium runs), built as its own Dockerfile builds it, for the tests that draw its pages (CUMULUS_GROUP_CONSOLE). Plain Node: its build is kept, by its tag.
       - id: console
         uses: actions/cache@v6
         with:
           path: |
             ${{ runner.temp }}/group-host/web/build
             ${{ runner.temp }}/group-host/web/package.json
-          key: group-host-console-v0.8.0
+          key: group-host-console-v0.14.0
 
       - if: steps.console.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
         run: |
-          git clone --depth 1 --branch v0.8.0 https://github.com/bluesky-social/group-host.git
+          git clone --depth 1 --branch v0.14.0 https://github.com/bluesky-social/group-host.git
           cd group-host/web
           npm ci --no-audit --no-fund
           npm run build

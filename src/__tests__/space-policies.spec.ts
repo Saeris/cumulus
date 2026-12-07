@@ -1,6 +1,13 @@
 import * as TID from "@atcute/tid";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import {
+  CompositeDidDocumentResolver,
+  PlcDidDocumentResolver,
+  WebDidDocumentResolver
+} from "@atcute/identity-resolver";
+import type { Did, SpaceRef } from "@atcute/lexicons/syntax";
+import { XrpcSpaceCredentialResolver } from "@atcute/space-client/credentials";
 import { readSpaceMetaStar } from "@atproto/space";
 import { asGroup, groupToken, proven } from "./as-group";
 import { WRITERS_AT_MOST, WRITES_AT_MOST } from "../public-writes";
@@ -23,6 +30,7 @@ import {
   type Group
 } from "./spec/groups";
 import {
+  fromPds,
   mayRead,
   reader,
   readRecord,
@@ -45,6 +53,10 @@ const REQUEST = "com.example.calendar.request";
 const HOLDING = {
   $bytes: Buffer.alloc(32, 7).toString("base64").replace(/[=]+$/u, "")
 };
+
+/** A commit's revision, as an answer has it. */
+const rev = (commit: unknown): string =>
+  String((commit as { rev?: unknown } | undefined)?.rev);
 
 /** Fails the setting up unless `answer` is a success. */
 const ok = (what: string, { status, body }: Answer): void => {
@@ -771,6 +783,293 @@ describe("a group's spaces under atproto's own policies", () => {
       status: 400,
       body: { error: "InvalidRequest" }
     });
+  });
+
+  // An app that answers in someone's inbox as the club must find what it wrote there before, or it answers twice: so the club's session reads its own records in another account's space one at a time and listed, as an account's session reads its own repo on its PDS, as the reference host has it from v0.14.0.
+  it("reads its own records in another account's space to a session as the club, as far as its scope reads there and its member acts as it anywhere", async () => {
+    const answer = "com.example.calendar.answer";
+    const franks = spaceOf(frank.did, INBOX);
+    const scope = `atproto space:${INBOX}?authority=*&collection=${answer}&action=read&action=create`;
+    const read = async (
+      session: { token: string; key: Parameters<typeof asGroup>[1]["key"] },
+      nsid: string,
+      params: Record<string, string> = {}
+    ) =>
+      asGroup(sandbox, session, `com.atproto.space.${nsid}`, {
+        params: { space: franks, repo: club.did, ...params }
+      });
+
+    ok("Frank's own inbox", await makeInbox(sandbox, frank, INBOX));
+
+    const alices = await groupSession(sandbox, alice, club.did, scope);
+    const written = await asGroup(
+      sandbox,
+      alices,
+      "com.atproto.space.createRecord",
+      {
+        body: {
+          repo: club.did,
+          space: franks,
+          collection: answer,
+          record: { $type: answer, answer: "yes" }
+        }
+      }
+    );
+
+    ok("the club's answer", written);
+
+    const uri = String(written.body["uri"]);
+    const rkey = uri.split("/").at(-1) ?? "";
+
+    // Listed and one at a time, with no MAC, which a reader with a credential asks for and the group's own session needn't.
+    await expect(read(alices, "listRecords")).resolves.toMatchObject({
+      status: 200,
+      body: {
+        records: [
+          { collection: answer, rkey, value: { $type: answer, answer: "yes" } }
+        ]
+      }
+    });
+    await expect(
+      read(alices, "getRecord", { collection: answer, rkey })
+    ).resolves.toMatchObject({
+      status: 200,
+      body: { uri, value: { answer: "yes" } }
+    });
+
+    const latest = await read(alices, "getLatestCommit");
+
+    expect(latest).toMatchObject({
+      status: 200,
+      body: { commit: { repo: club.did, space: franks } }
+    });
+    await expect(read(alices, "listRepoOps")).resolves.toMatchObject({
+      status: 200,
+      body: {
+        ops: [{ collection: answer, rkey }],
+        commit: latest.body["commit"]
+      }
+    });
+
+    // And in a space of the club's own, as its member reads it.
+    await expect(
+      read(alices, "listRecords", { space: inbox })
+    ).resolves.toMatchObject({ status: 200, body: { records: [] } });
+
+    // Only the club's own repo there: Frank's is his PDS's to serve.
+    await expect(
+      read(alices, "listRecords", { repo: frank.did })
+    ).resolves.toMatchObject({ status: 400, body: { error: "RepoNotFound" } });
+
+    // A session whose scope only writes there reads nothing of it.
+    const writesOnly = await groupSession(
+      sandbox,
+      alice,
+      club.did,
+      `atproto space:${INBOX}?authority=*&collection=${answer}&action=create`
+    );
+
+    await expect(
+      Promise.all([
+        read(writesOnly, "listRecords"),
+        read(writesOnly, "getRepo")
+      ])
+    ).resolves.toMatchObject([
+      { status: 403, body: { error: "ScopeMissing" } },
+      { status: 403, body: { error: "ScopeMissing" } }
+    ]);
+
+    // Dave, made an admin, reads it as the club; once he isn't one his roles no longer act as the club anywhere, and the same session reads it no more.
+    const roles = async (held: string[]) =>
+      writeAs(sandbox, alice, club.did, membersOf(club.did), [
+        {
+          $type: "com.atproto.space.applyWrites#update",
+          collection: "org.atgrp.membership",
+          rkey: dave.did,
+          value: {
+            $type: "org.atgrp.membership",
+            roles: held,
+            createdAt: new Date().toISOString()
+          }
+        }
+      ]);
+
+    ok("Dave an admin", await roles(["member", "admin"]));
+
+    const daves = await groupSession(sandbox, dave, club.did, scope);
+
+    await expect(read(daves, "listRecords")).resolves.toMatchObject({
+      status: 200
+    });
+    ok("Dave a member again", await roles(["member"]));
+    await expect(read(daves, "listRecords")).resolves.toMatchObject({
+      status: 403,
+      body: { error: "NotAuthorized" }
+    });
+  });
+
+  // An app clears an account's records in a space with one call, as a PDS answers it, and a syncer reading the repo's log must then read it whole: so the group's are cleared so too, as the reference host does from v0.13.0, its log started over.
+  it("clears the club's own records in a space to a session as the club, keeping what the host publishes from its configuration, starting its log over, and all or nothing", async () => {
+    const cleared = spaceOf(club.did, INBOX, "cleared");
+    const scope = `atproto space:${INBOX}?authority=*&collection=${REQUEST}&action=read&action=create&action=delete`;
+    const alices = await groupSession(sandbox, alice, club.did, scope);
+    const read = async (nsid: string, space = cleared) =>
+      asGroup(sandbox, alices, `com.atproto.space.${nsid}`, {
+        params: { space, repo: club.did }
+      });
+
+    ok(
+      "a space whose policy is published",
+      await makeSpace("cleared", { $type: MEMBER, publishPolicy: true })
+    );
+
+    for (const answer of ["yes", "no"]) {
+      ok(
+        `the club's request ${answer}`,
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one commit after another
+        await asGroup(sandbox, alices, "com.atproto.space.createRecord", {
+          body: {
+            repo: club.did,
+            space: cleared,
+            collection: REQUEST,
+            record: { $type: REQUEST, answer }
+          }
+        })
+      );
+    }
+
+    const before = await read("getLatestCommit");
+
+    await expect(
+      asGroup(sandbox, alices, "com.atproto.space.clearRecords", {
+        body: { space: cleared, repo: club.did }
+      })
+    ).resolves.toMatchObject({ status: 200 });
+
+    // Its requests gone, its published policy kept, and no op left to read from before.
+    await expect(read("listRecords")).resolves.toMatchObject({
+      status: 200,
+      body: { records: [{ collection: "com.atproto.space.policy" }] }
+    });
+
+    const after = await read("listRepoOps");
+
+    expect(after.body["ops"]).toEqual([]);
+    // A revision after the one before the clear, as TIDs sort.
+    expect(
+      [rev(before.body["commit"]), rev(after.body["commit"])].toSorted()
+    ).toEqual([rev(before.body["commit"]), rev(after.body["commit"])]);
+    expect(rev(after.body["commit"])).not.toBe(rev(before.body["commit"]));
+
+    // Only the club's own repo.
+    await expect(
+      asGroup(sandbox, alices, "com.atproto.space.clearRecords", {
+        body: { space: cleared, repo: frank.did }
+      })
+    ).resolves.toMatchObject({ status: 403, body: { error: "Forbidden" } });
+
+    // The members space holds the club itself: clearing it would put out its last admin, so nothing of it is deleted.
+    const admins = await groupSession(
+      sandbox,
+      alice,
+      club.did,
+      "atproto space:org.atgrp.members?collection=*&action=read&action=delete"
+    );
+    const roster = async () =>
+      (
+        await asGroup(sandbox, admins, "com.atproto.space.listRecords", {
+          params: { space: membersOf(club.did), repo: club.did }
+        })
+      ).body["records"];
+    const held = await roster();
+
+    await expect(
+      asGroup(sandbox, admins, "com.atproto.space.clearRecords", {
+        body: { space: membersOf(club.did), repo: club.did }
+      })
+    ).resolves.toMatchObject({ status: 403 });
+    await expect(roster()).resolves.toEqual(held);
+  });
+
+  // An invitee's PDS revokes the credentials it issued for their inbox, as when they block someone reading it; the club's repo there, served here, must read to none of those again, or a revoked reader would keep reading the club's writes in it until the credential lapsed.
+  it("takes word from another account's space's authority that credentials it issued are revoked, and reads to none of them again", async () => {
+    const answer = "com.example.calendar.answer";
+    const ginas = spaceOf(gina.did, INBOX);
+    const alices = await groupSession(
+      sandbox,
+      alice,
+      club.did,
+      `atproto space:${INBOX}?authority=*&collection=${answer}&action=create`
+    );
+    const fetch: typeof globalThis.fetch = async (input, init) =>
+      sandbox.terrarium.fetch(new Request(input, init));
+    const didResolver = new CompositeDidDocumentResolver({
+      methods: {
+        plc: new PlcDidDocumentResolver({ fetch }),
+        web: new WebDidDocumentResolver({ fetch })
+      }
+    });
+    ok("Gina's own inbox", await makeInbox(sandbox, gina, INBOX));
+    ok(
+      "the club's answer there",
+      await asGroup(sandbox, alices, "com.atproto.space.createRecord", {
+        body: {
+          repo: club.did,
+          space: ginas,
+          collection: answer,
+          record: { $type: answer, answer: "yes" }
+        }
+      })
+    );
+    // A credential from Gina's own PDS, the inbox's authority, held as a reader holds it.
+    const credential = await new XrpcSpaceCredentialResolver({
+      didResolver,
+      fetch,
+      delegationTokenProvider: fromPds(sandbox, gina)
+    }).resolve(ginas as SpaceRef);
+    /** How many records of the club's Gina's credential reads in her inbox, or the error it is refused with. */
+    const records = async (): Promise<number | string> => {
+      try {
+        const { records: found } = await reader(
+          sandbox,
+          ginas,
+          undefined,
+          async () => credential
+        ).listRecords(club.did as Did);
+
+        return found.length;
+      } catch (cause) {
+        return refusal(cause);
+      }
+    };
+    const [, payload = ""] = credential.token.split(".");
+    const { jti } = JSON.parse(
+      Buffer.from(payload, "base64url").toString()
+    ) as { jti: string };
+    const revoke = async (by: Account, aud = club.did) =>
+      sandbox.fetch("/xrpc/com.atproto.space.notifyCredentialsRevoked", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${await serviceAuth(sandbox, by, "com.atproto.space.notifyCredentialsRevoked", aud)}`
+        },
+        body: JSON.stringify({ space: ginas, credentials: [jti] })
+      });
+
+    await expect(records()).resolves.toBe(1);
+
+    // Only the inbox's authority says so, and only of a repo here.
+    expect((await revoke(alice)).status).toBe(403);
+    expect((await revoke(gina, "did:plc:nobodyaaaaaaaaaaaaaaaaa")).status).toBe(
+      403
+    );
+    await expect(records()).resolves.toBe(1);
+
+    const revoked = await revoke(gina);
+
+    expect(revoked.status).toBe(200);
+    await expect(revoked.text()).resolves.toBe("");
+    await expect(records()).resolves.toBe("CredentialRevoked");
   });
 
   // A group moving to another host carries each space as it is, its members among it, or the space would let in others there.

@@ -74,11 +74,19 @@
         },
         {
           "name": "UpstreamFailure",
-          "description": "The account's server failed, or refused what the move asked of it."
+          "description": "The account's server failed, refused what the move asked of it, or failed to send a file it has. The move stops before its server is asked for the code."
+        },
+        {
+          "name": "BlobTooLarge",
+          "description": "A file of the account's is larger than this host keeps. The move stops before its server is asked for the code."
         },
         {
           "name": "SignInAgain",
           "description": "The account's sign-in at its server has lapsed, with no way to renew it: sign in to it again."
+        },
+        {
+          "name": "NotAllowed",
+          "description": "This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first."
         }
       ]
     },
