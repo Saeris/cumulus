@@ -1,4 +1,6 @@
+import { isHandle } from "@atcute/lexicons/syntax";
 import type { GroupDO } from "./group-do";
+import { hostHandle } from "./handles";
 import type { HostDO } from "./host-do";
 
 /**
@@ -29,6 +31,8 @@ export interface Env {
   readonly PDS_CRAWLERS?: string;
   /** Who runs this host, comma-separated DIDs: who may take a group down and put it back. */
   readonly HOST_ADMINS?: string;
+  /** Whether this host holds one group at most, named by the host's own name: `true` (or `on`), or `false` (or `off`) unless set, for as many groups as come, each under `HANDLE_DOMAIN`. */
+  readonly SINGLE_GROUP?: string;
   /** Secret: the K256 key it signs its groups' PLC operations with, as hex. */
   readonly PLC_ROTATION_KEY?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
@@ -46,6 +50,8 @@ export interface Config {
   readonly founderIssuers: readonly string[];
   readonly crawlers: readonly string[];
   readonly hostAdmins: readonly string[];
+  /** Whether it holds one group at most, whose handle is the host's own name (`src/handles.ts`), as `SINGLE_GROUP` says: `handleDomain` names no group's then. */
+  readonly singleGroup: boolean;
   readonly rotationKey: string;
   readonly signingKey: string;
 }
@@ -69,9 +75,17 @@ const hex = (name: string, value: string | undefined): string => {
   return value.toLowerCase();
 };
 
-/** A setting that is on (`true`, `on`, or unset) or off (`false`, `off`), as the reference reads `INVITE_REQUIRED`. */
-const flag = (name: string, value: string | undefined): boolean => {
-  if (value === undefined || value === "true" || value === "on") {
+/** A setting that is on (`true`, `on`) or off (`false`, `off`), as the reference reads `INVITE_REQUIRED`, and `unset` when it isn't set. */
+const flag = (
+  name: string,
+  value: string | undefined,
+  unset: boolean
+): boolean => {
+  if (value === undefined) {
+    return unset;
+  }
+
+  if (value === "true" || value === "on") {
     return true;
   }
 
@@ -103,13 +117,28 @@ export const configFrom = (env: Env): Config => {
     throw new ConfigError(`HANDLE_DOMAIN starts with a dot: .${handleDomain}`);
   }
 
-  const inviteRequired = flag("INVITE_REQUIRED", env.INVITE_REQUIRED);
+  const inviteRequired = flag("INVITE_REQUIRED", env.INVITE_REQUIRED, true);
   const groupFounders = list(env.GROUP_FOUNDERS);
 
   // A host open to anyone has no one it starts groups for alone: the two settings say opposite things, so neither is guessed at.
   if (!inviteRequired && groupFounders.length > 0) {
     throw new ConfigError(
       "GROUP_FOUNDERS names founders, and INVITE_REQUIRED is off, starting groups for anyone: set one or the other"
+    );
+  }
+
+  const singleGroup = flag("SINGLE_GROUP", env.SINGLE_GROUP, false);
+
+  // Its one group is named by the host's own name: a domain for groups' handles, set, says otherwise, so neither is guessed at. Unset, HANDLE_DOMAIN's default names nothing.
+  if (singleGroup && env.HANDLE_DOMAIN !== undefined) {
+    throw new ConfigError(
+      "HANDLE_DOMAIN names a domain for groups' handles, and SINGLE_GROUP names its one group by the host's own name: set one or the other"
+    );
+  }
+
+  if (singleGroup && !isHandle(hostHandle(publicUrl))) {
+    throw new ConfigError(
+      `SINGLE_GROUP names its group by the host's own name, and ${hostHandle(publicUrl)} is no handle`
     );
   }
 
@@ -125,6 +154,7 @@ export const configFrom = (env: Env): Config => {
     // A service's URL is one with or without its trailing slash.
     crawlers: list(env.PDS_CRAWLERS).map((url) => url.replace(/\/+$/u, "")),
     hostAdmins: list(env.HOST_ADMINS),
+    singleGroup,
     rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
     signingKey: hex("SIGNING_KEY", env.SIGNING_KEY)
   };

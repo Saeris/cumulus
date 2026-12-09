@@ -9,7 +9,7 @@ import {
 import { fromBase16 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
 import { refuseUnlessFounder } from "./founders";
-import { groupHandle, isGroupAddress } from "./handles";
+import { groupHandle, hostHandle, isGroupAddress, ownHandle } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { genesis, publish, tombstone } from "./plc";
@@ -44,6 +44,14 @@ export const joinPolicy = (
   throw invalid(`joinPolicy is open, approval or invite, not ${asked}`);
 };
 
+/** The refusal of a group on a host that holds one group (`SINGLE_GROUP`) and holds it already: a name of this host's own, as no lexicon of the methods that start or take in a group declares one for it. */
+export const groupLimitReached = (): XrpcError =>
+  new XrpcError(
+    400,
+    "GroupLimitReached",
+    "this host holds one group, and holds it already"
+  );
+
 /**
  * Makes the group's account: its handle held, its keys, its `did:plc` published with the host's rotation key, and an empty repo, its first events sequenced. Its DID.
  */
@@ -52,11 +60,18 @@ const createAccount = async (
   config: Config,
   asked: string
 ): Promise<string> => {
-  const handle = groupHandle(asked, config.handleDomain);
+  const handle = config.singleGroup
+    ? ownHandle(asked, hostHandle(config.publicUrl))
+    : groupHandle(asked, config.handleDomain);
   const host = hostObject(env);
+  // Held before anything is sent to the directory, so two groups can't be made at one handle, nor two on a host that holds one.
+  const reserved = await host.reserve(handle);
 
-  // Held before anything is sent to the directory, so two groups can't be made at one handle.
-  if (!(await host.reserve(handle))) {
+  if (reserved === "GroupLimitReached") {
+    throw groupLimitReached();
+  }
+
+  if (reserved === "HandleTaken") {
     throw new XrpcError(400, "HandleTaken", `${handle} is taken`);
   }
 
@@ -78,7 +93,10 @@ const createAccount = async (
     ({ did } = made);
     // Published before the account is kept: if keeping it fails, the DID stays in the directory with no account here behind it, as at the reference.
     await publish(config.plcUrl, did, made.operation);
-    await host.register(did, handle);
+
+    if (!(await host.register(did, handle))) {
+      throw groupLimitReached();
+    }
   } catch (cause) {
     await host.release(handle);
     throw cause;
@@ -117,7 +135,7 @@ export const deleteGroup = async (
 };
 
 /**
- * Whether a new group may take `address`, one label under the host's handle domain, as `createGroup` would take it: not while a group has it or another is being made with it. Anyone may ask, as anyone may resolve a handle. An address no group could have is refused, as the reference refuses one that isn't one label under the domain.
+ * Whether a new group may take `address`, one label under the host's handle domain (on a host that holds one group, the host's own name), as `createGroup` would take it: not while a group has it or another is being made with it, nor while a host that holds one group holds it. Anyone may ask, as anyone may resolve a handle. An address no group could have is refused, as the reference refuses one that isn't one label under the domain.
  */
 export const checkAddress = async (
   env: Env,
@@ -126,7 +144,13 @@ export const checkAddress = async (
 ): Promise<{ address: string; available: boolean }> => {
   const address = String(params["address"]).toLowerCase();
 
-  if (!isGroupAddress(address, config.handleDomain)) {
+  if (config.singleGroup && address !== hostHandle(config.publicUrl)) {
+    throw invalid(
+      `the only address here is the host's own name, ${hostHandle(config.publicUrl)}`
+    );
+  }
+
+  if (!config.singleGroup && !isGroupAddress(address, config.handleDomain)) {
     throw invalid(`an address is one label under ${config.handleDomain}`);
   }
 

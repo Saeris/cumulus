@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
-import { groupHandle, hostName, isGroupAddress } from "../handles";
+import {
+  groupHandle,
+  hostHandle,
+  hostName,
+  isGroupAddress,
+  ownHandle
+} from "../handles";
 import { XrpcError } from "../core/xrpc-error";
 
 /**
@@ -42,6 +48,31 @@ describe("a group's handle", () => {
     // The host's own name is no group's: its routes are the host's.
     expect(isGroupAddress("groups.test", DOMAIN)).toBe(false);
     expect(isGroupAddress("www.riders.groups.test", DOMAIN)).toBe(false);
+  });
+});
+
+describe("the handle of a host's one group (SINGLE_GROUP)", () => {
+  it("is the host's own name, without its port, in any case", () => {
+    // The name the host answers /.well-known/atproto-did at, which a port can't be part of.
+    expect(hostHandle("https://club.example:8443")).toBe("club.example");
+    expect(ownHandle("Club.Example", "club.example")).toBe("club.example");
+  });
+
+  it.each([
+    [
+      "a name under the host's, as a host for many groups gives",
+      "riders.club.example"
+    ],
+    ["a name elsewhere", "riders.example.com"]
+  ])("is refused as InvalidHandle when it is %s", (_why, asked) => {
+    expect(() => ownHandle(asked, "club.example")).toThrow(
+      expect.objectContaining({
+        status: 400,
+        error: "InvalidHandle",
+        message:
+          "a group's handle on this host is the host's own name, club.example"
+      })
+    );
   });
 });
 
