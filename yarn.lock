@@ -3567,7 +3567,7 @@ __metadata:
     "@saeris/terrarium": "npm:^0.15.0"
     "@saeris/valicon": "npm:^0.5.0"
     "@types/node": "npm:^26.6.6"
-    hono: "npm:^4.13.23"
+    hono: "npm:^5.0.0"
     miniflare: "npm:5.20261104.0-beta"
     msw: "npm:3.0.5"
     playwright-core: "npm:1.65.0"
@@ -5258,10 +5258,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"hono@npm:^4.13.23":
-  version: 4.13.23
-  resolution: "hono@npm:4.13.23"
-  checksum: 10/70ed92d48f651450e151fc2bfd67a0ba70bccff77e874cb6bf0bd528a9b74b62e3cc3b7a9fb1e2a8e18f058f9ebf2f953f6bebee2f43c2b18529836cf8465f80
+"hono@npm:^5.0.0":
+  version: 5.0.0
+  resolution: "hono@npm:5.0.0"
+  checksum: 10/2cd04b25748acdff311dcce2c4415e8f8117336808648bae39d8cfa14917fbe8e5cd1e1e545b29588a80b9f6c292b412a7d1ee7db1cc6c91c2863cb27052205a
   languageName: node
   linkType: hard
 
