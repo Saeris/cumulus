@@ -117,6 +117,8 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
+  /** The host started again holding one group or not (`singleGroup`), its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
+  restart(singleGroup: boolean): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -133,6 +135,8 @@ export interface SandboxOptions {
   readonly entry?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
+  /** Whether the host holds one group, named by the host's own name (`SINGLE_GROUP`), with no `HANDLE_DOMAIN`, which would contradict it: as many as come, under `HANDLE_DOMAIN`, when left out. */
+  readonly singleGroup?: boolean;
 }
 
 export const startSandbox = async ({
@@ -141,7 +145,8 @@ export const startSandbox = async ({
   founders,
   admins,
   entry = MAIN,
-  groupHost
+  groupHost,
+  singleGroup = false
 }: SandboxOptions): Promise<Sandbox> => {
   // Bundled once per run, by the global setup.
   const script = inject("bundles")[entry];
@@ -172,7 +177,11 @@ export const startSandbox = async ({
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
   const { modulesRules: _rules, ...workerOptions } = inject("workerOptions");
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
-  const miniflare = new Miniflare(
+  const rotationHex = await rotation.exportPrivateKey("rawHex");
+  const signingHex = await signing.exportPrivateKey("rawHex");
+  const options = (
+    single: boolean
+  ): ReturnType<typeof convertV4MiniflareOptions> =>
     convertV4MiniflareOptions({
       workers: [
         {
@@ -184,7 +193,7 @@ export const startSandbox = async ({
           bindings: {
             ...(workerOptions.bindings as Record<string, unknown> | undefined),
             PUBLIC_URL: HOST_URL,
-            HANDLE_DOMAIN,
+            ...(single ? { SINGLE_GROUP: "true" } : { HANDLE_DOMAIN }),
             CONSOLE_URL,
             PDS_CRAWLERS: RELAY,
             // Anyone may start a group unless founders are named, as Terrarium runs a group host.
@@ -200,8 +209,8 @@ export const startSandbox = async ({
                 .map((name) => accounts[name]?.did ?? name)
                 .join(",")
             }),
-            PLC_ROTATION_KEY: await rotation.exportPrivateKey("rawHex"),
-            SIGNING_KEY: await signing.exportPrivateKey("rawHex")
+            PLC_ROTATION_KEY: rotationHex,
+            SIGNING_KEY: signingHex
           },
           outboundService: async (request: WorkerRequest) => {
             const url = new URL(request.url);
@@ -239,9 +248,9 @@ export const startSandbox = async ({
           }
         }
       ]
-    })
-  );
-  const rpc = await miniflare.getWorker("rpc");
+    });
+  const miniflare = new Miniflare(options(singleGroup));
+  let rpc = await miniflare.getWorker("rpc");
   const local = await miniflare.ready;
   const unmount = mount(terrarium, HOST, miniflare);
   const unmountConsole = mount(terrarium, CONSOLE_HOST, miniflare);
@@ -283,6 +292,11 @@ export const startSandbox = async ({
       }
 
       return JSON.parse(text, fromJson) as T;
+    },
+    async restart(single) {
+      // Miniflare keeps its objects' storage across new options, as a deploy keeps a Durable Object's.
+      await miniflare.setOptions(options(single));
+      rpc = await miniflare.getWorker("rpc");
     },
     async dispose() {
       unmount();

@@ -1,5 +1,5 @@
 /**
- * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, the index of who is in which group, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
+ * The host's one Durable Object for what is host-wide: the registry of its groups (DID, handle, status, and the head the firehose last carried), handles' uniqueness, that a host set to hold one group (`SINGLE_GROUP`) holds one at most, the index of who is in which group, and the firehose, one sequence across every group, read over hibernating WebSockets (`com.atproto.sync.subscribeRepos`).
  *
  * The registry and the indexes follow what each group's object hands over (`ingest`): a `#commit` or a `#sync` moves its head, an `#account` its status (a deleted group's handle is free again, and its members and invitees are in it no more), a `member` entry, which goes on no firehose, puts someone in the index of its members or takes them out, and an `invite` entry, which goes on none either, does the same in the index of whom it has invited.
  *
@@ -147,7 +147,29 @@ export class HostDO extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(Date.now() + CRAWL_EVERY_MS);
   }
 
-  /** Whether a new group can't take `handle`: a group has it, or another is being made with it. */
+  /**
+   * Whether this host is set to hold one group (`SINGLE_GROUP`) and holds it already: a group its registry still counts, which is any not deleted, as its handle stays held (one switched off, taken down, moved away or still arriving among them); with `making`, a group being made, its handle reserved, as well. Never, on a host set to hold as many as come.
+   */
+  #full(making: boolean): boolean {
+    if (!configFrom(this.env).singleGroup) {
+      return false;
+    }
+
+    return (
+      this.#sql
+        .exec("SELECT 1 FROM grp WHERE status != 'deleted' LIMIT 1")
+        .toArray().length > 0 ||
+      (making &&
+        this.#sql
+          .exec(
+            "SELECT 1 FROM reservation WHERE reserved_at > ? LIMIT 1",
+            Date.now() - RESERVED_MS
+          )
+          .toArray().length > 0)
+    );
+  }
+
+  /** Whether a new group can't take `handle`: a group has it, or another is being made with it, or this host holds its one group already. */
   held(handle: string): boolean {
     const [reserved] = this.#sql
       .exec("SELECT reserved_at FROM reservation WHERE handle = ?", handle)
@@ -157,15 +179,20 @@ export class HostDO extends DurableObject<Env> {
       this.#sql.exec("SELECT 1 FROM grp WHERE handle = ?", handle).toArray()
         .length > 0 ||
       (reserved !== undefined &&
-        integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS)
+        integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS) ||
+      this.#full(true)
     );
   }
 
-  /** Holds `handle` for a group being made: `false` if a group has it, or another is being made with it. */
-  reserve(handle: string): boolean {
+  /** Holds `handle` for a group being made: `GroupLimitReached` if this host holds its one group already, or one is being made; `HandleTaken` if a group has the handle, or another is being made with it. */
+  reserve(handle: string): "reserved" | "HandleTaken" | "GroupLimitReached" {
     return this.ctx.storage.transactionSync(() => {
+      if (this.#full(true)) {
+        return "GroupLimitReached";
+      }
+
       if (this.held(handle)) {
-        return false;
+        return "HandleTaken";
       }
 
       this.#sql.exec(
@@ -174,7 +201,7 @@ export class HostDO extends DurableObject<Env> {
         Date.now()
       );
 
-      return true;
+      return "reserved";
     });
   }
 
@@ -183,9 +210,13 @@ export class HostDO extends DurableObject<Env> {
     this.#sql.exec("DELETE FROM reservation WHERE handle = ?", handle);
   }
 
-  /** Registers the group made at `did` under its reserved handle. It is found once its first commit is sequenced. */
-  register(did: string, handle: string): void {
-    this.ctx.storage.transactionSync(() => {
+  /** Registers the group made at `did` under its reserved handle: `false`, registering nothing, if this host holds its one group already, should the reservation have lapsed while another was made. It is found once its first commit is sequenced. */
+  register(did: string, handle: string): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      if (this.#full(false)) {
+        return false;
+      }
+
       this.#sql.exec(
         "INSERT INTO grp (did, handle, created_at) VALUES (?, ?, ?)",
         did,
@@ -193,6 +224,8 @@ export class HostDO extends DurableObject<Env> {
         new Date().toISOString()
       );
       this.#sql.exec("DELETE FROM reservation WHERE handle = ?", handle);
+
+      return true;
     });
   }
 
@@ -202,12 +235,12 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Registers a group arriving from another host at `did`, under `handle`, switched off and found nowhere until it is switched on here, which its `#sync` says: `HandleTaken` if another group has the handle or is being made with it, `AlreadyExists` if the group is here already. An arrival at `did` never switched on (a move started before and not finished) gives way to this one, its handle free again.
+   * Registers a group arriving from another host at `did`, under `handle`, switched off and found nowhere until it is switched on here, which its `#sync` says: `HandleTaken` if another group has the handle or is being made with it, `AlreadyExists` if the group is here already, `GroupLimitReached` if this host holds its one group already, or one is being made. An arrival at `did` never switched on (a move started before and not finished) gives way to this one, its handle free again.
    */
   arrive(
     did: string,
     handle: string
-  ): "arriving" | "HandleTaken" | "AlreadyExists" {
+  ): "arriving" | "HandleTaken" | "AlreadyExists" | "GroupLimitReached" {
     return this.ctx.storage.transactionSync(() => {
       this.forgetArrival(did);
 
@@ -216,6 +249,10 @@ export class HostDO extends DurableObject<Env> {
           .length > 0
       ) {
         return "AlreadyExists";
+      }
+
+      if (this.#full(true)) {
+        return "GroupLimitReached";
       }
 
       const [reserved] = this.#sql

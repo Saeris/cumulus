@@ -70,7 +70,7 @@ import {
   signPlcOperation,
   submitPlcOperation
 } from "./migration";
-import { hostName, isGroupAddress } from "./handles";
+import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
 import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
@@ -211,7 +211,8 @@ const queries: Readonly<Record<string, Method>> = {
   "com.atproto.server.describeServer": (c, config) =>
     c.json({
       did: config.serviceDid,
-      availableUserDomains: [config.handleDomain],
+      // A host that holds one group names it by its own name, under no domain: none is offered.
+      availableUserDomains: config.singleGroup ? [] : [config.handleDomain],
       inviteCodeRequired: config.inviteRequired,
       blobUploadLimit: 50 * 1024 * 1024,
       links: {},
@@ -1136,14 +1137,17 @@ app.use("*", async (c, next) => {
   c.res = open(c.res, asked);
 });
 
-// A group's address: its front page, and nothing else but the host's own paths.
+// A group's address: its front page, and nothing else but the host's own paths. On a host that holds one group, whose handle is the host's own name, that name stays the host's, and a group's address is any other name a group here has (one it held before the host held one group).
 app.use("*", async (c, next) => {
   const config = configFrom(c.env);
   const name = hostName(new URL(c.req.url).host);
   const ours =
     c.req.path.startsWith("/.well-known/") || c.req.path.startsWith("/xrpc/");
+  const address = config.singleGroup
+    ? name !== hostHandle(config.publicUrl)
+    : isGroupAddress(name, config.handleDomain);
 
-  if (ours || !isGroupAddress(name, config.handleDomain)) {
+  if (ours || !address) {
     await next();
 
     return;

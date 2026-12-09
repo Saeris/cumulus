@@ -28,8 +28,8 @@ import { founding } from "./founders";
 import { sha256 } from "./dpop";
 import { groupOfToken, tokenFor } from "./grants";
 import type { GroupDO } from "./group-do";
-import { CREATE_GROUP } from "./groups";
-import { groupHandle } from "./handles";
+import { CREATE_GROUP, groupLimitReached } from "./groups";
+import { groupHandle, hostHandle } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import type { Change } from "./plc";
@@ -364,7 +364,7 @@ const rotationDid = async (config: Config): Promise<string> =>
   ).exportPublicKey("did");
 
 /**
- * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
+ * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves), which on a host that holds one group (`SINGLE_GROUP`) is the host's own name, taken only while it holds none (`GroupLimitReached`); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
  *
  * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one.
  */
@@ -410,16 +410,29 @@ export const createAccount = async (
     );
   }
 
-  if (!asked.handle.toLowerCase().endsWith(config.handleDomain)) {
+  // On a host that holds one group, its group's handle is the host's own name, and no other.
+  const own = config.singleGroup ? hostHandle(config.publicUrl) : undefined;
+
+  if (
+    own === undefined
+      ? !asked.handle.toLowerCase().endsWith(config.handleDomain)
+      : asked.handle.toLowerCase() !== own
+  ) {
     throw new XrpcError(
       400,
       "UnsupportedDomain",
-      `a group's handle here is under ${config.handleDomain}`
+      own === undefined
+        ? `a group's handle here is under ${config.handleDomain}`
+        : `a group's handle here is the host's own name, ${own}`
     );
   }
 
-  const handle = groupHandle(asked.handle, config.handleDomain);
+  const handle = own ?? groupHandle(asked.handle, config.handleDomain);
   const held = await hostObject(env).arrive(group, handle);
+
+  if (held === "GroupLimitReached") {
+    throw groupLimitReached();
+  }
 
   if (held === "HandleTaken") {
     throw new XrpcError(400, "HandleNotAvailable", `${handle} is taken`);
