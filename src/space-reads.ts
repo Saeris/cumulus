@@ -235,6 +235,15 @@ const macOf = (
     throw refused(cause, 400, "InvalidSpaceMac");
   }
 
+  // The key share is the reader's half of the secret the MAC is made under, a P-256 key (HPKE's `enc`): any other is the reader's mistake, not the host's failure.
+  if (asked !== undefined && !isP256DidKey(asked.keyShare)) {
+    throw new XrpcError(
+      400,
+      "InvalidSpaceMac",
+      "the MAC's keyid is a P-256 did:key"
+    );
+  }
+
   if (asked === undefined && reader.kind === "credential") {
     throw new XrpcError(
       400,

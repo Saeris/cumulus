@@ -276,6 +276,15 @@ export const listSpaces = async (
     `${SPACE}.listSpaces`
   );
   const limit = typeof params["limit"] === "number" ? params["limit"] : 50;
+
+  // A cursor this host gives is the last space listed: anything else it never gave.
+  if (
+    typeof params["cursor"] === "string" &&
+    spaceAt(params["cursor"]) === undefined
+  ) {
+    throw new XrpcError(400, "InvalidCursor", "a cursor this host gave");
+  }
+
   const spaces = await answered(
     groupObject(env, token.group).listSpaces(
       token.grant.member,

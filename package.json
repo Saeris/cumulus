@@ -42,6 +42,7 @@
     "@atproto/repo": "^0.12.0",
     "@atproto/space": "^0.1.0",
     "@cloudflare/workers-types": "^5.20261119.1",
+    "@getcirrus/space-conformance": "0.2.0",
     "@saeris/configs": "^1.7.0",
     "@saeris/terrarium": "^0.15.0",
     "@types/node": "^26.6.6",
