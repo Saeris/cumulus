@@ -1910,6 +1910,20 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@getcirrus/space-conformance@npm:0.2.0":
+  version: 0.2.0
+  resolution: "@getcirrus/space-conformance@npm:0.2.0"
+  dependencies:
+    "@atproto/crypto": "npm:^0.5.9"
+    "@atproto/lex-data": "npm:^0.1.11"
+    "@atproto/oauth-client-node": "npm:^0.5.22"
+    "@atproto/space": "npm:^0.1.0"
+  bin:
+    space-conformance: ./dist/cli.js
+  checksum: 10/bd50af22a2c0bf45a0cb16bf79e7c51b909680514f2652924f9fa696d3b56b8c0d248b838b5918b4dd7dbffd00d4f80953ef5a86dc80d1132ab93e0d4ea1eced
+  languageName: node
+  linkType: hard
+
 "@grpc/grpc-js@npm:^1.14.5":
   version: 1.14.7
   resolution: "@grpc/grpc-js@npm:1.14.7"
@@ -3548,6 +3562,7 @@ __metadata:
     "@atproto/space": "npm:^0.1.0"
     "@cloudflare/workers-types": "npm:^5.20261119.1"
     "@getcirrus/oauth-provider": "npm:0.8.0"
+    "@getcirrus/space-conformance": "npm:0.2.0"
     "@saeris/configs": "npm:^1.7.0"
     "@saeris/terrarium": "npm:^0.15.0"
     "@saeris/valicon": "npm:^0.5.0"
