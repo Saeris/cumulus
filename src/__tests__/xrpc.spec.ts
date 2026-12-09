@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { checkInput } from "../lexicons";
-import { failure, page, param, XrpcError } from "../xrpc";
+import { failure, page, param } from "../xrpc";
+import { XrpcError } from "../core/xrpc-error";
 
 /**
  * A client tells one refusal from another by its name, never its message, so the names must be the reference host's: a console or an app written against it reads them. And a failure inside the host must say no more than that it failed: what broke (a database, a server it asked) is for the log, not for whoever asked.

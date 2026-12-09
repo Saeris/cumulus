@@ -35,10 +35,11 @@ import { signerDocument } from "./did-resolver";
 import { checkInput } from "./lexicons";
 import { bySession } from "./migration";
 import { groupObject, hostObject } from "./objects";
-import { spaceAt } from "./rbac";
+import { spaceAt } from "./core/rbac";
 import { acting } from "./resource";
 import { serviceCaller } from "./service-auth";
-import { answered, invalid, page, param, XrpcError } from "./xrpc";
+import { answered, page, param } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /** A MAC a reader asked for: its label, the key share to agree a secret with, and its parameters, as `parseMacRequest` reads them. */
 export interface MacAsked {

@@ -21,7 +21,7 @@ import {
   rkeyDid,
   canAssign,
   held as heldBy
-} from "./member-writes";
+} from "./core/member-writes";
 import {
   ACTIONS,
   LABEL,
@@ -48,19 +48,20 @@ import {
   type Action,
   type Grant,
   type Writes
-} from "./rbac";
+} from "./core/rbac";
 import type { PublicWrites } from "./public-writes";
 import type { Committed, Repo } from "./repo/engine";
-import { recordJson, type JsonValue, type Write } from "./repo/records";
-import { manageScope, ownScopes, scopesFor } from "./group-tokens";
-import { ASKS, managing, narrow, type Holding, type Room } from "./narrow";
+import { recordJson, type Write } from "./repo/records";
+import type { JsonValue } from "./core/json";
+import { manageScope, ownScopes, scopesFor } from "./core/group-tokens";
+import { ASKS, managing, narrow, type Holding, type Room } from "./core/narrow";
 import {
   covers,
   expanded,
   Permissions,
   type OtherSets,
   type SpaceAt
-} from "./scopes";
+} from "./core/scopes";
 import {
   asJson,
   keptAs,
@@ -72,7 +73,7 @@ import {
   publishesMembers,
   publishesPolicy,
   type SpacePolicy
-} from "./space-policy";
+} from "./core/space-policy";
 import {
   holdsAnything,
   type JoinRequest,
@@ -81,27 +82,17 @@ import {
   type SpaceMember,
   type Spaces
 } from "./spaces";
+import { inviteUri, inviteView, type Invite, type Invites } from "./invites";
+import { INVITE, inboxOf, invitingScope, isInbox } from "./core/invites";
 import {
-  INVITE,
-  inboxOf,
-  inviteUri,
-  inviteView,
-  invitingScope,
-  isInbox,
-  type Invite,
-  type Invites
-} from "./invites";
-import {
-  accountOf,
   eventView,
-  isTag,
-  subjectOf,
   subjectView,
   type Moderation,
-  type ModEvent,
-  type Subject
+  type ModEvent
 } from "./moderation";
-import { inactive, invalid, XrpcError } from "./xrpc";
+import { accountOf, isTag, subjectOf, type Subject } from "./core/moderation";
+import { inactive } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /** The kinds of image a group's avatar may be, and the most it may be, as its about record's lexicon has it. */
 const PROFILE_IMAGES: readonly string[] = [
@@ -1574,7 +1565,7 @@ export class Group {
   }
 
   /**
-   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, the permissions their roles grant across the group, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
+   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/core/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, the permissions their roles grant across the group, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
    */
   holding(member: string, forHost: (aud: string) => boolean): Holding {
     const group = this.#active();
@@ -2553,7 +2544,7 @@ export class Group {
   }
 
   /**
-   * Keeps a space of a group arriving from another host, as that host exported it (`com.atproto.space.exportSpaceMeta`), as a PDS's `importSpaceMeta` takes one: the space made here under its policy, an `org.atgrp.policy` or one of atproto's this host keeps (`src/space-policy.ts`, `UnsupportedPolicy` for any other), a memberspace with its members, and its writer set as it was there. A policy or member its lexicon doesn't describe, or state its policy keeps none of, is `InvalidSpaceMeta`, as atproto's PDS refuses it, rather than dropped, which would quietly change who may do what there. A space of the group's own, made here once.
+   * Keeps a space of a group arriving from another host, as that host exported it (`com.atproto.space.exportSpaceMeta`), as a PDS's `importSpaceMeta` takes one: the space made here under its policy, an `org.atgrp.policy` or one of atproto's this host keeps (`src/core/space-policy.ts`, `UnsupportedPolicy` for any other), a memberspace with its members, and its writer set as it was there. A policy or member its lexicon doesn't describe, or state its policy keeps none of, is `InvalidSpaceMeta`, as atproto's PDS refuses it, rather than dropped, which would quietly change who may do what there. A space of the group's own, made here once.
    */
   importSpaceMeta(archive: {
     readonly space: string;

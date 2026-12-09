@@ -4,16 +4,8 @@
 import { decode, encode } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
 import { isNsid, isRecordKey } from "@atcute/lexicons/syntax";
-import { invalid } from "../xrpc";
-
-/** A value as JSON holds it: what a record is as XRPC answers it. */
-export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+import type { JsonValue } from "../core/json";
+import { invalid } from "../core/xrpc-error";
 
 /**
  * A change to one record of a repo. A `put` is whichever of a create or an update the record there makes it, and changes nothing when it puts the record there already.

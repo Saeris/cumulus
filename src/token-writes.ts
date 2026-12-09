@@ -9,11 +9,12 @@ import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
 import type { Config, Env } from "./config";
 import { checkInput, lexicons } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
-import { LABEL } from "./rbac";
+import { LABEL } from "./core/rbac";
 import type { Committed } from "./repo/engine";
 import { encodeRecord, type Made, type Write } from "./repo/records";
 import { acting, type Acting } from "./resource";
-import { answered, inactive, invalid, XrpcError } from "./xrpc";
+import { answered, inactive } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 const tooLarge = (): XrpcError =>
   new XrpcError(

@@ -10,7 +10,7 @@ import type { Notice, Registration } from "./credentials";
 import { random } from "./dpop";
 import { resolveDid } from "./did-resolver";
 import { asDid } from "./space-reads";
-import { XrpcError } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 /** How long an endpoint has to confirm, and the most of its answer read. */
 const CONFIRM_MS = 10_000;

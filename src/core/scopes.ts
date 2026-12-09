@@ -15,11 +15,11 @@ import {
   type IdentityAttribute,
   type SpacePermissionMatch
 } from "@atproto/oauth-scopes";
-import authManageAdmin from "../spec/upstream/lexicons/org/atgrp/authManageAdmin.json";
-import authManageBasic from "../spec/upstream/lexicons/org/atgrp/authManageBasic.json";
-import authManageMembers from "../spec/upstream/lexicons/org/atgrp/authManageMembers.json";
-import authModerate from "../spec/upstream/lexicons/org/atgrp/authModerate.json";
-import authParticipate from "../spec/upstream/lexicons/org/atgrp/authParticipate.json";
+import authManageAdmin from "../../spec/upstream/lexicons/org/atgrp/authManageAdmin.json";
+import authManageBasic from "../../spec/upstream/lexicons/org/atgrp/authManageBasic.json";
+import authManageMembers from "../../spec/upstream/lexicons/org/atgrp/authManageMembers.json";
+import authModerate from "../../spec/upstream/lexicons/org/atgrp/authModerate.json";
+import authParticipate from "../../spec/upstream/lexicons/org/atgrp/authParticipate.json";
 
 export const NS = "org.atgrp";
 
@@ -183,7 +183,7 @@ export const otherInclude = (scope: string): IncludeScope | undefined => {
 };
 
 /**
- * What the `include:` scope `scope` gives of `set`, another app's, as atproto expands one (its `repo` permissions' collections and its `rpc` permissions' methods within the set's own namespace, an audience inherited as the include names it, and its `space` permissions of a space type in that namespace): a scope for each collection or method, and each space permission as it is, which a group's session has as far as its member's roles reach (`src/narrow.ts`), as the reference reads one from v0.14.0 (`permission_sets.rs`).
+ * What the `include:` scope `scope` gives of `set`, another app's, as atproto expands one (its `repo` permissions' collections and its `rpc` permissions' methods within the set's own namespace, an audience inherited as the include names it, and its `space` permissions of a space type in that namespace): a scope for each collection or method, and each space permission as it is, which a group's session has as far as its member's roles reach (`src/core/narrow.ts`), as the reference reads one from v0.14.0 (`permission_sets.rs`).
  */
 export const included = (scope: string, set: OtherSet): string[] => {
   const include = otherInclude(scope);

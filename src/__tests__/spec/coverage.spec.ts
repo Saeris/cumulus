@@ -3,7 +3,7 @@ import { claims } from "../../../spec/claims";
 import { coverage, type Kind } from "../../../spec/coverage";
 import examples from "../../../spec/upstream/examples/records.json";
 import { checkRecord } from "../../lexicons";
-import { expanded, scopesOf } from "../../scopes";
+import { expanded, scopesOf } from "../../core/scopes";
 import { specLexicons, workingLexicons } from "./lexicons";
 import { isRouted } from "./routes";
 

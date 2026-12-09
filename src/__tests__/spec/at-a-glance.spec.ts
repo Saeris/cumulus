@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Account } from "@saeris/terrarium";
 import { isTid } from "@atcute/lexicons/syntax";
 import * as TID from "@atcute/tid";
-import { concrete } from "../../scopes";
+import { concrete } from "../../core/scopes";
 import { asGroup, groupToken } from "../as-group";
 import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";

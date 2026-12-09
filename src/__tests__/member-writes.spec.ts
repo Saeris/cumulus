@@ -9,9 +9,9 @@ import {
   rkeyDid,
   type Book,
   type MemberWrite
-} from "../member-writes";
-import { grants, type Grant } from "../rbac";
-import type { XrpcError } from "../xrpc";
+} from "../core/member-writes";
+import { grants, type Grant } from "../core/rbac";
+import type { XrpcError } from "../core/xrpc-error";
 
 /**
  * A group's roles and memberships are written as the group by its own members, so these rules are all that stops a member giving themselves, or anyone, more than they hold, or leaving the group with nobody able to run it. Each test says which rule it holds and why; each refusal is named as the reference host names it, so an app can tell them apart.

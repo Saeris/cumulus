@@ -33,16 +33,11 @@ import { groupHandle } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import type { Change } from "./plc";
-import { spaceAt } from "./rbac";
+import { spaceAt } from "./core/rbac";
 import { acting, type Acting } from "./resource";
 import { accountOf, serviceCaller } from "./service-auth";
-import {
-  answered,
-  checkEncoding,
-  invalid,
-  unauthorized,
-  XrpcError
-} from "./xrpc";
+import { answered, checkEncoding, unauthorized } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 const SERVER = "com.atproto.server";
 const IDENTITY = "com.atproto.identity";

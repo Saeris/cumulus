@@ -13,7 +13,7 @@ import { signedIn, text as bodyField, type Asking } from "./membership";
 import { hostObject } from "./objects";
 import { parseJwt, serviceCaller } from "./service-auth";
 import { integer, text } from "./sql";
-import { invalid, XrpcError } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 const INTERNAL = "org.atgrp.internal";
 

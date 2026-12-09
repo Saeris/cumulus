@@ -3,7 +3,7 @@
  */
 import { holdsAnything, type Writer } from "./spaces";
 import { integer } from "./sql";
-import { XrpcError } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 export const PUBLIC_WRITES_SCHEMA = `
   DROP TABLE IF EXISTS experimental_inbox;

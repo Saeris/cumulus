@@ -25,7 +25,7 @@ import {
   type Redeemed
 } from "./founders";
 import { Requests, type Pushed, type Spend } from "./requests";
-import { invalid } from "./xrpc";
+import { invalid } from "./core/xrpc-error";
 
 /** How long a handle is held for a group being made, before it is free again. */
 const RESERVED_MS = 10 * 60 * 1000;

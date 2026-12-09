@@ -8,7 +8,8 @@ import { getAtprotoVerificationMaterial } from "@atcute/identity";
 import { fromBase64Url } from "@atcute/multibase";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import { signerDocument } from "./did-resolver";
-import { unauthorized, type XrpcError } from "./xrpc";
+import { unauthorized } from "./xrpc";
+import type { XrpcError } from "./core/xrpc-error";
 
 /** How far a token's expiry may lag this clock, in seconds. */
 const SKEW = 5;

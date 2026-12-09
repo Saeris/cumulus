@@ -33,7 +33,7 @@ const LABELS =
   "com.atproto.label.record, which the space type lists, written there as the group by whoever's roles grant it, at a TID, beside its subject (src/group.ts beside) and checked against atproto's lexicon";
 /** How the host reads one of the standard's permission sets for a group's session. */
 const STANDARD_SET =
-  "expanded by src/scopes.ts from the spec's own lexicon (spec/upstream), exactly as it lists it: when a role's permissions include it, its holders may write and do what it lists; and as an upper bound when an app signing in as the group asks for it, the app given the parts the approving member's roles grant (src/narrow.ts), under the set's name when they grant all of it";
+  "expanded by src/core/scopes.ts from the spec's own lexicon (spec/upstream), exactly as it lists it: when a role's permissions include it, its holders may write and do what it lists; and as an upper bound when an app signing in as the group asks for it, the app given the parts the approving member's roles grant (src/core/narrow.ts), under the set's name when they grant all of it";
 
 export const coverage: Readonly<Record<string, Coverage>> = {
   // Space types
@@ -129,7 +129,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.role": {
     kind: "record",
     status: "implemented",
-    how: "written in the members space at its ID by createGroup (admin and member) and as the group by whoever's roles grant it, checked against its lexicon and by src/member-writes.ts at each write: its ID; its grant changed (making one is changing it) only for a role in the writer's canAssign union across all their roles; no permission beyond the writer's; and kept while anyone holds it (RoleInUse), admin and member as changeable as any other; read by src/rbac.ts at every check",
+    how: "written in the members space at its ID by createGroup (admin and member) and as the group by whoever's roles grant it, checked against its lexicon and by src/core/member-writes.ts at each write: its ID; its grant changed (making one is changing it) only for a role in the writer's canAssign union across all their roles; no permission beyond the writer's; and kept while anyone holds it (RoleInUse), admin and member as changeable as any other; read by src/core/rbac.ts at every check",
     evidence: [
       "roles.keyed-by-id",
       "roles.id-syntax",
@@ -142,7 +142,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.membership": {
     kind: "record",
     status: "implemented",
-    how: "written in the members space at the member's DID by createGroup (the founder and stewards), requestJoin (an open group's) and as the group by whoever's roles admit, assign or eject (src/member-writes.ts), each role added or taken away, and each role of one put out, in the writer's canAssign union across all their roles, and any roles, member among them or not; checked against its lexicon; deleted by leaveGroup",
+    how: "written in the members space at the member's DID by createGroup (the founder and stewards), requestJoin (an open group's) and as the group by whoever's roles admit, assign or eject (src/core/member-writes.ts), each role added or taken away, and each role of one put out, in the writer's canAssign union across all their roles, and any roles, member among them or not; checked against its lexicon; deleted by leaveGroup",
     evidence: [
       "roles.group-writes-membership",
       "roles.granted-in-membership",
@@ -178,7 +178,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
   "org.atgrp.policy": {
     kind: "space policy",
     status: "implemented",
-    how: "the meta and members spaces are kept under one alone, and any other space of a group's that is made under one (src/spaces.ts), checked against its lexicon, its roles the group's and its permissions space permissions (src/group.ts #checkedPolicy); taken by com.atproto.space.createSpace and updateSpace beside atproto's baseline policies the host keeps (src/space-policy.ts), any other refused (UnsupportedPolicy); published in its space as com.atproto.space.policy/self; read by src/rbac.ts Policy at every read, write and writer-set change",
+    how: "the meta and members spaces are kept under one alone, and any other space of a group's that is made under one (src/spaces.ts), checked against its lexicon, its roles the group's and its permissions space permissions (src/group.ts #checkedPolicy); taken by com.atproto.space.createSpace and updateSpace beside atproto's baseline policies the host keeps (src/core/space-policy.ts), any other refused (UnsupportedPolicy); published in its space as com.atproto.space.policy/self; read by src/core/rbac.ts Policy at every read, write and writer-set change",
     evidence: [
       "spec.hosts-implement-policy",
       "spec.policy-not-layered",
@@ -212,7 +212,7 @@ export const coverage: Readonly<Record<string, Coverage>> = {
     kind: "permission set",
     status: "not yet",
     needs:
-      "a test of what it is for: an app holding it in a person's own session at their own PDS, calling a method it lists here through that PDS (atproto-proxy), which waits on a sandbox PDS resolving the spec's permission sets. The set is the person's PDS's to grant, not the host's; the host's part is in place untested that way: each method it lists answered by the service auth the person's PDS signs (requestJoin, cancelJoinRequest, leaveGroup, mod.submitReport, submitAppeal, querySelfHistory), and the set read from spec/upstream, exactly as listed, when an app asks a group's session for it (src/scopes.ts, src/narrow.ts). No working copy of it is in lexicons/"
+      "a test of what it is for: an app holding it in a person's own session at their own PDS, calling a method it lists here through that PDS (atproto-proxy), which waits on a sandbox PDS resolving the spec's permission sets. The set is the person's PDS's to grant, not the host's; the host's part is in place untested that way: each method it lists answered by the service auth the person's PDS signs (requestJoin, cancelJoinRequest, leaveGroup, mod.submitReport, submitAppeal, querySelfHistory), and the set read from spec/upstream, exactly as listed, when an app asks a group's session for it (src/core/scopes.ts, src/core/narrow.ts). No working copy of it is in lexicons/"
   },
 
   // Methods
