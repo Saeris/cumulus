@@ -52,7 +52,7 @@ import {
   SENDING_FOR_MS,
   type Registration
 } from "./credentials";
-import { spaceAt } from "./rbac";
+import { spaceAt } from "./core/rbac";
 import { recordJson } from "./repo/records";
 import {
   asDid,
@@ -91,15 +91,16 @@ import {
   type Grant,
   type Listed
 } from "./grants";
-import { narrow } from "./narrow";
-import { concrete, type OtherSet } from "./scopes";
+import { narrow } from "./core/narrow";
+import { concrete, type OtherSet } from "./core/scopes";
 import { forHost } from "./service-auth";
-import type { JsonValue, Write } from "./repo/records";
+import type { Write } from "./repo/records";
+import type { JsonValue } from "./core/json";
 import { Invites } from "./invites";
 import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
-import { didRkey } from "./member-writes";
-import { MEMBER_RECORD } from "./space-policy";
+import { didRkey } from "./core/member-writes";
+import { MEMBER_RECORD } from "./core/space-policy";
 import { PublicWrites } from "./public-writes";
 import {
   Spaces,
@@ -108,15 +109,8 @@ import {
   type SpaceCommit,
   type SpaceMember
 } from "./spaces";
-import {
-  answer,
-  answered,
-  answerNow,
-  inactive,
-  invalid,
-  XrpcError,
-  type Answer
-} from "./xrpc";
+import { answer, answered, answerNow, inactive, type Answer } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /** How long after a failed hand-over the outbox is tried again. */
 const RETRY_MS = 5000;

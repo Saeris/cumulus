@@ -7,8 +7,9 @@ import type { Config, Env } from "./config";
 import { DpopError, dpopNonce, sha256, verifyProof, type Proof } from "./dpop";
 import { groupOfToken, type Grant } from "./grants";
 import { groupObject } from "./objects";
-import { Permissions } from "./scopes";
-import { answered, OAUTH_ERRORS, TokenRefusalError, XrpcError } from "./xrpc";
+import { Permissions } from "./core/scopes";
+import { answered, OAUTH_ERRORS, TokenRefusalError } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 /** A request made with a token: the group it acts as, the grant it is of, and what its scope lets it do. */
 export interface Acting {

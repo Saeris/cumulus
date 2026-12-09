@@ -1,38 +1,7 @@
 /**
  * XRPC's failures, as atproto's servers answer them: an HTTP status and `{error, message}`, named as the reference group host names them, so a client tells one refusal from another by its name.
  */
-
-/** XRPC's names for a status, where a refusal names none, with the words the reference host answers them in. */
-const NAMED: Readonly<
-  Record<number, readonly [error: string, message: string]>
-> = {
-  400: ["InvalidRequest", "Bad Request"],
-  401: ["AuthenticationRequired", "Unauthorized"],
-  403: ["Forbidden", "Forbidden"],
-  404: ["XRPCNotSupported", "Not Found"],
-  413: ["PayloadTooLarge", "Payload Too Large"],
-  500: ["InternalServerError", "Internal Server Error"],
-  501: ["MethodNotImplemented", "Method Not Implemented"],
-  502: ["UpstreamFailure", "Bad Gateway"]
-};
-
-/** A refusal: its status, its name, and what it says. */
-export class XrpcError extends Error {
-  override readonly name = "XrpcError";
-  readonly status: number;
-  readonly error: string;
-
-  constructor(status: number, error?: string, message?: string) {
-    const [named, said] = NAMED[status] ?? [
-      "InternalServerError",
-      "Internal Server Error"
-    ];
-
-    super(message ?? said);
-    this.status = status;
-    this.error = error ?? named;
-  }
-}
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /**
  * A token refused, as a resource server answers (RFC 9449, and the reference's `oauth_resource.rs`): 401, its OAuth error named in a `WWW-Authenticate: DPoP` challenge and in the body, with the nonce for the client's next proof.
@@ -55,9 +24,6 @@ export const OAUTH_ERRORS: ReadonlySet<string> = new Set([
   "invalid_dpop_proof",
   "use_dpop_nonce"
 ]);
-
-export const invalid = (message: string): XrpcError =>
-  new XrpcError(400, "InvalidRequest", message);
 
 /** Refuses a procedure's input as atproto's `xrpc-server` refuses it, in its words: none sent (`empty`), no `Content-Type`, or one other than `encoding` (any at all, where the lexicon takes every encoding), read lower-cased and its parameters dropped. */
 export const checkEncoding = (

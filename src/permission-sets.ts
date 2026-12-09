@@ -13,7 +13,7 @@ import { isNsid, type Nsid } from "@atcute/lexicons/syntax";
 import type { Config, Env } from "./config";
 import { mainOf } from "./lexicons";
 import { hostObject } from "./objects";
-import { otherInclude, type OtherSet } from "./scopes";
+import { otherInclude, type OtherSet } from "./core/scopes";
 
 /** Where a lexicon authority's `_lexicon` TXT record is read. */
 const DOH_URL = "https://cloudflare-dns.com/dns-query";

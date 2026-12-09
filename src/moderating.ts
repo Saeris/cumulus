@@ -5,7 +5,8 @@ import { actorView } from "./did-resolver";
 import { checkInput } from "./lexicons";
 import { doing, groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { answered } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 const NS = "org.atgrp.mod";
 

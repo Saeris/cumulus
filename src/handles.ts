@@ -1,5 +1,5 @@
 import { isHandle } from "@atcute/lexicons/syntax";
-import { XrpcError } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 /**
  * Groups' handles: one label under the host's handle domain, kept in lower case, as the reference host gives them.

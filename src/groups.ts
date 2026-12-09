@@ -13,7 +13,8 @@ import { groupHandle, isGroupAddress } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { genesis, publish, tombstone } from "./plc";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { answered } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 export const CREATE_GROUP = "org.atgrp.internal.createGroup";
 

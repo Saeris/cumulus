@@ -25,7 +25,7 @@ import {
   setOf,
   spacePermission,
   type SpaceAt
-} from "../scopes";
+} from "../core/scopes";
 
 /**
  * Whether a member's roles hold a permission decides what they may give to a role, so a reading that is too wide lets a member give away more than they have, and one too narrow stops an admin running their own group. These read scopes as the reference host reads them.

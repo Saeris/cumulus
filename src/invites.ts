@@ -1,8 +1,7 @@
 /**
  * A group's invites, as the reference group host keeps them (`group_invites.rs`, `store.rs`). An invite is an `org.atgrp.invite` record the group writes in its own repo in the invitee's inbox, `at:space/<invitee>/org.atgrp.inbox/self`: a space of the invitee's, at their own PDS, which is its authority. The group's repo there is kept with its repos in its own spaces (`spaces.ts`), and each write to it is owed to that PDS (`com.atproto.space.notifyRepoUpdate`). Beside it the host keeps its own list of what the group sent, which is what redeems an invite, as the inbox is its owner's to read, not the group's: one waiting invite to each person at a time, with whoever sent it and when it lapses, if it does.
  */
-import { NS, spaceUri } from "./rbac";
-import type { SpaceAt } from "./scopes";
+import { INVITE, inboxOf } from "./core/invites";
 import { integer, text } from "./sql";
 
 export const INVITES_SCHEMA = `
@@ -17,17 +16,6 @@ export const INVITES_SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS invite_expires ON invite (expires_at);
 `;
-
-/** The invite record's collection. */
-export const INVITE = `${NS}.invite`;
-/** The space type of someone's inbox. */
-export const INBOX = `${NS}.inbox`;
-
-/** Someone's inbox, where groups write their invites to them. */
-export const inboxOf = (did: string): string => spaceUri(did, INBOX, "self");
-
-/** Whether `at` is someone's inbox. */
-export const isInbox = (at: SpaceAt): boolean => at.spaceType === INBOX;
 
 /**
  * An invite the group sent, waiting, as the host keeps it. It has one state, waiting, while its row is here, from when the group writes it (`Group.#writeInvite`, to someone not a member) until it is gone, by any of: redeemed (`requestJoin`); spent by any membership written for its invitee, created, changed or deleted, in that membership's own transaction (`Group.#write`); declined; deleted by the group, which revokes it; or lapsed (`sweepInvites`). Gone, it is gone: an invite after it is another, written only to someone not a member then. So none outlives its invitee's first membership, and none admits them again once they are put out.
@@ -46,10 +34,6 @@ export interface Invite {
 /** Where `invite` is: the group's record in the invitee's inbox. */
 export const inviteUri = (group: string, invite: Invite): string =>
   `${inboxOf(invite.invitee)}/${group}/${INVITE}/${invite.rkey}`;
-
-/** The scope a group token for `inbox`, someone's, carries: writing invites there, and only there. */
-export const invitingScope = (inbox: SpaceAt): string =>
-  `atproto space:${INBOX}?authority=${inbox.authority}&skey=${inbox.skey}&collection=${INVITE}&action=create&action=update&action=delete`;
 
 /** An invite as `listInvites` shows it (`org.atgrp.internal.defs#inviteView`), before whom it invites is named. */
 export const inviteView = (

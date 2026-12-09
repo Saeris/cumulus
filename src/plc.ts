@@ -12,7 +12,7 @@ import {
   type UnsignedOperation
 } from "@atcute/did-plc";
 import * as v from "valibot";
-import { invalid, XrpcError } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /**
  * The PLC directory (`PLC_URL`): where a group's identity is published, as the reference host publishes it.

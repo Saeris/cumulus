@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { groupHandle, hostName, isGroupAddress } from "../handles";
-import { XrpcError } from "../xrpc";
+import { XrpcError } from "../core/xrpc-error";
 
 /**
  * A group's handle is one label under the host's handle domain: the host answers `/.well-known/atproto-did` for those names alone, so a handle anywhere else would be one it could never prove. And a handle names one account whatever its case, so it is kept in lower case, or two groups could hold the same name.

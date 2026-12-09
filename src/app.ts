@@ -126,12 +126,11 @@ import {
   checkEncoding,
   failure,
   inactive,
-  invalid,
   page,
   param,
-  repoNotFound,
-  XrpcError
+  repoNotFound
 } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 type Ctx = Context<{ Bindings: Env }>;
 type Method = (c: Ctx, config: Config) => Response | Promise<Response>;

@@ -23,7 +23,7 @@ import {
   type Writes
 } from "./rbac";
 import { covers, expanded } from "./scopes";
-import { invalid, XrpcError } from "./xrpc";
+import { invalid, XrpcError } from "./xrpc-error";
 
 /** A write as the group, as the rules read it: `put`s already made a create or an update by what is there. */
 export type MemberWrite =

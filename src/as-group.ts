@@ -7,11 +7,12 @@ import { groupNotFound } from "./group";
 import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./objects";
 import { checkInput } from "./lexicons";
-import { isInbox } from "./invites";
-import { spaceAt } from "./rbac";
+import { isInbox } from "./core/invites";
+import { spaceAt } from "./core/rbac";
 import { signedIn } from "./membership";
 import { acting, proved, tokenAnswered } from "./resource";
-import { answered, inactive, invalid } from "./xrpc";
+import { answered, inactive } from "./xrpc";
+import { invalid } from "./core/xrpc-error";
 
 /** The method itself. */
 export const GET_GROUP_AUTH = "org.atgrp.internal.getGroupAuth";
