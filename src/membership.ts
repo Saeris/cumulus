@@ -11,12 +11,13 @@ import { actorView, resolveHandle } from "./did-resolver";
 import type { GroupView, Joined } from "./group";
 import { groupNotFound } from "./group";
 import { checkInput } from "./lexicons";
-import { didRkey } from "./member-writes";
+import { didRkey } from "./core/member-writes";
 import { groupObject, hostObject } from "./objects";
-import { spaceAt } from "./rbac";
+import { spaceAt } from "./core/rbac";
 import { acting } from "./resource";
 import { accountOf, forHost, serviceCaller } from "./service-auth";
-import { answered, invalid, unauthorized, XrpcError } from "./xrpc";
+import { answered, unauthorized } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /** The request's headers (its `Authorization`, and the console's cookie and the page's `Origin`), and what each method is told of the host. */
 export interface Asking {

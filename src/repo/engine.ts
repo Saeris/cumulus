@@ -38,7 +38,7 @@ import {
 } from "../events";
 import { importKem, type Kem } from "../kem";
 import { checkRecord } from "../lexicons";
-import { invalid, XrpcError } from "../xrpc";
+import { invalid, XrpcError } from "../core/xrpc-error";
 import { writeCar } from "./car";
 import {
   blobRefs,

@@ -19,7 +19,7 @@ import {
   spaceAt,
   writesIn,
   type Grant
-} from "../rbac";
+} from "../core/rbac";
 
 /**
  * Who may do what in a group is read from its records alone, the same way every time it is asked, so a member sees in the console exactly what the host will let them do. These pin each rule to why it is there: each action answered by one permission, roles adding up and never taking away, and a policy's grants counting only in its own space.

@@ -2,7 +2,7 @@
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, askGroupAuth, groupToken, prover } from "../as-group";
-import { concrete } from "../../scopes";
+import { concrete } from "../../core/scopes";
 import { groupSession } from "../oauth-app";
 import { startSandbox, type Sandbox } from "../sandbox";
 import { expectPublishedPolicy, expectSpecRecord } from "./conforms";

@@ -12,7 +12,7 @@ import {
 } from "./spec/groups";
 
 /**
- * Another app's permission set, resolved as atproto publishes lexicons: the app asks for `include:com.example.authPosts`, the host reads the `_lexicon` TXT record of `example.com` over DNS-over-HTTPS, which names the publisher's DID, and fetches the lexicon from the publisher's PDS as a record with its proof. What the app gets is the set narrowed to the approving member's roles (`src/narrow.ts`): the whole set to roles writing every collection it lists, the collections they write to roles writing some, nothing to roles writing none. Here the publisher is a sandbox account and the lookups are the sandbox's, so a set the host fails to resolve is one no member can give.
+ * Another app's permission set, resolved as atproto publishes lexicons: the app asks for `include:com.example.authPosts`, the host reads the `_lexicon` TXT record of `example.com` over DNS-over-HTTPS, which names the publisher's DID, and fetches the lexicon from the publisher's PDS as a record with its proof. What the app gets is the set narrowed to the approving member's roles (`src/core/narrow.ts`): the whole set to roles writing every collection it lists, the collections they write to roles writing some, nothing to roles writing none. Here the publisher is a sandbox account and the lookups are the sandbox's, so a set the host fails to resolve is one no member can give.
  */
 
 const SET = "com.example.authPosts";

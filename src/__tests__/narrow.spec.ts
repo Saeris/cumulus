@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
-import { narrow, type Holding, type Room } from "../narrow";
-import type { Action } from "../rbac";
-import type { OtherSet } from "../scopes";
+import { narrow, type Holding, type Room } from "../core/narrow";
+import type { Action } from "../core/rbac";
+import type { OtherSet } from "../core/scopes";
 
 /**
  * Narrowing is the first of the spec's two checks: "A user can authorize a permission only if their roles grant it." What an app asks for is an upper bound, and it gets the parts the approving member's roles hold, never more and never a refusal for asking: these pin what each kind of scope gives to whom, as the reference host (`oauth_scope.rs`) gives it.

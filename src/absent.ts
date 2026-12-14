@@ -4,7 +4,8 @@
 import { checkInput } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
-import { answered, XrpcError } from "./xrpc";
+import { answered } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 const INTERNAL = "org.atgrp.internal";
 

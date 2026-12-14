@@ -132,7 +132,7 @@ import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
 import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
 import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
 import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
-import { invalid, type XrpcError } from "./xrpc";
+import { invalid, type XrpcError } from "./core/xrpc-error";
 
 /** The most JSON input a method reads, as the reference host reads it. */
 export const INPUT_AT_MOST = 2 * 1024 * 1024;

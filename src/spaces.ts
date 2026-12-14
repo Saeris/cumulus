@@ -1,5 +1,5 @@
 /**
- * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy, of a kind `src/space-policy.ts` names, and a memberspace's member list; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atcute/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
+ * The spaces a group hosts as their authority, and its own repo in each (and in a space elsewhere it writes in: an invitee's inbox), in its Durable Object's SQLite, as the reference group host keeps them (`space.rs`, `authority.rs`, `store.rs`): each space's policy, of a kind `src/core/space-policy.ts` names, and a memberspace's member list; the group's records there, with the op log of each revision and the repo's digest, an unsigned LtHash set hash of its records (`@atcute/space`) rather than a signed tree; the writer set, each repo written in the space by its digest as its host last told it; and the requests waiting to join.
  *
  * Who may write here, and what a write means, are the group's object's to ask before it writes: this keeps what it is told to.
  */
@@ -7,14 +7,14 @@ import { toBase64 } from "@atcute/multibase";
 import { EMPTY_SPACE_REPO_HASH, LtHash } from "@atcute/space/lthash";
 import { MAX_RECORD_SIZE } from "@atcute/space/repo";
 import type { BlobRow } from "./blobs";
-import { POLICY, spaceAt } from "./rbac";
+import { POLICY, spaceAt } from "./core/rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
 import { checkPath, encodeRecord, type Made, type Write } from "./repo/records";
-import { MEMBER, PERSONAL } from "./space-policy";
+import { MEMBER, PERSONAL } from "./core/space-policy";
 import { blob, integer, text } from "./sql";
-import { invalid, XrpcError } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
-/** The table of spaces, as `name`: each one's policy, as JSON, of one of the kinds `src/space-policy.ts` keeps, by its `$type`. */
+/** The table of spaces, as `name`: each one's policy, as JSON, of one of the kinds `src/core/space-policy.ts` keeps, by its `$type`. */
 const spaceTable = (name: string): string => `
   CREATE TABLE IF NOT EXISTS ${name} (
     uri TEXT PRIMARY KEY,

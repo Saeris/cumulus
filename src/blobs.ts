@@ -5,7 +5,7 @@
  */
 import { blobRefs } from "./repo/records";
 import { integer, text } from "./sql";
-import { invalid } from "./xrpc";
+import { invalid } from "./core/xrpc-error";
 
 export const BLOBS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS blob (

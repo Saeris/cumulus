@@ -5,9 +5,9 @@
  *
  * `com.atproto.managedspace.policy`, which asks an app each time, and a memberspace's `allowedApps`, which holds readers to the app they attest they are, are refused (`UnsupportedPolicy`): this host can't yet hold anyone to either, and a policy kept but not held to would let in those it means to keep out.
  */
-import type { JsonValue } from "./repo/records";
+import type { JsonValue } from "./json";
 import { POLICY } from "./rbac";
-import { XrpcError } from "./xrpc";
+import { XrpcError } from "./xrpc-error";
 
 export const PERSONAL = "com.atproto.personalspace.policy";
 export const MEMBER = "com.atproto.memberspace.policy";

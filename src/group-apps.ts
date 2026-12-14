@@ -3,11 +3,11 @@
  */
 import { isNsid } from "@atcute/lexicons/syntax";
 import { actorView } from "./did-resolver";
-import { isInbox } from "./invites";
+import { isInbox } from "./core/invites";
 import { checkInput } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
-import { spaceAt } from "./rbac";
+import { spaceAt } from "./core/rbac";
 import { answered } from "./xrpc";
 
 /** A time, as a view says it. */

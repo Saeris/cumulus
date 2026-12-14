@@ -29,8 +29,36 @@ describe("the host's config", () => {
       founderIssuers: [],
       crawlers: [],
       // Nobody runs it, so nobody takes a group down, unless it is told who does.
-      hostAdmins: []
+      hostAdmins: [],
+      // As many groups as come, as the reference holds: one at most only when it is told so.
+      singleGroup: false
     });
+  });
+
+  it("holds one group only when told to, and refuses to start where its group's name would be anything but the host's own", () => {
+    expect(configFrom(env({ SINGLE_GROUP: "true" })).singleGroup).toBe(true);
+    expect(configFrom(env({ SINGLE_GROUP: "on" })).singleGroup).toBe(true);
+    expect(configFrom(env({ SINGLE_GROUP: "off" })).singleGroup).toBe(false);
+    expect(() => configFrom(env({ SINGLE_GROUP: "one" }))).toThrow(
+      "SINGLE_GROUP is true or false, not one"
+    );
+    // A domain for groups' handles, set, and a group named by the host's own name: which it is can't be guessed. Its default contradicts nothing.
+    expect(() =>
+      configFrom(
+        env({ SINGLE_GROUP: "true", HANDLE_DOMAIN: ".groups.host.test" })
+      )
+    ).toThrow(/HANDLE_DOMAIN names a domain for groups' handles/u);
+    // A host whose name is no handle has nothing to name its group by.
+    expect(() =>
+      configFrom(
+        env({ SINGLE_GROUP: "true", PUBLIC_URL: "http://localhost:2600" })
+      )
+    ).toThrow(
+      "SINGLE_GROUP names its group by the host's own name, and localhost is no handle"
+    );
+    expect(
+      configFrom(env({ HANDLE_DOMAIN: ".groups.host.test" })).singleGroup
+    ).toBe(false);
   });
 
   it("asks an invite unless told not to, as the reference reads INVITE_REQUIRED, and refuses settings that contradict each other", () => {

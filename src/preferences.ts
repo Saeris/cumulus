@@ -7,7 +7,8 @@ import type { Config, Env } from "./config";
 import { groupObject } from "./objects";
 import { acting, type Acting } from "./resource";
 import { text } from "./sql";
-import { answered, invalid, XrpcError } from "./xrpc";
+import { answered } from "./xrpc";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 const GET_PREFERENCES = "app.bsky.actor.getPreferences";
 const PUT_PREFERENCES = "app.bsky.actor.putPreferences";

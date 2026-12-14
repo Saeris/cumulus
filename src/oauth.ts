@@ -24,7 +24,7 @@ import {
 } from "./oauth-clients";
 import { groupObject, hostObject } from "./objects";
 import type { Parameters, Pushed, Spend } from "./requests";
-import { XrpcError } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 export const REQUEST_URI_PREFIX = "urn:ietf:params:oauth:request_uri:";
 

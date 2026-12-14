@@ -5,7 +5,42 @@ export default defineConfig({
   // The reference host's example apps are its files, run as they are, not cumulus's code.
   lint: {
     ...lint,
-    ignorePatterns: [...(lint.ignorePatterns ?? []), "examples/upstream/**"]
+    ignorePatterns: [...(lint.ignorePatterns ?? []), "examples/upstream/**"],
+    overrides: [
+      ...(lint.overrides ?? []),
+      // `src/core` is the org.atgrp logic that runs anywhere: it imports only itself, runtime-neutral packages and the spec's own files, never the Worker, its storage, its HTTP or the network (docs/architecture.md).
+      {
+        files: ["src/core/**"],
+        rules: {
+          "no-restricted-imports": [
+            "error",
+            {
+              patterns: [
+                {
+                  group: ["../*", "!../../spec/upstream/**"],
+                  message:
+                    "src/core imports only src/core and the spec's own files (spec/upstream)"
+                },
+                {
+                  regex:
+                    "^(?:cloudflare:|node:|hono(?:/|$)|wrangler$|miniflare$|@cloudflare/)",
+                  message: "src/core runs anywhere: no Workers, Node or Hono"
+                }
+              ]
+            }
+          ],
+          "no-restricted-globals": [
+            "error",
+            {
+              globals: [
+                { name: "fetch", message: "src/core reaches no network" }
+              ],
+              checkGlobalObject: true
+            }
+          ]
+        }
+      }
+    ]
   },
   // The lexicons are the reference host's copies, spec/upstream the spec repository's files and examples/upstream the reference's example apps, kept as they are; the locks are the sync script's.
   fmt: {

@@ -3,7 +3,7 @@
  *
  * An app that asks to make a group (`prompt=create`, the spec's "Creating a group") is answered the same way, but only for a group made since it asked, which the approval page makes first with `createGroup`, the member its founder: the session it gets is the new group's. The spec says no more of how the group is named, so its handle and name are the page's to ask the member, as `createGroup` takes them.
  *
- * What the app gets is narrowed to what the member's roles allow at approval (`src/narrow.ts`), in the group's object, and made concrete there. The request waits in the host's object (`src/requests.ts`) until it is answered: the group keeps the code first, then the request is taken, so a request approved twice, or once and declined, gives one answer.
+ * What the app gets is narrowed to what the member's roles allow at approval (`src/core/narrow.ts`), in the group's object, and made concrete there. The request waits in the host's object (`src/requests.ts`) until it is answered: the group keeps the code first, then the request is taken, so a request approved twice, or once and declined, gives one answer.
  */
 import type { Config, Env } from "./config";
 import { sha256 } from "./dpop";
@@ -19,8 +19,9 @@ import { clientOf } from "./oauth-clients";
 import { pendingRequest, redirectTo } from "./oauth";
 import { permissionSets, spaceDeclaration } from "./permission-sets";
 import type { Pushed } from "./requests";
-import { permissionSetOf, spacePermission, type OtherSet } from "./scopes";
-import { answered, inactive, XrpcError } from "./xrpc";
+import { permissionSetOf, spacePermission, type OtherSet } from "./core/scopes";
+import { answered, inactive } from "./xrpc";
+import { XrpcError } from "./core/xrpc-error";
 
 const INTERNAL = "org.atgrp.internal";
 

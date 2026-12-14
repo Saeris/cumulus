@@ -182,7 +182,7 @@ describe("a group's other spaces", () => {
         body: {
           spaceType: "com.example.forum",
           skey: "main",
-          // A policy of a kind it keeps no space under (`src/space-policy.ts`).
+          // A policy of a kind it keeps no space under (`src/core/space-policy.ts`).
           policy: {
             $type: "com.atproto.managedspace.policy",
             managingApp: "did:web:app.example#app"
