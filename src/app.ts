@@ -70,10 +70,12 @@ import {
   signPlcOperation,
   submitPlcOperation
 } from "./migration";
+import { resolveHandle } from "./did-resolver";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
 import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
+  caller,
   cancelJoinRequest,
   denyJoinRequest,
   declineInvite,
@@ -219,7 +221,9 @@ const queries: Readonly<Record<string, Method>> = {
       contact: {}
     }),
 
-  "com.atproto.identity.resolveHandle": async (c) => {
+  // A group's here, to anyone; anyone else's to someone signed in, as the reference answers it: the host asks the handle's own server, which no stranger may send it to.
+  "com.atproto.identity.resolveHandle": async (c, config) => {
+    const lxm = "com.atproto.identity.resolveHandle";
     const handle = param(
       new URL(c.req.url).searchParams,
       "handle"
@@ -227,7 +231,16 @@ const queries: Readonly<Record<string, Method>> = {
     const found = await hostObject(c.env).find(handle);
 
     // A group taken down or switched off is no handle's, as a PDS resolves none of an account that is not active.
-    if (found?.handle !== handle || found.status !== "active") {
+    const did =
+      found?.handle === handle
+        ? found.status === "active"
+          ? found.did
+          : undefined
+        : (await caller(asking(c, config), lxm)) === undefined
+          ? undefined
+          : await resolveHandle(handle);
+
+    if (did === undefined) {
       throw new XrpcError(
         400,
         "HandleNotFound",
@@ -235,7 +248,7 @@ const queries: Readonly<Record<string, Method>> = {
       );
     }
 
-    return c.json({ did: found.did });
+    return c.json({ did });
   },
 
   "com.atproto.repo.describeRepo": async (c, config) => {
