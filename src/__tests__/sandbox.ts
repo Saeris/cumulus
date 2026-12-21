@@ -117,10 +117,10 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
-  /** The host started again holding one group or not (`singleGroup`), and with another key-encryption key if one is named, or none (`null`), its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
+  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys (its key-encryption keys), none unless given; its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
   restart(
     singleGroup: boolean,
-    keyEncryptionKey?: string | null
+    secrets?: Readonly<Record<string, string>>
   ): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -140,8 +140,6 @@ export interface SandboxOptions {
   readonly groupHost?: TerrariumOptions["groupHost"];
   /** Whether the host holds one group, named by the host's own name (`SINGLE_GROUP`), with no `HANDLE_DOMAIN`, which would contradict it: as many as come, under `HANDLE_DOMAIN`, when left out. */
   readonly singleGroup?: boolean;
-  /** The key its groups' keys are stored sealed under (`KEY_ENCRYPTION_KEY`), as hex: none when left out. */
-  readonly keyEncryptionKey?: string;
 }
 
 export const startSandbox = async ({
@@ -151,8 +149,7 @@ export const startSandbox = async ({
   admins,
   entry = MAIN,
   groupHost,
-  singleGroup = false,
-  keyEncryptionKey
+  singleGroup = false
 }: SandboxOptions): Promise<Sandbox> => {
   // Bundled once per run, by the global setup.
   const script = inject("bundles")[entry];
@@ -187,7 +184,7 @@ export const startSandbox = async ({
   const signingHex = await signing.exportPrivateKey("rawHex");
   const options = (
     single: boolean,
-    sealing: string | undefined
+    secrets: Readonly<Record<string, string>> = {}
   ): ReturnType<typeof convertV4MiniflareOptions> =>
     convertV4MiniflareOptions({
       workers: [
@@ -218,7 +215,7 @@ export const startSandbox = async ({
             }),
             PLC_ROTATION_KEY: rotationHex,
             SIGNING_KEY: signingHex,
-            ...(sealing !== undefined && { KEY_ENCRYPTION_KEY: sealing })
+            ...secrets
           },
           outboundService: async (request: WorkerRequest) => {
             const url = new URL(request.url);
@@ -257,7 +254,7 @@ export const startSandbox = async ({
         }
       ]
     });
-  const miniflare = new Miniflare(options(singleGroup, keyEncryptionKey));
+  const miniflare = new Miniflare(options(singleGroup));
   let rpc = await miniflare.getWorker("rpc");
   const local = await miniflare.ready;
   const unmount = mount(terrarium, HOST, miniflare);
@@ -301,9 +298,9 @@ export const startSandbox = async ({
 
       return JSON.parse(text, fromJson) as T;
     },
-    async restart(single, sealing = keyEncryptionKey ?? null) {
+    async restart(single, secrets) {
       // Miniflare keeps its objects' storage across new options, as a deploy keeps a Durable Object's.
-      await miniflare.setOptions(options(single, sealing ?? undefined));
+      await miniflare.setOptions(options(single, secrets));
       rpc = await miniflare.getWorker("rpc");
     },
     async dispose() {

@@ -36,9 +36,10 @@ import {
   type RepoOp,
   type Unsequenced
 } from "../events";
+import type { KeyEncryption } from "../config";
 import { importKem, type Kem } from "../kem";
 import { checkRecord } from "../lexicons";
-import { isRaw, open, seal } from "../sealed-keys";
+import { open, seal, storing, under } from "../sealed-keys";
 import { invalid, XrpcError } from "../core/xrpc-error";
 import { writeCar } from "./car";
 import {
@@ -223,21 +224,21 @@ export class Repo {
   readonly #sql: SqlStorage;
   readonly #transaction: <T>(run: () => T) => T;
   readonly #blobs: BlobKeeper;
-  readonly #secret: () => string | undefined;
+  readonly #keyEncryption: () => KeyEncryption;
   #key: Secp256k1PrivateKey | undefined;
   #kem: Kem | undefined;
 
-  /** `secret` answers the host's key-encryption key, if it has one, which the account's keys are stored sealed under. */
+  /** `keyEncryption` answers the host's key-encryption keys, if it has any, which the account's keys are stored sealed under. */
   constructor(
     sql: SqlStorage,
     transaction: <T>(run: () => T) => T,
     blobs: BlobKeeper,
-    secret: () => string | undefined
+    keyEncryption: () => KeyEncryption
   ) {
     this.#sql = sql;
     this.#transaction = transaction;
     this.#blobs = blobs;
-    this.#secret = secret;
+    this.#keyEncryption = keyEncryption;
     sql.exec(SCHEMA);
   }
 
@@ -387,46 +388,73 @@ export class Repo {
     signingKey,
     kemKey
   }: Omit<NewAccount, "handle">): Promise<StoredKeys> {
-    const secret = this.#secret();
+    const keys = this.#keyEncryption();
 
-    return secret === undefined
-      ? { signing: signingKey, kem: kemKey }
-      : {
-          signing: await seal(secret, did, "signing", signingKey),
-          kem: await seal(secret, did, "kem", kemKey)
-        };
+    return {
+      signing: await seal(keys, did, "signing", signingKey),
+      kem: await seal(keys, did, "kem", kemKey)
+    };
   }
 
   /**
-   * The account's keys, raw, as they are read when one is first used. Stored before the host had a key-encryption key, they are sealed under it now, both in one statement and only in place of what was read, so stopped at any point they are stored one way or the other, never half, and are read the same either way.
+   * The account's keys, raw. Stored otherwise than the host's settings say now (sealed under the key-encryption key before, or not at all, or sealed where sealing is off), they are stored again as they say, unless `change` is false: both in one statement, and only in place of what was read, so stopped at any point they are stored one way or the other, never half, and are read the same either way.
    */
-  async #keys(): Promise<Omit<NewAccount, "handle">> {
+  async #keys(change = true): Promise<Omit<NewAccount, "handle">> {
     const [row] = this.#sql
       .exec("SELECT did, signing_key, kem_key FROM account")
       .toArray();
     const did = text(row?.["did"]);
     const signing = blob(row?.["signing_key"]);
     const kem = blob(row?.["kem_key"]);
-    const secret = this.#secret();
+    const keys = this.#keyEncryption();
+    const now = await storing(keys);
     const account = {
       did,
-      signingKey: await open(secret, did, "signing", signing),
-      kemKey: await open(secret, did, "kem", kem)
+      signingKey: await open(keys, did, "signing", signing),
+      kemKey: await open(keys, did, "kem", kem)
     };
 
-    if (secret !== undefined && (isRaw(signing) || isRaw(kem))) {
-      const sealed = await this.sealed(account);
+    if (change && (under(signing) !== now || under(kem) !== now)) {
+      const stored = await this.sealed(account);
 
       this.#sql.exec(
         "UPDATE account SET signing_key = ?, kem_key = ? WHERE signing_key = ? AND kem_key = ?",
-        sealed.signing,
-        sealed.kem,
+        stored.signing,
+        stored.kem,
         signing,
         kem
       );
     }
 
     return account;
+  }
+
+  /** Reads the account's keys from what is stored, whatever this object remembers of them, and stores them again as the host's settings say now, if `change`: what each is under then (`src/sealed-keys.ts`), or why one can't be read, with nothing changed. None of an account deleted, or never made. */
+  async storeKeys(
+    change: boolean
+  ): Promise<{ under: string[] } | { message: string }> {
+    if (this.account() === undefined) {
+      return { under: [] };
+    }
+
+    try {
+      await this.#keys(change);
+
+      const [row] = this.#sql
+        .exec("SELECT signing_key, kem_key FROM account")
+        .toArray();
+
+      return {
+        under: [
+          under(blob(row?.["signing_key"])),
+          under(blob(row?.["kem_key"]))
+        ]
+      };
+    } catch (cause) {
+      return {
+        message: cause instanceof Error ? cause.message : String(cause)
+      };
+    }
   }
 
   /** The account's KEM key, imported once for as long as the account keeps it, to agree a MAC's secret with a syncer's key share (`src/kem.ts`). */

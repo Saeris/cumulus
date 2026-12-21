@@ -4,6 +4,7 @@
 import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
 import * as v from "valibot";
+import resealGroupKeys from "../lexicons/gg/saeris/cumulus/resealGroupKeys.json";
 import about from "../lexicons/org/atgrp/about.json";
 import cancelJoinRequest from "../lexicons/org/atgrp/cancelJoinRequest.json";
 import config from "../lexicons/org/atgrp/config.json";
@@ -138,6 +139,7 @@ import { invalid, type XrpcError } from "./core/xrpc-error";
 export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
+  resealGroupKeys,
   redeemInviteCode,
   createInviteCode,
   disableInviteCode,

@@ -70,6 +70,7 @@ import {
   signPlcOperation,
   submitPlcOperation
 } from "./migration";
+import { RESEAL, resealGroupKeys } from "./group-keys";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
 import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
@@ -805,6 +806,10 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.admin.updateSubjectStatus": async (c, config) =>
     c.json(await updateSubjectStatus(asking(c, config), await input(c))),
+
+  // This host's own, for its operators (`src/group-keys.ts`).
+  [RESEAL]: async (c, config) =>
+    c.json(await resealGroupKeys(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(

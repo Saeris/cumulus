@@ -46,6 +46,7 @@ Most files in `src/` open with a comment saying what they do and which part of t
 | `src/oauth.ts`, `src/core/narrow.ts`, `src/console.ts`            | the OAuth authorization server, what an app signed in as a group is given, and signing a person in to the console          |
 | `src/spaces.ts`, `src/space-reads.ts`, `src/core/space-policy.ts` | the group as its spaces' authority and repo host, and the policies it keeps them under                                     |
 | `src/migration.ts`, `src/plc.ts`                                  | a group leaving or arriving by the standard account migration flow, and its PLC operations                                 |
+| `src/sealed-keys.ts`, `src/group-keys.ts`                         | how a group's private keys are stored, and storing every group's again                                                     |
 | `src/absent.ts`                                                   | the reference console's methods for what this host doesn't have                                                            |
 | `src/repo/`                                                       | the repo engine and block storage, adapted from [Cirrus](https://github.com/ascorbic/cirrus) (see [NOTICE](../NOTICE))     |
 

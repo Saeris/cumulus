@@ -37,8 +37,16 @@ export interface Env {
   readonly PLC_ROTATION_KEY?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
   readonly SIGNING_KEY?: string;
-  /** Secret: the AES-256 key each group's private keys are stored sealed under, as hex; stored as they are where it isn't set. */
+  /** Secret: the AES-256 key each group's private keys are stored sealed under, as hex; or `off`, to store them as they are again, having sealed them. Stored as they are where it isn't set. */
   readonly KEY_ENCRYPTION_KEY?: string;
+  /** Secret: the key they were sealed under before, still read while any are. */
+  readonly KEY_ENCRYPTION_KEY_PREVIOUS?: string;
+}
+
+/** The keys groups' private keys are sealed under, as hex: the one they are stored under now, or none, to store them as they are; and the one before, still read. */
+export interface KeyEncryption {
+  readonly current: string | undefined;
+  readonly previous: string | undefined;
 }
 
 export interface Config {
@@ -56,7 +64,7 @@ export interface Config {
   readonly singleGroup: boolean;
   readonly rotationKey: string;
   readonly signingKey: string;
-  readonly keyEncryptionKey: string | undefined;
+  readonly keyEncryption: KeyEncryption;
 }
 
 /** The environment doesn't describe a host that can run: said once, in the log, and answered as an internal error. */
@@ -80,6 +88,36 @@ const hex = (
   }
 
   return value.toLowerCase();
+};
+
+/**
+ * How groups' private keys are stored, refused wherever it could be a mistake rather than guessed at, as a guess would store keys in a way nobody asked for: a value that is no key, one key given as both, or a previous key with nothing said of what to store keys under now, which a secret deleted by accident looks like, and turning sealing off (`off`) doesn't.
+ */
+const keyEncryptionFrom = (env: Env): KeyEncryption => {
+  const { KEY_ENCRYPTION_KEY: now, KEY_ENCRYPTION_KEY_PREVIOUS: before } = env;
+
+  if (now === undefined && before !== undefined) {
+    throw new ConfigError(
+      "KEY_ENCRYPTION_KEY_PREVIOUS is the key groups' keys were sealed under before, and KEY_ENCRYPTION_KEY doesn't say what to store them under now: set it to a key, or to off to store them unsealed"
+    );
+  }
+
+  const current =
+    now === undefined || now === "off"
+      ? undefined
+      : hex("KEY_ENCRYPTION_KEY", now, "key");
+  const previous =
+    before === undefined
+      ? undefined
+      : hex("KEY_ENCRYPTION_KEY_PREVIOUS", before, "key");
+
+  if (current !== undefined && current === previous) {
+    throw new ConfigError(
+      "KEY_ENCRYPTION_KEY and KEY_ENCRYPTION_KEY_PREVIOUS are the same key: the previous one is the one replaced"
+    );
+  }
+
+  return { current, previous };
 };
 
 /** A setting that is on (`true`, `on`) or off (`false`, `off`), as the reference reads `INVITE_REQUIRED`, and `unset` when it isn't set. */
@@ -164,10 +202,6 @@ export const configFrom = (env: Env): Config => {
     singleGroup,
     rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
     signingKey: hex("SIGNING_KEY", env.SIGNING_KEY),
-    // Set and no key is a mistake: refused, rather than storing keys as they are under a setting that says otherwise.
-    keyEncryptionKey:
-      env.KEY_ENCRYPTION_KEY === undefined
-        ? undefined
-        : hex("KEY_ENCRYPTION_KEY", env.KEY_ENCRYPTION_KEY, "key")
+    keyEncryption: keyEncryptionFrom(env)
   };
 };
