@@ -3549,6 +3549,7 @@ __metadata:
     "@atcute/repo": "npm:^2.0.0"
     "@atcute/space": "npm:^0.1.0"
     "@atcute/space-client": "npm:^0.1.0"
+    "@atcute/star": "npm:^0.2.1"
     "@atcute/tid": "npm:^1.1.4"
     "@atcute/uint8array": "npm:^1.2.1"
     "@atproto/crypto": "npm:^0.5.9"

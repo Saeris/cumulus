@@ -9,7 +9,13 @@ import {
 import { fromBase16 } from "@atcute/multibase";
 import type { Config, Env } from "./config";
 import { refuseUnlessFounder } from "./founders";
-import { groupHandle, hostHandle, isGroupAddress, ownHandle } from "./handles";
+import {
+  groupHandle,
+  hostHandle,
+  isGroupAddress,
+  isReserved,
+  ownHandle
+} from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { genesis, publish, tombstone } from "./plc";
@@ -63,6 +69,11 @@ const createAccount = async (
   const handle = config.singleGroup
     ? ownHandle(asked, hostHandle(config.publicUrl))
     : groupHandle(asked, config.handleDomain);
+
+  if (isReserved(handle, config)) {
+    throw new XrpcError(400, "HandleTaken", `${handle} is reserved`);
+  }
+
   const host = hostObject(env);
   // Held before anything is sent to the directory, so two groups can't be made at one handle, nor two on a host that holds one.
   const reserved = await host.reserve(handle);
@@ -135,7 +146,7 @@ export const deleteGroup = async (
 };
 
 /**
- * Whether a new group may take `address`, one label under the host's handle domain (on a host that holds one group, the host's own name), as `createGroup` would take it: not while a group has it or another is being made with it, nor while a host that holds one group holds it. Anyone may ask, as anyone may resolve a handle. An address no group could have is refused, as the reference refuses one that isn't one label under the domain.
+ * Whether a new group may take `address`, one label under the host's handle domain (on a host that holds one group, the host's own name), as `createGroup` would take it: not while a group has it or another is being made with it, nor while a host that holds one group holds it, nor one the operator reserves. Anyone may ask, as anyone may resolve a handle. An address no group could have is refused, as the reference refuses one that isn't one label under the domain.
  */
 export const checkAddress = async (
   env: Env,
@@ -154,7 +165,11 @@ export const checkAddress = async (
     throw invalid(`an address is one label under ${config.handleDomain}`);
   }
 
-  return { address, available: !(await hostObject(env).held(address)) };
+  return {
+    address,
+    available:
+      !isReserved(address, config) && !(await hostObject(env).held(address))
+  };
 };
 
 /**

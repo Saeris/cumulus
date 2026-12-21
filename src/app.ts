@@ -130,6 +130,7 @@ import {
   param,
   repoNotFound
 } from "./xrpc";
+import { nestsWithin } from "./core/json";
 import { invalid, XrpcError } from "./core/xrpc-error";
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -767,6 +768,9 @@ const queries: Readonly<Record<string, Method>> = {
     )
 };
 
+/** How deep a JSON input's lists and objects may nest, as the reference host's JSON reader has it. */
+const NESTED_AT_MOST = 127;
+
 /** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
 const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
   const bytes = await c.req.arrayBuffer();
@@ -781,11 +785,22 @@ const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
     );
   }
 
+  let value: unknown;
+
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    value = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw invalid("the input is not JSON");
   }
+
+  // Deeper, and reading it over again, as each step from here to a record's bytes does, would run out of stack.
+  if (!nestsWithin(value, NESTED_AT_MOST)) {
+    throw invalid(
+      `the input nests deeper than ${String(NESTED_AT_MOST)} lists and objects`
+    );
+  }
+
+  return value;
 };
 
 /** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */

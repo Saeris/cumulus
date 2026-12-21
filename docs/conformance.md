@@ -61,13 +61,13 @@ Conformance tests are titled by the claim they verify (`spec.one-to-one: There i
 
 Cumulus aims to be wire-compatible with Bluesky's reference host, [`bluesky-social/group-host`](https://github.com/bluesky-social/group-host): the same routes, lexicons and error names, so the reference's console and clients work against it. Which of its versions that means differs by part:
 
-Cumulus follows its **v0.14.0**, for its lexicons, its example apps and its console:
+Cumulus follows its **v0.15.0**, for its lexicons, its example apps and its console:
 
-- The `org.atgrp.*` lexicons under `lexicons/` are the reference's at v0.14.0, those of them this host answers or checks, beside atproto's own (see [NOTICE](../NOTICE)), with one addition of Cumulus's own: a member's view in `org.atgrp.internal.defs` says whether they have confirmed (`accepted`), and its `memberCount` counts the roster, for the roster difference below.
+- The `org.atgrp.*` lexicons under `lexicons/` are the reference's at v0.15.0, those of them this host answers or checks, beside atproto's own (see [NOTICE](../NOTICE)), with one addition of Cumulus's own: a member's view in `org.atgrp.internal.defs` says whether they have confirmed (`accepted`), and its `memberCount` counts the roster, for the roster difference below.
 - Its two example apps are vendored at that tag in `examples/upstream`, which `vendored.spec.ts` holds as "the version Cumulus follows".
 - Its console, the reference's web app, is built at that tag by the tests and CI to draw its pages against Cumulus (see [Contributing](../CONTRIBUTING.md#the-reference-console)).
 
-As the reference has it from v0.14.0, a group keeps spaces under atproto's own policies (`com.atproto.personalspace.policy` and `com.atproto.memberspace.policy`) beside its own, which is how it keeps an inbox, and writes its own repo in another account's space for a member whose roles act as it anywhere. What of v0.14.0 is missing is under [Known gaps](#known-gaps).
+As the reference has it from v0.14.0, a group keeps spaces under atproto's own policies (`com.atproto.personalspace.policy` and `com.atproto.memberspace.policy`) beside its own, which is how it keeps an inbox, and writes its own repo in another account's space for a member whose roles act as it anywhere. What of v0.15.0 is missing is under [Known gaps](#known-gaps). `src/__tests__/reference.spec.ts` holds what its releases changed, asked of the reference itself too where a build of it is given; how the version followed is moved is in [Contributing](../CONTRIBUTING.md#following-the-reference-host).
 
 ## Where it differs from the reference host
 
@@ -76,6 +76,7 @@ Each of these is deliberate, and each is said where it applies in [What the host
 - **The roster.** `listMembers` shows a plain member only the members who have confirmed, as the spec has a confirmation gate the roster, and counts them so; one whose roles may change or end memberships sees every member, each marked `accepted` or not. The reference lists everyone.
 - **Who may change a membership.** Changing or removing a membership, or a role's grants, takes the union of `canAssign` across all the writer's roles over every role it touches; the reference takes it only across those granting the write.
 - **Writes by `publicWrite`.** A space anyone may write in keeps at most 100 writers holding something there, and the group's spaces take at most 30 writes of one account an hour, and 200 a day, by `publicWrite` alone (`src/public-writes.ts`). The reference host has no such limits.
+- **A CID of version 0** (`Qm…`) in a record of the group's own, such as the version a label names, is refused `InvalidRequest`, as [Valicon](https://github.com/Saeris/valicon) reads atproto's `cid` format; the reference takes one. No record atproto keeps has one.
 - **The activity log** keeps the latest 1,000 rows, where the reference keeps every one; `listGroupTokens` leaves out an app's client metadata (`client`) and what another app's kind of record is (`description`), as this host reads neither.
 - **Preferences in Bluesky's apps.** `putPreferences` answers nothing, as atproto's PDS answers a procedure whose lexicon declares no output, where the reference answers `{}`; and a call for another service's preferences (`atproto-proxy` naming one) is not answered, where the reference sends it on, as this host sends no call on to another service.
 - **A signed PLC operation** handed out for a move is good for a day and no longer, and then withdrawn: a host's choice the spec is silent on (see `signPlcOperation` in [What the host answers](./api.md#moving-a-group-between-hosts)).

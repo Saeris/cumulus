@@ -32,6 +32,7 @@ import {
 import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
+import { misnamed } from "./archives";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import type { Founding } from "./founders";
@@ -1873,10 +1874,13 @@ export class GroupDO extends DurableObject<Env> {
         try {
           archive = await readSpaceMeta(star);
         } catch (cause) {
-          throw new XrpcError(
-            400,
-            "InvalidSpaceMeta",
-            cause instanceof Error ? cause.message : String(cause)
+          throw (
+            (await misnamed(new Uint8Array(star), this.#repo.owner())) ??
+            new XrpcError(
+              400,
+              "InvalidSpaceMeta",
+              cause instanceof Error ? cause.message : String(cause)
+            )
           );
         }
 
@@ -1933,10 +1937,13 @@ export class GroupDO extends DurableObject<Env> {
             throw cause;
           }
 
-          throw new XrpcError(
-            400,
-            "InvalidRepoFile",
-            cause instanceof Error ? cause.message : String(cause)
+          throw (
+            (await misnamed(new Uint8Array(star), this.#repo.owner())) ??
+            new XrpcError(
+              400,
+              "InvalidRepoFile",
+              cause instanceof Error ? cause.message : String(cause)
+            )
           );
         }
 
