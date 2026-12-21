@@ -92,6 +92,7 @@ import {
   type Listed
 } from "./grants";
 import { narrow } from "./core/narrow";
+import { unattested, type Attested } from "./oauth-clients";
 import { concrete, type OtherSet } from "./core/scopes";
 import { forHost } from "./service-auth";
 import type { Write } from "./repo/records";
@@ -2389,7 +2390,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2403,11 +2404,13 @@ export class GroupDO extends DurableObject<Env> {
           readonly exp: number;
         }
       | undefined;
+    /** The app its client attestation proves is asking, or why it proves none, if it sent one. */
+    readonly attested?: Attested | { readonly refused: string } | undefined;
     readonly notify?: Registration | undefined;
   }): Promise<Answer<{ credential: string; spaceRev?: string }>> {
     return answer(async () => {
       const group = this.#active();
-      const { space, delegation, notify } = asked;
+      const { space, delegation, attested, notify } = asked;
       const now = Date.now();
 
       if (this.#credentials.wasDeleted(space)) {
@@ -2440,6 +2443,22 @@ export class GroupDO extends DurableObject<Env> {
         }
       }
 
+      if (attested !== undefined && "refused" in attested) {
+        throw unattested(attested.refused);
+      }
+
+      if (
+        attested !== undefined &&
+        !this.#grants.spend(
+          `attestation:${attested.client}`,
+          attested.jti,
+          attested.until,
+          now
+        )
+      ) {
+        throw unattested("the client attestation was used already");
+      }
+
       const user = delegation?.iss;
       const grant =
         delegation === undefined
@@ -2465,12 +2484,25 @@ export class GroupDO extends DurableObject<Env> {
             held !== undefined && this.#group.memberReads(space, held.member);
         }
 
-        if (!may) {
+        const kept = this.#group.spacePolicy(space);
+        const apps = kept?.kind === "member" ? kept.allowedApps : undefined;
+        const refused = may
+          ? apps !== undefined &&
+            (attested === undefined || !apps.includes(attested.client))
+            ? new XrpcError(
+                400,
+                "AppNotAuthorized",
+                "the space lets other apps read it"
+              )
+            : undefined
+          : new XrpcError(400, "SpaceNotFound", "space not found");
+
+        if (refused !== undefined) {
           if (notify !== undefined) {
             this.#credentials.unregister(space, notify);
           }
 
-          throw new XrpcError(400, "SpaceNotFound", "space not found");
+          throw refused;
         }
 
         const registered =
