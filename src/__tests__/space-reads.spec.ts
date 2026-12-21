@@ -450,8 +450,20 @@ describe("reading a group's spaces with a credential", () => {
       })
     ).rejects.toMatchObject({ error: "BlobNotFound" });
 
-    // The other reader checks the same bytes, and finds no such file.
+    // The other reader checks the same bytes, and finds no such file; a syncer finds them listed, a page at a time, the last naming no cursor.
     const other = atcute(metaSpace);
+
+    await expect(other.listBlobs(group as Did)).resolves.toEqual({
+      cids: [blob.ref.$link],
+      cursor: undefined
+    });
+    await expect(other.listBlobs(group as Did, { limit: 1 })).resolves.toEqual({
+      cids: [blob.ref.$link],
+      cursor: blob.ref.$link
+    });
+    await expect(
+      other.listBlobs(group as Did, { limit: 1, cursor: blob.ref.$link })
+    ).resolves.toEqual({ cids: [], cursor: undefined });
 
     await expect(
       other.getBlob(group as Did, blob.ref.$link)
@@ -700,7 +712,9 @@ describe("reading a group's spaces with a credential", () => {
   it("revokes the credential of a member put out: the reader they had reads no more", async () => {
     const bobs = reader(members, fromPds(bob));
     const others = atcute(membersOf(group), fromPds(bob));
+    const files = atcute(membersOf(group), fromPds(bob));
 
+    await files.listBlobs(group as Did);
     await bobs.getRecord("org.atgrp.membership", dave.did, {
       repo: group as `did:plc:${string}`
     });
@@ -735,6 +749,12 @@ describe("reading a group's spaces with a credential", () => {
         .getRecord(group as Did, "org.atgrp.membership", dave.did)
         .catch(refusal)
     ).resolves.toBe("SpaceNotFound");
+    expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
+    refusals.length = 0;
+    // And of the files there.
+    await expect(files.listBlobs(group as Did).catch(refusal)).resolves.toBe(
+      "SpaceNotFound"
+    );
     expect(refusals).toEqual(["CredentialRevoked", "SpaceNotFound"]);
   });
 

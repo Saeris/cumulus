@@ -73,11 +73,7 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
   "credential.unverifiable-attestation-refused":
     "authorizeSpaceSync takes a clientAttestation and leaves it unread (docs/conformance.md), so one that can't be verified is not refused InvalidClientAttestation",
   "credential.garbage-attestation-refused":
-    "as credential.unverifiable-attestation-refused: a malformed attestation is not refused either",
-  "credential.unhosted-repo-not-found":
-    "com.atproto.space.listBlobs isn't answered to a space credential yet (docs/conformance.md), so it is refused 401 where the other six reads answer RepoNotFound",
-  "credential.deleted-space":
-    "a deleted space with a bad delegation token is answered InvalidDelegationToken: the Worker verifies the token before the group's object says the space is gone, where atproto's PDS answers SpaceDeleted before reading the token"
+    "as credential.unverifiable-attestation-refused: a malformed attestation is not refused either"
 };
 
 describe("atproto spaces conformance, on a group's spaces", () => {
