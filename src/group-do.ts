@@ -229,7 +229,8 @@ export class GroupDO extends DurableObject<Env> {
     this.#repo = new Repo(
       ctx.storage.sql,
       (run) => ctx.storage.transactionSync(run),
-      this.#blobs
+      this.#blobs,
+      () => configFrom(env).keyEncryptionKey
     );
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
@@ -1726,8 +1727,10 @@ export class GroupDO extends DurableObject<Env> {
           );
         }
 
+        const keys = await this.#repo.sealed(asked.account);
+
         this.ctx.storage.transactionSync(() => {
-          this.#repo.arrive(asked.account);
+          this.#repo.arrive(asked.account, keys);
           this.ctx.storage.sql.exec(
             "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
             asked.tokenHash,

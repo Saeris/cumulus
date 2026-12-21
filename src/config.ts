@@ -37,6 +37,8 @@ export interface Env {
   readonly PLC_ROTATION_KEY?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
   readonly SIGNING_KEY?: string;
+  /** Secret: the AES-256 key each group's private keys are stored sealed under, as hex; stored as they are where it isn't set. */
+  readonly KEY_ENCRYPTION_KEY?: string;
 }
 
 export interface Config {
@@ -54,6 +56,7 @@ export interface Config {
   readonly singleGroup: boolean;
   readonly rotationKey: string;
   readonly signingKey: string;
+  readonly keyEncryptionKey: string | undefined;
 }
 
 /** The environment doesn't describe a host that can run: said once, in the log, and answered as an internal error. */
@@ -67,9 +70,13 @@ const list = (value: string | undefined): string[] =>
     .map((item) => item.trim())
     .filter((item) => item !== "");
 
-const hex = (name: string, value: string | undefined): string => {
+const hex = (
+  name: string,
+  value: string | undefined,
+  kind = "private key"
+): string => {
   if (value === undefined || !/^[\da-f]{64}$/iu.test(value)) {
-    throw new ConfigError(`${name} is a 32-byte private key as hex`);
+    throw new ConfigError(`${name} is a 32-byte ${kind} as hex`);
   }
 
   return value.toLowerCase();
@@ -156,6 +163,11 @@ export const configFrom = (env: Env): Config => {
     hostAdmins: list(env.HOST_ADMINS),
     singleGroup,
     rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
-    signingKey: hex("SIGNING_KEY", env.SIGNING_KEY)
+    signingKey: hex("SIGNING_KEY", env.SIGNING_KEY),
+    // Set and no key is a mistake: refused, rather than storing keys as they are under a setting that says otherwise.
+    keyEncryptionKey:
+      env.KEY_ENCRYPTION_KEY === undefined
+        ? undefined
+        : hex("KEY_ENCRYPTION_KEY", env.KEY_ENCRYPTION_KEY, "key")
   };
 };

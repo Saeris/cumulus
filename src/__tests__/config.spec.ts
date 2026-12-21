@@ -129,6 +129,12 @@ describe("the host's config", () => {
       "no signing key",
       { SIGNING_KEY: "" },
       "SIGNING_KEY is a 32-byte private key as hex"
+    ],
+    // Not needed; but set, and no key, it would leave groups' keys stored as they are under a setting that says they are sealed.
+    [
+      "a key-encryption key that isn't one",
+      { KEY_ENCRYPTION_KEY: "" },
+      "KEY_ENCRYPTION_KEY is a 32-byte key as hex"
     ]
   ])("refuses to run with %s", (_why, over, message) => {
     expect(() => configFrom(env(over))).toThrow(message);
