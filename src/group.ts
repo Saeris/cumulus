@@ -50,6 +50,7 @@ import {
   type Writes
 } from "./core/rbac";
 import type { PublicWrites } from "./public-writes";
+import type { Found, Indexed, IndexHead } from "./space-index";
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type Write } from "./repo/records";
 import type { JsonValue } from "./core/json";
@@ -131,6 +132,33 @@ const collection = (name: string): string => `${NS}.${name}`;
 
 /** A DID, as atproto's string format has it. */
 const DID = v.pipe(v.string(), valicon.did());
+
+/** The most of a space's records a page of the index holds, in bytes, but for the one that crosses it: a page crosses from the group's object to the Worker in one call, which carries 32 MiB, and a hundred records of 1 MiB each are more. */
+const PAGE_BYTES = 8 * 1024 * 1024;
+
+/** What `org.atgrp.internal.listSpaceRecords` asks of the index, its lexicon's checks passed: `before`, the last page's place in it. */
+export interface IndexAsked {
+  readonly collection?: string | undefined;
+  readonly field?: string | undefined;
+  readonly equals?: string | undefined;
+  readonly uri?: string | undefined;
+  readonly before?: number | undefined;
+  readonly limit: number;
+}
+
+/** A record of the index, as `org.atgrp.internal.listSpaceRecords` lists it. */
+export interface IndexedView {
+  readonly uri: string;
+  readonly cid: string;
+  readonly repo: string;
+  readonly value: unknown;
+  readonly createdAt: string;
+}
+
+export interface IndexedPage {
+  readonly records: IndexedView[];
+  readonly cursor?: string;
+}
 
 /** A new group, as its founder asked for it, checked. */
 export interface NewGroup {
@@ -247,6 +275,26 @@ const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null
     ? (Reflect.get(value, key) as unknown)
     : undefined;
+
+/** The text at `path`, a name or a dotted path, in a record, as the reference compares one with a query's `equals`: a string as it is, anything else as JSON; none where it leads nowhere, into a list among it. */
+const textAt = (value: JsonValue, path: string): string | undefined => {
+  let at: unknown = value;
+
+  for (const key of path.split(".")) {
+    if (
+      typeof at !== "object" ||
+      at === null ||
+      Array.isArray(at) ||
+      !Object.hasOwn(at, key)
+    ) {
+      return undefined;
+    }
+
+    at = field(at, key);
+  }
+
+  return typeof at === "string" ? at : JSON.stringify(at);
+};
 
 const said = (text: unknown): boolean =>
   typeof text === "string" && text.trim() !== "";
@@ -817,7 +865,39 @@ export class Group {
     );
   }
 
-  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes its own record at `path` in `space` out there, as the reference's `takedown.rs` has it: a label beside it on that record (on the version it is now, if the label names one), or one on the group's own account in its members space, which reaches every space. */
+  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes a record of `did`'s in `space`, at `path` and the version `cid`, out there, as the reference's `takedown.rs` has it: a label beside it on that record (on that version, if the label names one), or one on the account in its members space, which reaches every space. The labels are read once, for however many records are asked. */
+  #takedowns(
+    group: string,
+    space: string
+  ): (did: string, path: string, cid: string | undefined) => boolean {
+    const members = membersSpace(group);
+    const now = Date.now();
+    const labels = [space, ...(space === members ? [] : [members])]
+      .flatMap((at) => this.records(at, LABEL))
+      .map(([, label]) => label)
+      .filter((label) => {
+        const exp = field(label, "exp");
+
+        return (
+          field(label, "val") === "!takedown" &&
+          !(typeof exp === "string" && Date.parse(exp) <= now)
+        );
+      });
+
+    return (did, path, cid) =>
+      labels.some((label) => {
+        const uri = field(label, "uri");
+        const version = field(label, "cid");
+
+        return (
+          uri === did ||
+          (uri === `${space}/${did}/${path}` &&
+            (version === undefined || version === cid))
+        );
+      });
+  }
+
+  /** Whether a `!takedown` of the group's takes its own record at `path` in `space`, as it is now, out there, as `#takedowns` has it. */
   takenDown(space: string, path: string): boolean {
     const account = this.#repo.account();
 
@@ -825,27 +905,163 @@ export class Group {
       return false;
     }
 
-    const group = account.did;
-    const members = membersSpace(group);
-    const uri = `${space}/${group}/${path}`;
     const [name = "", rkey = ""] = path.split("/");
-    const now = Date.now();
 
-    return [space, ...(space === members ? [] : [members])]
-      .flatMap((at) => this.records(at, LABEL))
-      .some(([, label]) => {
-        const exp = field(label, "exp");
-        const cid = field(label, "cid");
+    return this.#takedowns(account.did, space)(
+      account.did,
+      path,
+      this.#spaces.record(space, name, rkey)?.cid
+    );
+  }
 
-        return (
-          field(label, "val") === "!takedown" &&
-          !(typeof exp === "string" && Date.parse(exp) <= now) &&
-          (field(label, "uri") === group ||
-            (field(label, "uri") === uri &&
-              (cid === undefined ||
-                cid === this.#spaces.record(space, name, rkey)?.cid)))
-        );
+  // ── The host's index of the group's spaces ─────────────────────────
+
+  /** Brings the index of `space` to the group's own repo there, read from its tables, and forgets the repo of whoever the space lets write there no more; the repos elsewhere it is behind, each with where the index is in it, to be read from their hosts (`indexRepo`). Of the writers `only` names, if it is given. */
+  unindexed(
+    space: string,
+    only?: ReadonlySet<string>
+  ): Array<{ readonly did: string; readonly from: IndexHead | undefined }> {
+    const account = this.#repo.account();
+    const kept = this.spacePolicy(space);
+
+    if (account === undefined || kept === undefined) {
+      return [];
+    }
+
+    const group = account.did;
+    const { index } = this.#spaces;
+
+    return this.#spaces.writers(space).flatMap(({ did, data, removed }) => {
+      if (removed || only?.has(did) === false) {
+        return [];
+      }
+
+      if (did !== group && !this.#takesWrites(group, space, kept, did)) {
+        index.forget(space, did);
+
+        return [];
+      }
+
+      if (index.holds(space, did, data)) {
+        return [];
+      }
+
+      const own = did === group ? this.#spaces.whole(space) : undefined;
+
+      if (own === undefined) {
+        return [{ did, from: index.head(space, did) }];
+      }
+
+      this.#transaction(() => {
+        index.keep(space, did, own, Date.now());
       });
+
+      return [];
+    });
+  }
+
+  /** Keeps in the index what a read of `did`'s repo in `space`, on from `from`, found: nothing, if while it was read they were taken out of the writer set, or the index came to be elsewhere in their repo. */
+  indexRepo(
+    space: string,
+    did: string,
+    from: IndexHead | undefined,
+    found: Found
+  ): void {
+    const { index } = this.#spaces;
+
+    if (
+      this.#spaces.writer(space, did)?.removed === false &&
+      index.head(space, did)?.rev === from?.rev
+    ) {
+      this.#transaction(() => {
+        index.keep(space, did, found, Date.now());
+      });
+    }
+  }
+
+  /** Refuses `me`, as `org.atgrp.internal.listSpaceRecords` does, unless `space` is one of the group's (`NotFound`), the group active, and its policy lets them read it now (`NotAuthorized`), as their roles hold it. */
+  mayList(space: string, me: string): void {
+    const account = this.#repo.account();
+
+    if (account?.status !== "active") {
+      throw bad("NotFound", "unknown group");
+    }
+
+    if (
+      spaceAt(space)?.authority !== account.did ||
+      this.#spaces.policy(space) === undefined
+    ) {
+      throw bad("NotFound", "not one of this group's spaces");
+    }
+
+    if (!this.memberReads(space, me)) {
+      throw new XrpcError(401, "NotAuthorized", "not readable by you");
+    }
+  }
+
+  /**
+   * The records the index holds of `space`, for `me`, who may read it (`mayList`), as `org.atgrp.internal.listSpaceRecords` has them: of one collection or every one, newest first, a page at a time; only those whose `field` equals `equals`, if it says; or the one at `uri`. None the group has taken down (`#takedowns`). A page ends early once it is as much as crosses to the Worker at once.
+   */
+  listIndexed(me: string, space: string, asked: IndexAsked): IndexedPage {
+    this.mayList(space, me);
+
+    const { index } = this.#spaces;
+    const down = this.#takedowns(this.#active(), space);
+    const hidden = ({ did, collection: name, rkey, cid }: Indexed): boolean =>
+      down(did, `${name}/${rkey}`, cid);
+    const view = (record: Indexed): IndexedView & { value: JsonValue } => ({
+      uri: `${space}/${record.did}/${record.collection}/${record.rkey}`,
+      cid: record.cid,
+      repo: record.did,
+      value: recordJson(record.bytes),
+      createdAt: new Date(record.indexedAt).toISOString()
+    });
+
+    if (asked.uri !== undefined) {
+      const [did, name, rkey, ...rest] = asked.uri.startsWith(`${space}/`)
+        ? asked.uri.slice(space.length + 1).split("/")
+        : [];
+
+      if (
+        did === undefined ||
+        name === undefined ||
+        rkey === undefined ||
+        rest.length > 0
+      ) {
+        throw bad("NotFound", "not a record in this space");
+      }
+
+      const one = index.record(space, did, name, rkey);
+
+      return { records: one === undefined || hidden(one) ? [] : [view(one)] };
+    }
+
+    const records: IndexedView[] = [];
+    let bytes = 0;
+
+    for (const record of index.newest(space, asked.collection, asked.before)) {
+      if (hidden(record)) {
+        continue;
+      }
+
+      const shown = view(record);
+
+      if (
+        asked.field !== undefined &&
+        textAt(shown.value, asked.field) !== (asked.equals ?? "")
+      ) {
+        continue;
+      }
+
+      records.push(shown);
+      bytes += record.bytes.length;
+
+      if (records.length === asked.limit || bytes >= PAGE_BYTES) {
+        return { records, cursor: String(record.seq) };
+      }
+    }
+
+    return { records };
   }
 
   /** Whether `member` may `op` (`update`, `delete`) the space at `uri`: by their roles across the group, or a grant in its policy. */

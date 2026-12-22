@@ -37,17 +37,13 @@ const SCOPE = [
  * The checks this host fails, by why: each fails today, and one that starts passing fails this test until it is taken off. Any check not here must pass.
  */
 const LEFT_OUT: Readonly<Record<string, string>> = {
-  // Not applicable, by this host's choice (docs/conformance.md): it keeps no space under `com.atproto.managedspace.policy`, as it asks no managing app, nor a memberspace with `allowedApps`, as it holds no reader to the app they attest they are. Each is refused `UnsupportedPolicy` at createSpace.
+  // Not applicable, by this host's choice (docs/conformance.md): it keeps no space under `com.atproto.managedspace.policy`, as it asks no managing app. It is refused `UnsupportedPolicy` at createSpace.
   "managedspace.bare-did-rejected":
     "its positive control makes a managedspace naming a did#serviceId, which this host refuses",
   "managedspace.check-access-tokenless": "makes a managedspace",
   "managedspace.check-access-account": "makes a managedspace",
   "managedspace.unreachable-app-fails-closed": "makes a managedspace",
   "managedspace.unreachable-app-upstream-failure": "makes a managedspace",
-  "credential.allowed-apps-gate": "makes a memberspace with allowedApps",
-  "credential.valid-attestation-issues": "makes a memberspace with allowedApps",
-  "credential.valid-attestation-unlisted-refused":
-    "makes a memberspace with allowedApps",
 
   // The check assumes an account's PDS, not a group host.
   "migration.import-space-meta":
@@ -67,13 +63,7 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
   "migration.import-repo-mismatch":
     "as migration.import-repo: asks with the active group's session",
   "sync.listrecords-descending-default":
-    "a should, citing the reference PDS's order alone: listRecords's lexicon says none, and this host lists in key order, ascending, a cursor being the last record's path",
-
-  // This host answers otherwise than the spaces beta asks, each a gap docs/conformance.md names or one found here, not fixed yet.
-  "credential.unverifiable-attestation-refused":
-    "authorizeSpaceSync takes a clientAttestation and leaves it unread (docs/conformance.md), so one that can't be verified is not refused InvalidClientAttestation",
-  "credential.garbage-attestation-refused":
-    "as credential.unverifiable-attestation-refused: a malformed attestation is not refused either"
+    "a should, citing the reference PDS's order alone: listRecords's lexicon says none, and this host lists in key order, ascending, a cursor being the last record's path"
 };
 
 describe("atproto spaces conformance, on a group's spaces", () => {

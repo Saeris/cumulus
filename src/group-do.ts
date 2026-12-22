@@ -54,6 +54,7 @@ import {
 } from "./credentials";
 import { spaceAt } from "./core/rbac";
 import { recordJson } from "./repo/records";
+import { readRepo } from "./space-records";
 import {
   asDid,
   asSpace,
@@ -65,6 +66,8 @@ import {
 import type { Env } from "./config";
 import {
   Group,
+  type IndexAsked,
+  type IndexedPage,
   type TokenWrite,
   type GroupView,
   type JoinRequestView,
@@ -92,6 +95,7 @@ import {
   type Listed
 } from "./grants";
 import { narrow } from "./core/narrow";
+import { unattested, type Attested } from "./oauth-clients";
 import { concrete, type OtherSet } from "./core/scopes";
 import { forHost } from "./service-auth";
 import type { Write } from "./repo/records";
@@ -117,6 +121,12 @@ const RETRY_MS = 5000;
 
 /** How many events are handed over at a time. */
 const BATCH = 100;
+
+/** How long a list of a space waits on the index to read its writers, as the reference has it: past that, it lists the index as it is, which reads on. */
+const INDEX_MS = 5000;
+
+/** How many writers' repos the index reads of a space at once, so one whose PDS doesn't answer holds up no other. */
+const INDEX_AT_ONCE = 4;
 
 /** A record's URI, a space's among them, as a `listRecords` cursor is one. */
 const RECORD_URI = v.pipe(v.string(), valicon.atUri());
@@ -220,6 +230,15 @@ export class GroupDO extends DurableObject<Env> {
   readonly #credentials: Credentials;
   readonly #activity: Activity;
   readonly #preferences: Preferences;
+  /** The spaces whose writers' repos the index is reading, each with the writers still to read: those who have written since, or `everyone` it is behind, for a list. */
+  readonly #indexing = new Map<
+    string,
+    {
+      wrote: Set<string>;
+      everyone: boolean;
+      readonly done: Promise<undefined>;
+    }
+  >();
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
 
@@ -239,6 +258,10 @@ export class GroupDO extends DurableObject<Env> {
       this.#repo,
       new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
         this.#credentials.changed(space, update, update.spaceRev, Date.now());
+
+        if (update.$type === "com.atproto.space.defs#repoWrite") {
+          ctx.waitUntil(this.#index(space, update.repo));
+        }
       }),
       (run) => ctx.storage.transactionSync(run),
       (member) => {
@@ -2362,6 +2385,101 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** Brings the index of `space` to the repo of `writer`, who has just written there, or, without one, to its whole writer set, once the change under way is made: one read of a space at a time, and once more for whoever it is asked of meanwhile. A write reads its writer's repo alone, so one write has the host ask one PDS, however many others in the space it could not read. */
+  async #index(space: string, writer?: string): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    const running = this.#indexing.get(space);
+    const pass = running ?? {
+      wrote: new Set<string>(),
+      everyone: false,
+      done: promise
+    };
+
+    if (writer === undefined) {
+      pass.everyone = true;
+    } else {
+      pass.wrote.add(writer);
+    }
+
+    if (running !== undefined) {
+      await running.done;
+
+      return;
+    }
+
+    this.#indexing.set(space, pass);
+
+    try {
+      while (pass.everyone || pass.wrote.size > 0) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one pass after another
+        await this.#indexOnce(space, pass);
+      }
+    } finally {
+      this.#indexing.delete(space);
+      resolve(undefined);
+    }
+  }
+
+  /** Reads each repo `pass` asks of `space` that the index is behind, a few at once. One that can't be read, or doesn't check out, is said in the log and left as it was, to be tried the next time the space changes or is listed. */
+  async #indexOnce(
+    space: string,
+    pass: { wrote: Set<string>; everyone: boolean }
+  ): Promise<void> {
+    const behind = (
+      await this.#serially(() => {
+        const { wrote, everyone } = pass;
+
+        pass.wrote = new Set();
+        pass.everyone = false;
+
+        return this.#group.unindexed(space, everyone ? undefined : wrote);
+      })
+    ).values();
+
+    await Promise.all(
+      Array.from({ length: INDEX_AT_ONCE }, async () => {
+        for (const { did, from } of behind) {
+          try {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- each of these takes the next once it is done with one
+            const found = await readRepo({
+              plcUrl: configFrom(this.env).plcUrl,
+              group: asDid(spaceAt(space)?.authority ?? ""),
+              // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+              signer: await this.#repo.signer(),
+              space,
+              did,
+              from
+            });
+
+            this.#group.indexRepo(space, did, from, found);
+          } catch (cause) {
+            // oxlint-disable-next-line no-console -- said in the log; read again the next time
+            console.warn(`${did}'s repo in ${space} was not indexed`, cause);
+          }
+        }
+      })
+    );
+  }
+
+  /** The records of `space`, every writer's, from the index, for `me`, as `Group.listIndexed` has them: brought to the space's writer set first, for a few seconds at most. Whether they may read it is asked before, so nobody else has the host read anything, and again after, as they may have been put out meanwhile. */
+  async listIndexed(
+    me: string,
+    space: string,
+    asked: IndexAsked
+  ): Promise<Answer<IndexedPage>> {
+    return answer(async () => {
+      this.#group.mayList(space, me);
+      await Promise.race([
+        this.#index(space),
+        new Promise((resolve) => {
+          setTimeout(resolve, INDEX_MS);
+        })
+      ]);
+
+      return this.#group.listIndexed(me, space, asked);
+    });
+  }
+
   /** Keeps `jtis`, credentials another space's authority issued for `space` and says are revoked, as revoked until `until`, when they would have lapsed: the group's repo there reads to none of them. */
   credentialsRevoked(
     space: string,
@@ -2409,7 +2527,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always. A user it does not let read is answered as if there were no such space, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2425,11 +2543,13 @@ export class GroupDO extends DurableObject<Env> {
           readonly exp: number;
         }
       | undefined;
+    /** The app its client attestation proves is asking, or why it proves none, if it sent one. */
+    readonly attested?: Attested | { readonly refused: string } | undefined;
     readonly notify?: Registration | undefined;
   }): Promise<Answer<{ credential: string; spaceRev?: string }>> {
     return answer(async () => {
       const group = this.#active();
-      const { space, delegation, notify } = asked;
+      const { space, delegation, attested, notify } = asked;
       const now = Date.now();
 
       if (this.#credentials.wasDeleted(space)) {
@@ -2466,6 +2586,22 @@ export class GroupDO extends DurableObject<Env> {
         }
       }
 
+      if (attested !== undefined && "refused" in attested) {
+        throw unattested(attested.refused);
+      }
+
+      if (
+        attested !== undefined &&
+        !this.#grants.spend(
+          `attestation:${attested.client}`,
+          attested.jti,
+          attested.until,
+          now
+        )
+      ) {
+        throw unattested("the client attestation was used already");
+      }
+
       const user = delegation?.iss;
       const grant =
         delegation === undefined
@@ -2491,12 +2627,25 @@ export class GroupDO extends DurableObject<Env> {
             held !== undefined && this.#group.memberReads(space, held.member);
         }
 
-        if (!may) {
+        const kept = this.#group.spacePolicy(space);
+        const apps = kept?.kind === "member" ? kept.allowedApps : undefined;
+        const refused = may
+          ? apps !== undefined &&
+            (attested === undefined || !apps.includes(attested.client))
+            ? new XrpcError(
+                400,
+                "AppNotAuthorized",
+                "the space lets other apps read it"
+              )
+            : undefined
+          : new XrpcError(400, "SpaceNotFound", "space not found");
+
+        if (refused !== undefined) {
           if (notify !== undefined) {
             this.#credentials.unregister(space, notify);
           }
 
-          throw new XrpcError(400, "SpaceNotFound", "space not found");
+          throw refused;
         }
 
         const registered =

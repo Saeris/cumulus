@@ -11,6 +11,7 @@ import { POLICY, spaceAt } from "./core/rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
 import { checkPath, encodeRecord, type Made, type Write } from "./repo/records";
 import { MEMBER, PERSONAL } from "./core/space-policy";
+import { SpaceIndex, type Found } from "./space-index";
 import { blob, integer, text } from "./sql";
 import { invalid, XrpcError } from "./core/xrpc-error";
 
@@ -233,12 +234,15 @@ export class Spaces {
   readonly #sql: SqlStorage;
   readonly #blobs: BlobKeeper;
   readonly #changed: WriterChange;
+  /** What each repo in a space's writer set holds there, as last read: a repo's goes with its place in the set, a space's with the space. */
+  readonly index: SpaceIndex;
 
   /** `changed` hears of each change to a space's writer set, in the transaction that makes it, as `listWriters` lists it. */
   constructor(sql: SqlStorage, blobs: BlobKeeper, changed: WriterChange) {
     this.#sql = sql;
     this.#blobs = blobs;
     this.#changed = changed;
+    this.index = new SpaceIndex(sql);
     sql.exec(SCHEMA);
 
     const [space] = sql
@@ -280,7 +284,7 @@ export class Spaces {
     );
   }
 
-  /** Ends the space at `uri`: its policy and member list, the group's repo there with its ops, its writer set, and what its records held of blobs. */
+  /** Ends the space at `uri`: its policy and member list, the group's repo there with its ops, its writer set, what the index holds of it, and what its records held of blobs. */
   delete(uri: string): void {
     for (const table of [
       "space_member",
@@ -293,6 +297,7 @@ export class Spaces {
     }
 
     this.#sql.exec("DELETE FROM space WHERE uri = ?", uri);
+    this.index.forget(uri);
     this.#blobs.forgetSpace(uri);
   }
 
@@ -657,6 +662,7 @@ export class Spaces {
       space,
       did
     );
+    this.index.forget(space, did);
     this.#tell(space, did, prev);
 
     return true;
@@ -745,6 +751,27 @@ export class Spaces {
 
         return left < right ? -1 : left > right ? 1 : 0;
       });
+  }
+
+  /** The group's repo in `space`, whole, as the index keeps a repo it read. */
+  whole(space: string): Found | undefined {
+    const [row] = this.#sql
+      .exec("SELECT rev, state FROM space_repo WHERE space = ?", space)
+      .toArray();
+
+    return row === undefined
+      ? undefined
+      : {
+          head: { rev: text(row["rev"]), state: blob(row["state"]) },
+          whole: true,
+          changes: this.allRecords(space).map(
+            ({ collection, rkey, cid, bytes }) => ({
+              collection,
+              rkey,
+              put: { cid, bytes }
+            })
+          )
+        };
   }
 
   /** A page of the group's records in `space`, of `collection` if one is named, in key order, those after `cursor` (a path). */
@@ -883,6 +910,8 @@ export class Spaces {
     ]) {
       this.#sql.exec(`DELETE FROM ${table}`);
     }
+
+    this.index.forgetAll();
   }
 
   /** `did`'s request to join, waiting, if they made one. */
