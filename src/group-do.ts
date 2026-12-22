@@ -1604,6 +1604,21 @@ export class GroupDO extends DurableObject<Env> {
     });
   }
 
+  /** The blobs the group's records in `space` reference, after `cursor`, for a credential (`jti`) for that space: refused if the credential was revoked since. */
+  spaceBlobs(asked: {
+    readonly space: string;
+    readonly jti: string;
+    readonly cursor: string;
+    readonly limit: number;
+  }): Answer<string[]> {
+    return answerNow(() => {
+      this.#active();
+      this.#unrevoked(asked.space, asked.jti);
+
+      return this.#blobs.list(asked.space, asked.cursor, asked.limit);
+    });
+  }
+
   /** The blob `cid`, which the group's records in `space` reference, for a credential (`jti`) the group issued for that space: refused if the credential was revoked since, `BlobNotFound` if no record there references it. */
   spaceBlob(asked: {
     readonly space: string;
@@ -1613,13 +1628,7 @@ export class GroupDO extends DurableObject<Env> {
     return answerNow(() => {
       this.#active();
 
-      if (this.#credentials.revoked(asked.space, asked.jti, Date.now())) {
-        throw new XrpcError(
-          401,
-          "CredentialRevoked",
-          "space credential has been revoked"
-        );
-      }
+      this.#unrevoked(asked.space, asked.jti);
 
       const held = this.#blobs.held(asked.space, asked.cid);
 
@@ -1629,6 +1638,17 @@ export class GroupDO extends DurableObject<Env> {
 
       return held;
     });
+  }
+
+  /** Refuses the credential `jti` for `space`, if it was revoked since it was issued. */
+  #unrevoked(space: string, jti: string): void {
+    if (this.#credentials.revoked(space, jti, Date.now())) {
+      throw new XrpcError(
+        401,
+        "CredentialRevoked",
+        "space credential has been revoked"
+      );
+    }
   }
 
   /** What the group keeps of its space `space` as its authority, as a STAR archive (`atproto-space-meta`), to a session `member` signed in, its scope `scope`, that reads it: what `com.atproto.space.exportSpaceMeta` carries to another host, as `Group.spaceMeta` has it. */
@@ -2513,7 +2533,9 @@ export class GroupDO extends DurableObject<Env> {
     readonly space: string;
     /** A P-256 `did:key`, as the Worker checked it. */
     readonly credentialKey: `did:key:${string}`;
+    /** Whom its delegation token, if it sent one, names, or why it verifies as none. */
     readonly delegation?:
+      | { readonly refused: string }
       | {
           readonly iss: string;
           readonly sub: string;
@@ -2532,6 +2554,10 @@ export class GroupDO extends DurableObject<Env> {
 
       if (this.#credentials.wasDeleted(space)) {
         throw new XrpcError(400, "SpaceDeleted", "the space was deleted");
+      }
+
+      if (delegation !== undefined && "refused" in delegation) {
+        throw new XrpcError(400, "InvalidDelegationToken", delegation.refused);
       }
 
       // Spent as soon as it is known to be its signer's, as the reference has it: refused after this for whatever reason, it can't be traded again. Kept for as long as it would be taken, its `exp` and the skew past it.

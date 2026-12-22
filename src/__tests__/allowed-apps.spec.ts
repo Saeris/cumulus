@@ -202,6 +202,22 @@ describe("a space only the apps its policy names may read", () => {
     ).resolves.toBe("InvalidDelegationToken");
   });
 
+  it("says a space is deleted before it judges what is sent for it, so a syncer that missed the deletion learns of it", async () => {
+    const gone = await makeSpace("gone", { allowedApps: [APP] });
+
+    await expect(
+      manage(sandbox, alice, group.did, gone, "com.atproto.space.deleteSpace", {
+        space: gone
+      })
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(
+      ask(gone, {
+        clientAttestation: "not.an.attestation",
+        delegationToken: "not.a.token"
+      })
+    ).resolves.toBe("SpaceDeleted");
+  });
+
   it("keeps the apps as given, for whoever reads the space's policy or publishes it", async () => {
     const { body } = await manage(
       sandbox,
