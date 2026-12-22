@@ -340,7 +340,7 @@ export class GroupDO extends DurableObject<Env> {
     } catch (cause) {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("handing events to the host failed", cause);
-      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+      await this.#rearm(Date.now() + RETRY_MS);
     }
   }
 
@@ -524,10 +524,10 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. */
+  /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. One set sooner is left as it is: it hands over what this commits as well, as it waits on what is being committed, and putting it off at every change would keep what it is due for (a PLC operation to withdraw, an arrival lapsed) from ever being done. */
   async #committing<T>(run: () => T | Promise<T>): Promise<T> {
     const done = await this.#serially(async () => {
-      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+      await this.#rearm(Date.now() + RETRY_MS);
 
       return run();
     });

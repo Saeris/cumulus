@@ -53,7 +53,7 @@ export class GroupDO extends Base {
   }
 
   /** The next call this object makes of `method`, of the host's object or of R2, fails. */
-  failNext(method: "forgetArrival" | "delete"): void {
+  failNext(method: "forgetArrival" | "ingest" | "delete"): void {
     this.#failOnce.add(method);
   }
 
