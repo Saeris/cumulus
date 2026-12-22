@@ -830,15 +830,19 @@ const WRITE_AT_MOST = 1_000_000;
 const DELETE_AT_MOST = 150 * 1024;
 
 const procedures: Readonly<Record<string, Method>> = {
-  [CREATE_GROUP]: async (c, config) =>
-    c.json(
-      await createGroup(
-        c.env,
-        config,
-        async (lxm) => signedIn(asking(c, config), lxm),
-        await input(c)
-      )
-    ),
+  [CREATE_GROUP]: async (c, config) => {
+    const made = createGroup(
+      c.env,
+      config,
+      async (lxm) => signedIn(asking(c, config), lxm),
+      await input(c)
+    );
+
+    // Seen through, or undone, though the client goes away meanwhile (for the 30 seconds the runtime gives it then): what a request started may be dropped with its client, and a group registered and never made would hold its handle for good. A refusal is the caller's to be told, below, not the runtime's to log.
+    c.executionCtx.waitUntil(Promise.allSettled([made]));
+
+    return c.json(await made);
+  },
 
   "com.atproto.admin.updateSubjectStatus": async (c, config) =>
     c.json(await updateSubjectStatus(asking(c, config), await input(c))),

@@ -1,15 +1,39 @@
 /**
- * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; for a way to make the next call its object makes of the host's object or of R2 fail, as one that can't be reached would (`failNext`), or wait (`holdNext`); and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
+ * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; for a way to make the next call its object makes of the host's object or of R2 fail, as one that can't be reached would (`failNext`), or wait (`holdNext`); for a caller who goes away while what they asked is under way (`LEAVES`); and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
  */
+import { app } from "../app";
 import type { Env } from "../config";
 import { Credentials } from "../credentials";
 import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
 import { Moderation, type Queued } from "../moderation";
+import { hostObject } from "../objects";
 
 export { HostDO } from "../host-do";
+
+/** The header a request names a handle in, whose caller goes away once the handle is held for the group they asked for. */
+const LEAVES = "test-leaves-once-held";
+
 // oxlint-disable-next-line import/no-default-export -- a Worker's handlers are its module's default export
-export { default } from "../index";
+export default {
+  /** The host's own handler; but a request whose caller leaves is answered before it is done, and the runtime then drops what is left of it, as it may drop the work of a request whose client has gone: all but what was given to `waitUntil`. */
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const handle = request.headers.get(LEAVES);
+    const answer = app.fetch(request, env, ctx);
+
+    if (handle === null) {
+      return answer;
+    }
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- asked again until it is
+    while (!(await hostObject(env).held(handle))) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a pause between askings
+      await scheduler.wait(10);
+    }
+
+    return new Response(null, { status: 204 });
+  }
+} satisfies ExportedHandler<Env>;
 
 /** What becomes of the next call of a method: it fails, or waits until it is let go. */
 type Upset = "fails" | Promise<undefined>;
