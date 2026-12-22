@@ -1068,7 +1068,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("moderation.spec.ts"),
     differs:
-      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus has no such index and serves no member's record or a space's files, so it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
+      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus does so in listSpaceRecords and /img, and answers no getSpaceBlob; beside that it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
   },
   {
     id: "moderation.history",
