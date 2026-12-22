@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   P256PrivateKeyExportable,
   Secp256k1PrivateKeyExportable
@@ -15,7 +16,8 @@ import {
   ok,
   MOVING,
   sessionGet,
-  type Hosts
+  type Hosts,
+  type Moved
 } from "./moving";
 import {
   createGroup,
@@ -221,6 +223,177 @@ describe("a group arriving here from another host", () => {
         async (answer) => answer.json()
       )
     ).resolves.toMatchObject({ active: true });
+  });
+
+  /**
+   * `createAccount` again starts a move over, everything the first brought and the keys made for it forgotten. Once the directory names those keys, forgetting them would leave the group an identity nobody holds a key to: the old host's rotation key is listed no more, so no operation could repair it. A client that only tries its first request again, its service auth still good, must not be able to do that.
+   */
+  it.each([
+    {
+      name: "resent",
+      when: "once this host has sent its operation to the directory",
+      send: async (moving: Moved): Promise<void> => {
+        ok(
+          "submitPlcOperation",
+          await answerOf(
+            await arriving(
+              sandbox,
+              moving.token,
+              "com.atproto.identity.submitPlcOperation",
+              { json: { operation: moving.operation } }
+            )
+          )
+        );
+      }
+    },
+    {
+      name: "direct",
+      when: "once whoever holds its operation has sent it to the directory themselves",
+      send: async (moving: Moved, did: string): Promise<void> => {
+        const sent = await sandbox.terrarium.fetch(
+          new Request(`https://plc.directory/${did}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(moving.operation)
+          })
+        );
+
+        expect(sent.status).toBe(200);
+      }
+    }
+  ])(
+    "never starts an arrival over $when, so the keys its identity names are never lost",
+    async ({ name, send }) => {
+      const alice = sandbox.accounts["alice"]!;
+      const group = await makeGroup(source, "alice", name);
+      const session = await groupSession(source, alice, group.did, MOVING);
+      const auth = await consent(hosts, session);
+      const handle = `${name}.cumulus.test`;
+      const moving = await move(hosts, group, session, handle, "signed");
+
+      await send(moving, group.did);
+      await expect(
+        answerOf(
+          await arriving(sandbox, auth, CREATE_ACCOUNT, {
+            json: { handle, did: group.did }
+          })
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "AlreadyExists" }
+      });
+
+      // The move it was asked in the middle of ends as it would have.
+      ok(
+        "activateAccount",
+        await answerOf(
+          await arriving(
+            sandbox,
+            moving.token,
+            "com.atproto.server.activateAccount",
+            { json: {} }
+          )
+        )
+      );
+      await expect(
+        query(sandbox, "com.atproto.sync.getRepoStatus", {
+          did: group.did
+        }).then(async (answer) => answer.json())
+      ).resolves.toMatchObject({ active: true });
+    }
+  );
+
+  it("never starts an arrival over while the directory has its operation and has not answered, as it may take it", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const group = await makeGroup(source, "alice", "hasty");
+    const session = await groupSession(source, alice, group.did, MOVING);
+    const auth = await consent(hosts, session);
+    const handle = "hasty.cumulus.test";
+    const moving = await move(hosts, group, session, handle, "signed");
+    const sent = Promise.withResolvers<undefined>();
+    const taken = Promise.withResolvers<undefined>();
+
+    sandbox.intercept = async (request) => {
+      if (request.method === "POST" && request.url.endsWith(`/${group.did}`)) {
+        sent.resolve(undefined);
+        await taken.promise;
+      }
+
+      return undefined;
+    };
+
+    try {
+      const submitting = arriving(
+        sandbox,
+        moving.token,
+        "com.atproto.identity.submitPlcOperation",
+        { json: { operation: moving.operation } }
+      );
+
+      await sent.promise;
+
+      const again = arriving(sandbox, auth, CREATE_ACCOUNT, {
+        json: { handle, did: group.did }
+      });
+
+      // Long enough for it to be waiting on the group's object, behind the operation in flight.
+      await sleep(500);
+      taken.resolve(undefined);
+      ok("submitPlcOperation", await answerOf(await submitting));
+      await expect(answerOf(await again)).resolves.toMatchObject({
+        status: 400,
+        body: { error: "AlreadyExists" }
+      });
+    } finally {
+      taken.resolve(undefined);
+      sandbox.intercept = undefined;
+    }
+
+    ok(
+      "activateAccount",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.server.activateAccount",
+          { json: {} }
+        )
+      )
+    );
+  });
+
+  it("starts an arrival over while the directory names its old host, what it brought before forgotten", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const group = await makeGroup(source, "alice", "again");
+    const session = await groupSession(source, alice, group.did, MOVING);
+    const first = await move(
+      hosts,
+      group,
+      session,
+      "again.cumulus.test",
+      "signed"
+    );
+
+    // Under another handle this time, all the way.
+    await move(hosts, group, session, "anew.cumulus.test", "activated");
+    await expect(
+      answerOf(
+        await arriving(
+          sandbox,
+          first.token,
+          "com.atproto.server.checkAccountStatus"
+        )
+      )
+    ).resolves.toMatchObject({ status: 401, body: { error: "InvalidToken" } });
+    // The handle it had first is free again.
+    expect(
+      (
+        await createGroup(sandbox, alice, {
+          handle: "again.cumulus.test",
+          displayName: "Again"
+        })
+      ).status
+    ).toBe(200);
   });
 
   /**

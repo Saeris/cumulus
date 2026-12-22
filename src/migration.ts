@@ -31,7 +31,7 @@ import type { GroupDO } from "./group-do";
 import { CREATE_GROUP, groupLimitReached } from "./groups";
 import { groupHandle, hostHandle, isReserved } from "./handles";
 import { checkInput } from "./lexicons";
-import { groupObject, hostObject } from "./objects";
+import { groupObject } from "./objects";
 import type { Change } from "./plc";
 import { spaceAt } from "./core/rbac";
 import { acting, type Acting } from "./resource";
@@ -366,7 +366,7 @@ const rotationDid = async (config: Config): Promise<string> =>
 /**
  * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves), which on a host that holds one group (`SINGLE_GROUP`) is the host's own name, taken only while it holds none (`GroupLimitReached`); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
  *
- * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one.
+ * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one, unless its PLC operation has gone to the directory or the directory names this host already (`AlreadyExists`): that move is ended with the session it has.
  */
 export const createAccount = async (
   env: Env,
@@ -437,7 +437,21 @@ export const createAccount = async (
     );
   }
 
-  const held = await hostObject(env).arrive(group, handle);
+  const token = await tokenFor(config.rotationKey, group);
+  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
+  const kem = await P256PrivateKeyExportable.createKeypair();
+  const held = await answered(
+    groupObject(env, group).arrive({
+      account: {
+        did: group,
+        handle,
+        signingKey: await signing.exportPrivateKey("raw"),
+        kemKey: await kem.exportPrivateKey("raw")
+      },
+      tokenHash: await sha256(token),
+      lapsesAt: Date.now() + ARRIVAL_MS
+    })
+  );
 
   if (held === "GroupLimitReached") {
     throw groupLimitReached();
@@ -449,28 +463,6 @@ export const createAccount = async (
 
   if (held === "AlreadyExists") {
     throw new XrpcError(400, "AlreadyExists", `${group} is here already`);
-  }
-
-  const token = await tokenFor(config.rotationKey, group);
-  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
-  const kem = await P256PrivateKeyExportable.createKeypair();
-
-  try {
-    await answered(
-      groupObject(env, group).arrive({
-        account: {
-          did: group,
-          handle,
-          signingKey: await signing.exportPrivateKey("raw"),
-          kemKey: await kem.exportPrivateKey("raw")
-        },
-        tokenHash: await sha256(token),
-        lapsesAt: Date.now() + ARRIVAL_MS
-      })
-    );
-  } catch (cause) {
-    await hostObject(env).forgetArrival(group);
-    throw cause;
   }
 
   const didDoc = await resolveDid(config.plcUrl, group);

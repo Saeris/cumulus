@@ -54,6 +54,7 @@ import {
   type Registration
 } from "./credentials";
 import { spaceAt } from "./core/rbac";
+import type { HostDO } from "./host-do";
 import { recordJson } from "./repo/records";
 import { readRepo } from "./space-records";
 import {
@@ -145,7 +146,7 @@ const CODE_MS = 60_000;
  * - `submitting`: its operation sent (`submitPlcOperation`), kept so before it goes, and no answer heard: none yet, or none ever, the request having timed out or this object having stopped. The directory may have taken it.
  * - `submitted`: the directory took it, or names this host as it holds the group: the group is this host's, and only switching it on (`activateArrived`) ends its arrival.
  *
- * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
+ * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. `createAccount` again starts a move over, its arrival forgotten and another made `waiting`, only from `waiting`, and only while the directory does not name this host (`#mayStartOver`). Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
  */
 type ArrivalState = "waiting" | "submitting" | "submitted";
 
@@ -1748,40 +1749,82 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Makes the account of a group arriving from another host, under its DID, with keys of this host's, as `com.atproto.server.createAccount` makes one for a DID that exists: switched off, with no repo until one is imported, and its session, kept by `tokenHash`, good for the move alone until `lapsesAt`. An arrival never switched on, a move started before and not finished, gives way to this one, everything it took in forgotten; a group here otherwise is refused.
+   * Makes the account of a group arriving from another host, under its DID, with keys of this host's, as `com.atproto.server.createAccount` makes one for a DID that exists: switched off, with no repo until one is imported, and its session, kept by `tokenHash`, good for the move alone until `lapsesAt`. An arrival never switched on, a move started before and not finished, gives way to this one, everything it took in forgotten, unless the directory may name the keys made for it (`#mayStartOver`); a group here otherwise is refused. The host's registry is asked for its place from here, once that is decided and before anything is forgotten, so what it refuses, and what this refuses, leaves an arrival under way as it was in both. What the registry says (`HostDO.arrive`).
    */
   async arrive(asked: {
     readonly account: NewAccount;
     readonly tokenHash: string;
     readonly lapsesAt: number;
-  }): Promise<Answer<undefined>> {
+  }): Promise<Answer<ReturnType<HostDO["arrive"]>>> {
     return answer(async () =>
       this.#serially(async () => {
-        // The host's registry has the new arrival already, in place of this one.
+        const { did, handle } = asked.account;
+
         if (this.#arrival() !== undefined) {
-          await this.#discardArrival(false);
+          await this.#mayStartOver(did);
+        } else if (this.#repo.owner() !== undefined) {
+          return "AlreadyExists";
         }
 
-        if (this.#repo.owner() !== undefined) {
-          throw new XrpcError(
-            400,
-            "AlreadyExists",
-            "the group is here already"
-          );
+        const host = this.env.HOST.get(this.env.HOST.idFromName("host"));
+        const held = await host.arrive(did, handle);
+
+        if (held !== "arriving") {
+          return held;
         }
 
-        this.ctx.storage.transactionSync(() => {
-          this.#repo.arrive(asked.account);
-          this.ctx.storage.sql.exec(
-            "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
-            asked.tokenHash,
-            asked.lapsesAt
-          );
-        });
+        try {
+          // The host's registry has the new arrival already, in place of this one.
+          if (this.#arrival() !== undefined) {
+            await this.#discardArrival(false);
+          }
+
+          this.ctx.storage.transactionSync(() => {
+            this.#repo.arrive(asked.account);
+            this.ctx.storage.sql.exec(
+              "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
+              asked.tokenHash,
+              asked.lapsesAt
+            );
+          });
+        } catch (cause) {
+          // Nothing arriving here behind its place in the registry: its handle is free again.
+          if (this.#arrival() === undefined) {
+            await host.forgetArrival(did);
+          }
+
+          throw cause;
+        }
+
         await this.#rearm(asked.lapsesAt);
 
-        return undefined;
+        return held;
       })
+    );
+  }
+
+  /** Refuses (`AlreadyExists`) to start the arrival of `did` under way over once the directory names this host for it, or may: its operation sent from here, or by whoever holds it. The keys made for the arrival are then the group's own, and nobody could act for it once they were forgotten. */
+  async #mayStartOver(did: string): Promise<void> {
+    if (this.#arrival()?.state === "waiting") {
+      const named = await this.#namesHere(did).catch(() => undefined);
+
+      if (named === undefined) {
+        throw new XrpcError(
+          502,
+          "UpstreamFailure",
+          "the PLC directory did not say whether the group's move is finished there: ask again"
+        );
+      }
+
+      if (!named) {
+        return;
+      }
+    }
+
+    throw new XrpcError(
+      400,
+      "AlreadyExists",
+      "the group's PLC operation has gone to the directory: its move is finished with the session it has, not started over"
     );
   }
 
