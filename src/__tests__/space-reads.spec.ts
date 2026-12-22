@@ -710,18 +710,19 @@ describe("reading a group's spaces with a credential", () => {
             record: { $type: "org.atgrp.role", displayName }
           }
         });
-      // Its answer waits on the word it sends.
-      const first = role("Greeters");
 
+      // Answered though the word it sends is not yet.
+      expect((await role("Greeters")).status).toBe(200);
       await held.promise;
       // Another commit, while the first's word is being sent: it sends its own.
       expect((await role("Welcomers")).status).toBe(200);
+      await expect.poll(() => heard.length).toBe(2);
       answer.resolve(undefined);
-      expect((await first).status).toBe(200);
-
-      expect(heard).toHaveLength(2);
+      // And a third, sent once the first's word is answered: nothing told before is told again.
+      expect((await role("Ushers")).status).toBe(200);
+      await expect.poll(() => heard.length).toBe(3);
       expect(new Set(heard.map((update) => JSON.stringify(update))).size).toBe(
-        2
+        3
       );
     } finally {
       answer.resolve(undefined);

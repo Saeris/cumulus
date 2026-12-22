@@ -51,6 +51,7 @@ import {
   Credentials,
   REGISTRATIONS_AT_MOST,
   SENDING_FOR_MS,
+  type Claimed,
   type Registration
 } from "./credentials";
 import { spaceAt } from "./core/rbac";
@@ -449,8 +450,8 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
-  async #sendNotices(): Promise<void> {
+  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. With `beside`, word to syncers is sent without being waited for: a syncer is whoever a reader named, and one slow to answer would hold up every member's writes, so a write is answered without it, as the reference group host's is. */
+  async #sendNotices(beside = false): Promise<void> {
     const group = this.#repo.owner();
     const now = Date.now();
 
@@ -466,23 +467,28 @@ export class GroupDO extends DurableObject<Env> {
       // Should this object stop before it settles them, the alarm takes them again once their lease lapses.
       // oxlint-disable-next-line eslint/no-await-in-loop -- before each round is sent
       await this.#rearm(now + SENDING_FOR_MS);
-      // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
-      await Promise.all(
-        claimed.map(async (notice) => {
-          const told = await deliverNotice(
-            this.env,
-            group,
-            await this.#repo.signer(),
-            notice
-          );
 
-          if (told === "retry" && notice.retries && notice.deliverBy > now) {
-            this.#credentials.later(notice, now);
-          } else {
-            this.#credentials.done(notice);
-          }
-        })
-      );
+      const send = async (notice: Claimed): Promise<void> => {
+        const told = await deliverNotice(
+          this.env,
+          group,
+          await this.#repo.signer(),
+          notice
+        );
+
+        if (told === "retry" && notice.retries && notice.deliverBy > now) {
+          this.#credentials.later(notice, now);
+        } else {
+          this.#credentials.done(notice);
+        }
+      };
+      const left = (notice: Claimed): boolean =>
+        beside && notice.kind === "notifySpaceUpdate";
+
+      // The alarm, set above, looks again at what these leave owed.
+      this.ctx.waitUntil(Promise.all(claimed.filter(left).map(send)));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
+      await Promise.all(claimed.filter((notice) => !left(notice)).map(send));
     }
 
     const next = this.#credentials.nextDue();
@@ -544,7 +550,7 @@ export class GroupDO extends DurableObject<Env> {
 
     await this.#deliver();
     await this.#dropFiles();
-    await this.#sendNotices();
+    await this.#sendNotices(true);
 
     const lapse = this.#group.nextLapse();
 

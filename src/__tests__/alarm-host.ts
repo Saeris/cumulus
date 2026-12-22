@@ -112,6 +112,15 @@ export class GroupDO extends Base {
     this.#release?.();
   }
 
+  /** The word this object owes, as it keeps it. */
+  owed(): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql
+      .exec(
+        "SELECT kind, target, state, attempts, next_at FROM notice ORDER BY id"
+      )
+      .toArray();
+  }
+
   /** When the group's alarm is set for, if it is. */
   async alarmAt(): Promise<number | null> {
     return this.ctx.storage.getAlarm();

@@ -598,7 +598,7 @@ describe('the section "Migration"', () => {
         ])
       );
 
-      if (told.length === 0) {
+      if (!(await eventually(async () => told.length > 0))) {
         throw new Error("the syncer was told nothing of the forum");
       }
 
@@ -1339,15 +1339,18 @@ describe('the section "Migration"', () => {
           )
         ]);
 
-      // A change at the new host: the syncer the old host knew is told nothing, the new host never having heard of it (a host tells its syncers before a write answers).
+      // A change at the new host: the syncer the old host knew is told nothing, the new host never having heard of it.
       ok("a label there", await label("second"));
-      expect(told).toHaveLength(heard);
       // Registered again there, with a delegation from alice's own PDS, it is told of the next.
       ok("the syncer registered there", await registerSyncer(fresh));
       ok("another label there", await label("third"));
-      expect(told.slice(heard)).toContainEqual(
-        expect.objectContaining({ space: forum, token: "forum-syncer" })
-      );
+      await expect
+        .poll(() => told.slice(heard))
+        .toContainEqual(
+          expect.objectContaining({ space: forum, token: "forum-syncer" })
+        );
+      // Of that alone: word of the first, sent before it, would be here by now.
+      expect(told).toHaveLength(heard + 1);
     });
   });
 
