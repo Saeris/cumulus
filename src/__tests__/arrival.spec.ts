@@ -159,6 +159,71 @@ describe("a group arriving here from another host", () => {
   });
 
   /**
+   * A migration tool that asks again under another handle may be refused it. Were the first arrival's place in the registry given up by asking, its move would go on to the end, the directory naming a host that answers for no such group, and its handle open to anyone.
+   */
+  it("keeps an arrival's place when createAccount is asked again and refused, so the move under way still ends in a group found here", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const mover = await makeGroup(source, "alice", "mover");
+    const session = await groupSession(source, alice, mover.did, MOVING);
+    const moving = await move(
+      hosts,
+      mover,
+      session,
+      "mover.cumulus.test",
+      "signed"
+    );
+
+    await makeGroup(sandbox, "alice", "settled");
+    await expect(
+      answerOf(
+        await arriving(sandbox, await consent(hosts, session), CREATE_ACCOUNT, {
+          json: { handle: "settled.cumulus.test", did: mover.did }
+        })
+      )
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "HandleNotAvailable" }
+    });
+
+    // Its handle is still held for it...
+    await expect(
+      createGroup(sandbox, alice, {
+        handle: "mover.cumulus.test",
+        displayName: "Squatters"
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ error: "HandleTaken" });
+
+    // ...and the move it was asked in the middle of goes on.
+    ok(
+      "submitPlcOperation",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.identity.submitPlcOperation",
+          { json: { operation: moving.operation } }
+        )
+      )
+    );
+    ok(
+      "activateAccount",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.server.activateAccount",
+          { json: {} }
+        )
+      )
+    );
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", { did: mover.did }).then(
+        async (answer) => answer.json()
+      )
+    ).resolves.toMatchObject({ active: true });
+  });
+
+  /**
    * An arrival lapses only while the directory does not name this host: once it does, forgetting the group, its keys and its place in the host's registry would leave the directory naming a host that has none of it, and nobody could act for the group. Its operation may be at the directory as it lapses, and taken a moment later.
    */
   it("keeps an arrival whose operation the directory takes as it lapses, so the directory never names a host that forgot the group", async () => {
