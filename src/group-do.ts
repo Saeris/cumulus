@@ -243,6 +243,8 @@ export class GroupDO extends DurableObject<Env> {
   >();
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
+  /** The deletion of files under way, which the next, and an upload, waits on: it never fails. */
+  #dropping: Promise<undefined> = Promise.resolve(undefined);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -496,9 +498,15 @@ export class GroupDO extends DurableObject<Env> {
       return;
     }
 
-    this.#blobs.sweep(Date.now() - TEMPORARY_FOR_MS);
+    const before = this.#dropping;
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    this.#dropping = promise;
 
     try {
+      await before;
+      this.#blobs.sweep(Date.now() - TEMPORARY_FOR_MS);
+
       for (
         let gone = this.#blobs.gone(BATCH);
         gone.length > 0;
@@ -512,6 +520,8 @@ export class GroupDO extends DurableObject<Env> {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("deleting blobs' files failed", cause);
       await this.#rearm(Date.now() + RETRY_MS);
+    } finally {
+      resolve(undefined);
     }
   }
 
@@ -1127,6 +1137,12 @@ export class GroupDO extends DurableObject<Env> {
     member: string
   ): Answer<{ configures: boolean; issues: boolean }> {
     return answerNow(() => this.#group.appPasswordStanding(member));
+  }
+
+  /** Asked before an upload's file is put in R2, where the same bytes may have been before: a deletion of it owed is owed no more, and one under way is over once this answers, so neither takes the file put there. */
+  async expectUpload(cid: string): Promise<void> {
+    this.#blobs.wanted(cid);
+    await this.#dropping;
   }
 
   /** Keeps an upload, its file already in R2, until a record takes it or a day passes. */
