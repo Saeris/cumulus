@@ -19,7 +19,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 **`GET /xrpc/_health`**. Anyone. `{ version, commit }`.
 
-**`GET com.atproto.server.describeServer`, `com.atproto.identity.resolveHandle`**. Anyone. As a PDS answers them, for the groups here. `describeServer`'s `availableUserDomains` is `HANDLE_DOMAIN`, or none on a host that holds one group, whose handle is the host's own name, under no domain.
+**`GET com.atproto.server.describeServer`, `com.atproto.identity.resolveHandle`**. Anyone. As a PDS answers them, for the groups here; and `resolveHandle`, to a person, for anyone's handle, which the host asks the handle's own server or DNS, as the reference does. `describeServer`'s `availableUserDomains` is `HANDLE_DOMAIN`, or none on a host that holds one group, whose handle is the host's own name, under no domain.
 
 **`GET org.atgrp.internal.checkAddress`**. Anyone. Whether a new group may take an address, one label under `HANDLE_DOMAIN` (on a host that holds one group, the host's own name, and no other), as `createGroup` would take it: not while a group has it or another is being made with it, nor while a host that holds one group holds it.
 
