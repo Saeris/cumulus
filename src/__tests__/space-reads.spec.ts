@@ -578,6 +578,26 @@ describe("reading a group's spaces with a credential", () => {
     ).toEqual([]);
   });
 
+  /** A delegation the group signs reads for the grant it was signed for, so what it buys ends with that grant. The group signs none but for a grant, and keeps which: one it kept nothing of, as one whose row was cleaned up would be, says of no grant that it lasts, and must not be read as the group itself, which reads everything. Handed to the group's object as the Worker hands one it verified, as nothing signs one for a test. */
+  it("takes no delegation the group signed that it kept no grant for", async () => {
+    const credentialKey = await (
+      await P256PrivateKeyExportable.createKeypair()
+    ).exportPublicKey("did");
+
+    await expect(
+      sandbox.call("GROUP", group, "authorizeSync", {
+        space: membersOf(group),
+        credentialKey,
+        delegation: {
+          iss: group,
+          sub: membersOf(group),
+          jti: "kept-by-nobody",
+          exp: Math.floor(Date.now() / 1000) + 60
+        }
+      })
+    ).resolves.toMatchObject({ refused: { error: "InvalidDelegationToken" } });
+  });
+
   it("tells a syncer registered for the space of each change to its writer set, once it confirms it asked to be", async () => {
     const heard: unknown[] = [];
     const unmount = sandbox.terrarium.mount("syncer.test", async (request) => {

@@ -2601,7 +2601,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed only for a grant it kept, while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2681,6 +2681,16 @@ export class GroupDO extends DurableObject<Env> {
         delegation === undefined
           ? undefined
           : this.#credentials.delegationGrant(delegation.jti);
+
+      // The group signs a delegation for a grant alone (`delegationToken`), and keeps which: one it kept nothing of can't be held to its grant, and is not the group itself asking.
+      if (user === group && grant === undefined) {
+        throw new XrpcError(
+          400,
+          "InvalidDelegationToken",
+          "a delegation token the group signed for no grant it knows of"
+        );
+      }
+
       /** Refuses, at `at`, a user the space does not let read, as if there were no such space, the registration they ask for withdrawn; and a syncer one too many for it, unless it renews. Whether `notify` is still to confirm: one never registered. */
       const decide = (at: number): boolean => {
         const policy = this.#group.policy(space);
