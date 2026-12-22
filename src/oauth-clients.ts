@@ -477,7 +477,8 @@ export const authenticateClient = async (
     spend: {
       kind: `client:${client.id}`,
       key: jti,
-      until: Math.min(exp, secs + ASSERTION_MAX_AGE) * 1000
+      // To the end of the last second it is taken in, by when it says it was signed: a clock ahead of this one dates it ahead.
+      until: Math.ceil(Math.min(exp, iat + ASSERTION_MAX_AGE + 1)) * 1000
     }
   };
 };
