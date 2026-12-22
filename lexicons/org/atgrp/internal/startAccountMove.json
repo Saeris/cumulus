@@ -87,6 +87,14 @@
         {
           "name": "NotAllowed",
           "description": "This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first."
+        },
+        {
+          "name": "InvalidHandle",
+          "description": "The address asked for gives no label of letters, digits and dashes."
+        },
+        {
+          "name": "HandleNotAvailable",
+          "description": "The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES)."
         }
       ]
     },

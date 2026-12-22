@@ -30,6 +30,7 @@ import * as v from "valibot";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { lexicons } from "../../lexicons";
 import { writeCar } from "../../repo/car";
+import { EMPTY_DIGEST } from "../../spaces";
 import { asGroup, proven } from "../as-group";
 import {
   answerOf,
@@ -277,7 +278,11 @@ describe('the section "Migration"', () => {
     terrarium = await createTerrarium({
       groupHost: [
         { worker: WORKER, port: ports[OLD] },
-        { name: NEW, worker: WORKER, port: ports[NEW] }
+        {
+          name: NEW,
+          worker: { ...WORKER, vars: { RESERVED_ADDRESSES: "www" } },
+          port: ports[NEW]
+        }
       ]
     });
     accounts = {};
@@ -1605,6 +1610,96 @@ describe('the section "Migration"', () => {
           })
         )
       ).resolves.toEqual({ status: 200, body: {} });
+    });
+
+    it("takes in no group at an address the new host's operator reserves, as the reference host takes in none (v0.15.0)", async () => {
+      const arrivingAt = async (label: string): Promise<Answer> =>
+        answerOf(
+          await arriving(
+            fresh,
+            await consent({ from: old, to: fresh }, mover),
+            CREATE_ACCOUNT,
+            { json: { handle: `${label}${fresh.handleDomain}`, did: half.did } }
+          )
+        );
+
+      await expect(arrivingAt("WWW")).resolves.toEqual({
+        status: 400,
+        body: {
+          error: "HandleNotAvailable",
+          message: `www${fresh.handleDomain} is reserved on this host`
+        }
+      });
+      await expect(arrivingAt("www-crew")).resolves.toMatchObject({
+        status: 200
+      });
+    });
+
+    it("refuses an archive naming a space with a fragment for what it is, as atproto's PDS and the reference host name it, and keeps nothing of it", async () => {
+      const { token } = await move(
+        { from: old, to: fresh },
+        half,
+        mover,
+        halfHandle(),
+        "created"
+      );
+      const space = `${spaceOf(half.did, FORUM, "main")}#/x`;
+      const importing = async (
+        nsid: "importSpaceMeta" | "importRepo",
+        archive: AsyncIterable<Uint8Array>
+      ): Promise<Answer> => {
+        const chunks: Uint8Array[] = [];
+
+        for await (const chunk of archive) {
+          chunks.push(chunk);
+        }
+
+        return answerOf(
+          await arriving(fresh, token, `com.atproto.space.${nsid}`, {
+            bytes: concat(chunks),
+            type: STAR
+          })
+        );
+      };
+      const repoOf = (repo: string): AsyncGenerator<Uint8Array> =>
+        writeRepoStar(
+          {
+            ver: 1,
+            repo,
+            space,
+            rev: TID.now(),
+            data: EMPTY_DIGEST
+          } as never,
+          []
+        );
+
+      await expect(
+        importing(
+          "importSpaceMeta",
+          writeSpaceMetaStar({
+            space: space as never,
+            policy: { $type: "org.atgrp.policy", grants: [] },
+            policyState: [],
+            writers: []
+          })
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "InvalidSpaceUri" }
+      });
+      await expect(
+        importing("importRepo", repoOf(half.did))
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "InvalidSpaceUri" }
+      });
+      // Whose repo it is comes first.
+      await expect(
+        importing("importRepo", repoOf(alice.did))
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "RepoMismatch" }
+      });
     });
 
     it("leaves the group working where it was when the move is abandoned before its PLC operation is sent, and the new host holding nothing of it once the move starts over", async () => {

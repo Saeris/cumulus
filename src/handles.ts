@@ -1,4 +1,5 @@
 import { isHandle } from "@atcute/lexicons/syntax";
+import type { Config } from "./config";
 import { XrpcError } from "./core/xrpc-error";
 
 /**
@@ -15,6 +16,19 @@ export const isGroupAddress = (name: string, domain: string): boolean => {
 
   return label !== "" && !label.includes(".") && isHandle(name);
 };
+
+/** Whether a new group may not have `handle`, in lower case, as its label under the host's handle domain is one the operator reserves for the rest of the deployment (`RESERVED_ADDRESSES`), as the reference host holds it back (`reserved.rs`): a DNS record of its own there would send the name elsewhere, and the group's handle would never resolve. Only a new address is held to it: a group that has one keeps it. A host's own name (`SINGLE_GROUP`) is under no domain, and never reserved. */
+export const isReserved = (
+  handle: string,
+  {
+    handleDomain,
+    reservedAddresses,
+    singleGroup
+  }: Pick<Config, "handleDomain" | "reservedAddresses" | "singleGroup">
+): boolean =>
+  !singleGroup &&
+  handle.endsWith(handleDomain) &&
+  reservedAddresses.includes(handle.slice(0, -handleDomain.length));
 
 /**
  * The handle a new group asks for, as it is kept: in lower case, since a handle names one account whatever its case. Refused as `InvalidHandle` unless it is one label under `domain`.

@@ -80,7 +80,8 @@
           "description": "The handle is not one label under this host's handle domain."
         },
         {
-          "name": "HandleTaken"
+          "name": "HandleTaken",
+          "description": "Another account here has the handle, a group keeps it as its address, or it is reserved for the host's own use, as one of its RESERVED_ADDRESSES."
         },
         {
           "name": "AccountCreationFailed",

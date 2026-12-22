@@ -29,7 +29,7 @@ import { sha256 } from "./dpop";
 import { groupOfToken, tokenFor } from "./grants";
 import type { GroupDO } from "./group-do";
 import { CREATE_GROUP, groupLimitReached } from "./groups";
-import { groupHandle, hostHandle } from "./handles";
+import { groupHandle, hostHandle, isReserved } from "./handles";
 import { checkInput } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import type { Change } from "./plc";
@@ -428,6 +428,15 @@ export const createAccount = async (
   }
 
   const handle = own ?? groupHandle(asked.handle, config.handleDomain);
+
+  if (isReserved(handle, config)) {
+    throw new XrpcError(
+      400,
+      "HandleNotAvailable",
+      `${handle} is reserved on this host`
+    );
+  }
+
   const held = await hostObject(env).arrive(group, handle);
 
   if (held === "GroupLimitReached") {

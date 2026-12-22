@@ -19,6 +19,8 @@ export interface Env {
   readonly PLC_URL?: string;
   /** The domain its groups' handles are made under, with its leading dot: `.groups.example.com`. */
   readonly HANDLE_DOMAIN?: string;
+  /** The labels under `HANDLE_DOMAIN` no new group may take, as the deployment uses them for something else, comma-separated, as the reference's `RESERVED_ADDRESSES`: none unless set. */
+  readonly RESERVED_ADDRESSES?: string;
   /** Where the console is; the public URL unless set. */
   readonly CONSOLE_URL?: string;
   /** Whether this host starts groups only for its founders: `true` (or `on`) unless `false` (or `off`), for anyone, as the reference's `INVITE_REQUIRED`. */
@@ -44,6 +46,8 @@ export interface Config {
   readonly serviceDid: string;
   readonly plcUrl: string;
   readonly handleDomain: string;
+  /** In lower case. */
+  readonly reservedAddresses: readonly string[];
   readonly consoleUrl: string;
   readonly inviteRequired: boolean;
   readonly groupFounders: readonly string[];
@@ -117,6 +121,17 @@ export const configFrom = (env: Env): Config => {
     throw new ConfigError(`HANDLE_DOMAIN starts with a dot: .${handleDomain}`);
   }
 
+  const reservedAddresses = list(env.RESERVED_ADDRESSES);
+  const unlabelled = reservedAddresses.find(
+    (item) => !/^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/iu.test(item)
+  );
+
+  if (unlabelled !== undefined) {
+    throw new ConfigError(
+      `RESERVED_ADDRESSES takes labels of letters, digits and dashes, not ${unlabelled}`
+    );
+  }
+
   const inviteRequired = flag("INVITE_REQUIRED", env.INVITE_REQUIRED, true);
   const groupFounders = list(env.GROUP_FOUNDERS);
 
@@ -147,6 +162,7 @@ export const configFrom = (env: Env): Config => {
     serviceDid: env.SERVICE_DID ?? didWeb(host),
     plcUrl: (env.PLC_URL ?? "https://plc.directory").replace(/\/+$/u, ""),
     handleDomain: handleDomain.toLowerCase(),
+    reservedAddresses: reservedAddresses.map((label) => label.toLowerCase()),
     consoleUrl: (env.CONSOLE_URL ?? publicUrl).replace(/\/+$/u, ""),
     inviteRequired,
     groupFounders,
