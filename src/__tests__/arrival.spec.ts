@@ -160,6 +160,40 @@ describe("a group arriving here from another host", () => {
     ).resolves.toMatchObject({ active: true });
   });
 
+  it("frees an abandoned arrival's handle though the host can't be told of it at first: the arrival is kept until it is, to be tried again", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const stray = await makeGroup(source, "alice", "unheard");
+    const handle = "unheard.cumulus.test";
+
+    await move(
+      hosts,
+      stray,
+      await groupSession(source, alice, stray.did, MOVING),
+      handle,
+      "created"
+    );
+    await sandbox.call("GROUP", stray.did, "failNext", "forgetArrival");
+    await sandbox.call("GROUP", stray.did, "lapse");
+    await sandbox.call("GROUP", stray.did, "lapsed");
+
+    // Set to look again by itself, within the minute a directory that can't be reached is given...
+    const next = await sandbox.call<number | null>(
+      "GROUP",
+      stray.did,
+      "alarmAt"
+    );
+
+    expect(next).not.toBeNull();
+    expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+
+    // ...when the handle is free: held by an arrival nothing remembers, it would be for good.
+    await sandbox.call("GROUP", stray.did, "runAlarm");
+    expect(
+      (await createGroup(sandbox, alice, { handle, displayName: "Heard" }))
+        .status
+    ).toBe(200);
+  });
+
   /**
    * A migration tool that asks again under another handle may be refused it. Were the first arrival's place in the registry given up by asking, its move would go on to the end, the directory naming a host that answers for no such group, and its handle open to anyone.
    */

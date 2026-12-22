@@ -1,6 +1,7 @@
 /**
- * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
+ * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; for a way to make the next call its object makes of the host's object or of R2 fail, as one that can't be reached would (`failNext`); and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
  */
+import type { Env } from "../config";
 import { Credentials } from "../credentials";
 import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
@@ -10,7 +11,57 @@ export { HostDO } from "../host-do";
 // oxlint-disable-next-line import/no-default-export -- a Worker's handlers are its module's default export
 export { default } from "../index";
 
+/** `target`, a call of one of its methods failing once where `failOnce` names it. */
+const failing = <T extends object>(target: T, failOnce: Set<string>): T =>
+  new Proxy(target, {
+    get: (_target, name) => {
+      const value: unknown = Reflect.get(target, name);
+
+      return typeof value === "function"
+        ? (...args: unknown[]): unknown => {
+            if (failOnce.delete(String(name))) {
+              throw new Error(`${String(name)} fails, for the test`);
+            }
+
+            return Reflect.apply(value, target, args);
+          }
+        : value;
+    }
+  });
+
+/** The host's namespace, its object's methods failing as `failing` has them. */
+const failingHost = (host: Env["HOST"], failOnce: Set<string>): Env["HOST"] =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what of a namespace a group's object asks
+  ({
+    idFromName: (name: string) => host.idFromName(name),
+    get: (id: DurableObjectId) => failing(host.get(id), failOnce)
+  }) as unknown as Env["HOST"];
+
 export class GroupDO extends Base {
+  /** The methods whose next call from this object fails, by name. */
+  readonly #failOnce: Set<string>;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    const failOnce = new Set<string>();
+
+    super(ctx, {
+      ...env,
+      HOST: failingHost(env.HOST, failOnce),
+      BLOBS: failing(env.BLOBS, failOnce)
+    });
+    this.#failOnce = failOnce;
+  }
+
+  /** The next call this object makes of `method`, of the host's object or of R2, fails. */
+  failNext(method: "forgetArrival" | "delete"): void {
+    this.#failOnce.add(method);
+  }
+
+  /** When the group's alarm is set for, if it is. */
+  async alarmAt(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
+
   /** The group's alarm, now: after anything running in the object that it waits on, as the runtime's would. */
   async runAlarm(): Promise<void> {
     await this.alarm();

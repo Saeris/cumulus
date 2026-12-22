@@ -1867,12 +1867,19 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Forgets the arrival under way, whatever it took in, its files' too, and, with `unregister`, tells the host its handle is free again: nothing is said to the network, which never heard of it here. */
+  /** Forgets the arrival under way, whatever it took in, its files' too, and, with `unregister`, first tells the host its handle is free again, thrown if it can't be told, with nothing forgotten here: nothing is said to the network, which never heard of it here. */
   async #discardArrival(unregister: boolean): Promise<void> {
     const did = this.#repo.owner();
 
     if (did === undefined) {
       return;
+    }
+
+    // Told while there is an arrival here to tell of: forgotten first, a host that didn't hear would hold its handle for good.
+    if (unregister) {
+      await this.env.HOST.get(this.env.HOST.idFromName("host")).forgetArrival(
+        did
+      );
     }
 
     this.ctx.storage.transactionSync(() => {
@@ -1885,12 +1892,6 @@ export class GroupDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
     await this.#dropFiles(did);
-
-    if (unregister) {
-      await this.env.HOST.get(this.env.HOST.idFromName("host")).forgetArrival(
-        did
-      );
-    }
   }
 
   /** Ends an arrival whose session has lapsed while the directory does not name this host: what a move abandoned leaves here, so it squats on no DID and no handle. Decided in the serial section, after any send of its operation in flight has settled, and only once the directory has said it does not name this host: an arrival it names is the host's, `submitted`, and only switching it on ends it. Sets the alarm for when it is next to be looked at. */
@@ -1926,7 +1927,14 @@ export class GroupDO extends DurableObject<Env> {
         return undefined;
       }
 
-      await this.#discardArrival(true);
+      try {
+        await this.#discardArrival(true);
+      } catch (cause) {
+        // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
+        console.error("forgetting a lapsed arrival failed", cause);
+
+        return now + WITHDRAW_RETRY_MS;
+      }
 
       return undefined;
     });
