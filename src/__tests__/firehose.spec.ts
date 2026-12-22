@@ -612,16 +612,43 @@ describe("the host's commits", () => {
   });
 
   describe("handing events to the host", () => {
-    it("sequences each of a group's events once, however often it is handed over", async () => {
-      const ingest = async (events: unknown[]): Promise<number> =>
-        sandbox.call<number>(
-          "HOST",
-          "host",
-          "ingest",
-          "did:plc:handedoveraaaaaaaaaaaaa",
-          events
-        );
+    it("refuses those of a group the registry has no row for, sequencing none, so its object keeps them until the host knows of it", async () => {
+      const group = "did:plc:unregisteredaaaaaaaaaaaa";
+      const ingest = async (): Promise<number> =>
+        sandbox.call<number>("HOST", "host", "ingest", group, [pending(1)]);
       const subscription = await subscribe(sandbox);
+
+      // Taken, they would go out on the firehose for a repo the host answers RepoNotFound for, and be forgotten by the group as delivered, its status and head never moved.
+      await expect(ingest()).rejects.toThrow(`no group here is ${group}`);
+      await expect(subscription.quiet(300)).resolves.toBe(true);
+
+      await sandbox.call(
+        "HOST",
+        "host",
+        "register",
+        group,
+        "late.cumulus.test"
+      );
+      await expect(ingest()).resolves.toBe(1);
+      expect(
+        (await frames(subscription, 1)).map(({ body }) => body["time"])
+      ).toEqual([new Date(1).toISOString()]);
+      subscription.close();
+    });
+
+    it("sequences each of a group's events once, however often it is handed over", async () => {
+      const group = "did:plc:handedoveraaaaaaaaaaaaa";
+      const ingest = async (events: unknown[]): Promise<number> =>
+        sandbox.call<number>("HOST", "host", "ingest", group, events);
+      const subscription = await subscribe(sandbox);
+
+      await sandbox.call(
+        "HOST",
+        "host",
+        "register",
+        group,
+        "handed.cumulus.test"
+      );
 
       // A hand-over the group never heard answered, sent again with what came after it.
       await expect(ingest([pending(1), pending(2)])).resolves.toBe(2);

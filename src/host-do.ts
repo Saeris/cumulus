@@ -451,11 +451,18 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else, as an `invite` entry changes the index of invites. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
+   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else, as an `invite` entry changes the index of invites. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced. A group the registry has no row for is refused, thrown, and nothing of it taken: its status and head would have nowhere to be kept, so its object keeps the events, says so in the log and hands them over again.
    */
   ingest(did: string, events: readonly Pending[]): number {
     const frames: Uint8Array[] = [];
     const held = this.ctx.storage.transactionSync(() => {
+      if (
+        this.#sql.exec("SELECT 1 FROM grp WHERE did = ?", did).toArray()
+          .length === 0
+      ) {
+        throw new Error(`no group here is ${did}, whose events these are`);
+      }
+
       const [row] = this.#sql
         .exec("SELECT last_id FROM delivered WHERE did = ?", did)
         .toArray();
