@@ -22,6 +22,7 @@ import {
   terrariumHost,
   type Sandbox
 } from "./sandbox";
+import { call, makeInbox } from "./spec/groups";
 import { GROUP_CONSOLE_URL, WORKER } from "./worker-host";
 
 /** A 1×1 PNG, a picture a browser draws. */
@@ -407,6 +408,48 @@ describe("the methods the reference's console asks, beyond the spec's", () => {
     }
   });
 
+  it("finds a person by their handle for someone signed in, as the console finds whom to invite, and has no stranger send it to ask anyone", async () => {
+    const lxm = "com.atproto.identity.resolveHandle";
+    const resolve = async (
+      handle: string,
+      headers: Record<string, string> = {}
+    ): Promise<{ status: number; body: unknown }> => {
+      const response = await sandbox.fetch(
+        `/xrpc/${lxm}?${new URLSearchParams({ handle }).toString()}`,
+        { headers }
+      );
+
+      return { status: response.status, body: await response.json() };
+    };
+    const signedIn = {
+      authorization: `Bearer ${await serviceAuth(sandbox, alice, lxm)}`
+    };
+    const asked: string[] = [];
+
+    sandbox.intercept = (request) => {
+      asked.push(request.url);
+
+      return undefined;
+    };
+
+    try {
+      await expect(resolve(bob.handle)).resolves.toMatchObject(
+        refusal("HandleNotFound")
+      );
+      expect(asked).toEqual([]);
+    } finally {
+      sandbox.intercept = undefined;
+    }
+
+    await expect(resolve(bob.handle.toUpperCase(), signedIn)).resolves.toEqual({
+      status: 200,
+      body: { did: bob.did }
+    });
+    await expect(
+      resolve("nobody.example.test", signedIn)
+    ).resolves.toMatchObject(refusal("HandleNotFound"));
+  });
+
   it("names someone to whoever is signed in: themselves, or a member of a group here, and nobody else", async () => {
     await expect(
       ask(alice, "org.atgrp.internal.getActor", {
@@ -503,6 +546,46 @@ describe.skipIf(CONSOLE_BUILD === undefined)(
       } finally {
         await context.close();
       }
+    }, 120_000);
+
+    it("invites someone by their handle, whose PDS is elsewhere, from the group's page", async () => {
+      const erin = await terrarium.createAccount({ name: "erin" });
+      const host = terrariumHost(terrarium, { alice, erin }, "groups");
+
+      await expect(makeInbox(host, erin)).resolves.toMatchObject({
+        status: 200
+      });
+
+      const context = await browser.newContext();
+
+      await route(context, terrarium, { unowned: "refuse" });
+
+      try {
+        const page = await context.newPage();
+
+        await signInToConsole(
+          page,
+          GROUP_CONSOLE_URL,
+          alice,
+          `/g/${club.handle}`
+        );
+        await page.getByRole("button", { name: "Invite someone" }).click();
+        await page.locator('#invite input[name="handle"]').fill(erin.handle);
+        await page
+          .locator("#invite")
+          .getByRole("button", { name: "Send invite" })
+          .click();
+        await page.getByText("Invites waiting").waitFor();
+        await page.getByText(erin.handle).first().waitFor();
+      } finally {
+        await context.close();
+      }
+
+      await expect(
+        call(host, erin, "org.atgrp.internal.getActorInvites")
+      ).resolves.toMatchObject({
+        body: { invites: [{ group: { did: club.did } }] }
+      });
     }, 120_000);
 
     it("keeps a group's avatar when an admin saves its profile there, and draws it", async () => {

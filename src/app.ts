@@ -70,11 +70,13 @@ import {
   signPlcOperation,
   submitPlcOperation
 } from "./migration";
+import { resolveHandle } from "./did-resolver";
 import { RESEAL, resealGroupKeys } from "./group-keys";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
 import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
 import {
+  caller,
   cancelJoinRequest,
   denyJoinRequest,
   declineInvite,
@@ -132,6 +134,7 @@ import {
   param,
   repoNotFound
 } from "./xrpc";
+import { nestsWithin } from "./core/json";
 import { invalid, XrpcError } from "./core/xrpc-error";
 
 type Ctx = Context<{ Bindings: Env }>;
@@ -221,7 +224,9 @@ const queries: Readonly<Record<string, Method>> = {
       contact: {}
     }),
 
-  "com.atproto.identity.resolveHandle": async (c) => {
+  // A group's here, to anyone; anyone else's to someone signed in, as the reference answers it: the host asks the handle's own server, which no stranger may send it to.
+  "com.atproto.identity.resolveHandle": async (c, config) => {
+    const lxm = "com.atproto.identity.resolveHandle";
     const handle = param(
       new URL(c.req.url).searchParams,
       "handle"
@@ -229,7 +234,16 @@ const queries: Readonly<Record<string, Method>> = {
     const found = await hostObject(c.env).find(handle);
 
     // A group taken down or switched off is no handle's, as a PDS resolves none of an account that is not active.
-    if (found?.handle !== handle || found.status !== "active") {
+    const did =
+      found?.handle === handle
+        ? found.status === "active"
+          ? found.did
+          : undefined
+        : (await caller(asking(c, config), lxm)) === undefined
+          ? undefined
+          : await resolveHandle(handle);
+
+    if (did === undefined) {
       throw new XrpcError(
         400,
         "HandleNotFound",
@@ -237,7 +251,7 @@ const queries: Readonly<Record<string, Method>> = {
       );
     }
 
-    return c.json({ did: found.did });
+    return c.json({ did });
   },
 
   "com.atproto.repo.describeRepo": async (c, config) => {
@@ -476,9 +490,9 @@ const queries: Readonly<Record<string, Method>> = {
       queryOf(c, "com.atproto.space.getRepo")
     ),
 
-  // The group's files in a space, to a session acting as it: a space credential's listing of them is not answered yet.
+  // The group's files in a space, to a space credential, or to a session acting as it.
   "com.atproto.space.listBlobs": async (c, config) =>
-    ownSpaceRead(
+    (bySession(c.req.raw.headers) ? ownSpaceRead : spaceRead)(
       c.env,
       config,
       c.req.raw.headers,
@@ -777,6 +791,9 @@ const queries: Readonly<Record<string, Method>> = {
     )
 };
 
+/** How deep a JSON input's lists and objects may nest, as the reference host's JSON reader has it. */
+const NESTED_AT_MOST = 127;
+
 /** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
 const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
   const bytes = await c.req.arrayBuffer();
@@ -791,11 +808,22 @@ const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
     );
   }
 
+  let value: unknown;
+
   try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    value = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw invalid("the input is not JSON");
   }
+
+  // Deeper, and reading it over again, as each step from here to a record's bytes does, would run out of stack.
+  if (!nestsWithin(value, NESTED_AT_MOST)) {
+    throw invalid(
+      `the input nests deeper than ${String(NESTED_AT_MOST)} lists and objects`
+    );
+  }
+
+  return value;
 };
 
 /** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */

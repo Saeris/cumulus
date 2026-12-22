@@ -63,13 +63,7 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
   "migration.import-repo-mismatch":
     "as migration.import-repo: asks with the active group's session",
   "sync.listrecords-descending-default":
-    "a should, citing the reference PDS's order alone: listRecords's lexicon says none, and this host lists in key order, ascending, a cursor being the last record's path",
-
-  // This host answers otherwise than the spaces beta asks, each a gap docs/conformance.md names or one found here, not fixed yet.
-  "credential.unhosted-repo-not-found":
-    "com.atproto.space.listBlobs isn't answered to a space credential yet (docs/conformance.md), so it is refused 401 where the other six reads answer RepoNotFound",
-  "credential.deleted-space":
-    "a deleted space with a bad delegation token is answered InvalidDelegationToken: the Worker verifies the token before the group's object says the space is gone, where atproto's PDS answers SpaceDeleted before reading the token"
+    "a should, citing the reference PDS's order alone: listRecords's lexicon says none, and this host lists in key order, ascending, a cursor being the last record's path"
 };
 
 describe("atproto spaces conformance, on a group's spaces", () => {

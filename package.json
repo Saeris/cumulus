@@ -23,6 +23,7 @@
     "@atcute/multibase": "^1.2.5",
     "@atcute/space": "^0.1.0",
     "@atcute/space-client": "^0.1.0",
+    "@atcute/star": "^0.2.1",
     "@atcute/tid": "^1.1.4",
     "@atcute/uint8array": "^1.2.1",
     "@atproto/oauth-scopes": "^0.6.0",

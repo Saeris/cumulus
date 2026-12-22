@@ -1,7 +1,7 @@
 /**
  * The group as its spaces' authority and as the repo host of its own repo in each, as the reference group host answers it (`space_api.rs`, `authority_api.rs`, `group_spaces.rs`):
  *
- * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `getBlob`, a file the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request; and `getRecord`, `listRecords`, `getLatestCommit` and `listRepoOps` for a session acting as the group, of its own repo in a space it reads, as a PDS answers its account's own session there, with a MAC only if one is asked (the reference's from v0.14.0, `space_api.rs` `asked`).
+ * - Reads (`com.atproto.space.getRecord`, `listRecords`, `getRepo`, `getLatestCommit`, `listRepoOps`, and `listBlobs` and `getBlob`, the files the group's records there reference) for whoever holds a space credential the group issued, the request signed with the key it is bound to, each answer that vouches for a record or a commit MAC'd under a secret agreed with the group's `#atproto_kem` key for that request; and `getRecord`, `listRecords`, `getLatestCommit` and `listRepoOps` for a session acting as the group, of its own repo in a space it reads, as a PDS answers its account's own session there, with a MAC only if one is asked (the reference's from v0.14.0, `space_api.rs` `asked`).
  * - `authorizeSpaceSync`, which gives such a credential; `listWriters`, the writer set, to a credential for the authority; and, to a session as the group, `getDelegationToken` (a delegation the group signs, to buy a credential as any reader does) and `getSpace`.
  *
  * The credential is checked here, in the Worker; whether it has been revoked since is the group's object's to say, as it answers. A space's authority elsewhere, such as an invitee's PDS, says which of the credentials it issued are revoked (`notifyCredentialsRevoked`), as atproto's PDS takes word of it, so the group's repo there reads to none of them again.
@@ -331,18 +331,20 @@ const asked = async (
   return { space, group: repo, reader: { kind: "credential", jti } };
 };
 
-/** `reader`'s credential: `getRepo` and `getBlob` by a session are `ownSpaceRead`'s, which `app.ts` routes them to, so a session here is a mistake of the host's. */
+/** `reader`'s credential: `getRepo`, `listBlobs` and `getBlob` by a session are `ownSpaceRead`'s, which `app.ts` routes them to, so a session here is a mistake of the host's. */
 const credentialReader = (
   reader: SpaceReader
 ): Extract<SpaceReader, { kind: "credential" }> => {
   if (reader.kind !== "credential") {
-    throw new Error("a session's getRepo and getBlob are ownSpaceRead's");
+    throw new Error(
+      "a session's getRepo, listBlobs and getBlob are ownSpaceRead's"
+    );
   }
 
   return reader;
 };
 
-/** One of the reads of the group's repo in a space, `nsid`, with its parameters as its lexicon read them: by a space credential, or, but for `getRepo` and `getBlob` (`ownSpaceRead`), by a session acting as the group. */
+/** One of the reads of the group's repo in a space, `nsid`, with its parameters as its lexicon read them: by a space credential, or, but for `getRepo`, `listBlobs` and `getBlob` (`ownSpaceRead`), by a session acting as the group. */
 export const spaceRead = async (
   env: Env,
   config: Config,
@@ -433,6 +435,25 @@ export const spaceRead = async (
           mac
         },
         mac === undefined ? undefined : COMMIT_MAC_PROFILE
+      );
+    }
+    case "com.atproto.space.listBlobs": {
+      const most = limit(500);
+      const cids = await answered(
+        object.spaceBlobs({
+          space,
+          jti: credentialReader(reader).jti,
+          cursor: text("cursor") ?? "",
+          limit: most
+        })
+      );
+
+      return privately(
+        Response.json({
+          cids,
+          ...(cids.length === most && { cursor: cids.at(-1) })
+        }),
+        {}
       );
     }
     case "com.atproto.space.getBlob": {
@@ -623,9 +644,7 @@ export const authorizeSpaceSync = async (
     throw new XrpcError(400, "SpaceNotFound", "space not found");
   }
 
-  let delegation:
-    | { iss: string; sub: string; jti: string; exp: number }
-    | undefined;
+  let delegation: Parameters<GroupDO["authorizeSync"]>[0]["delegation"];
 
   if (input.delegationToken !== undefined) {
     try {
@@ -651,11 +670,11 @@ export const authorizeSpaceSync = async (
         exp: payload.exp
       };
     } catch (cause) {
-      throw new XrpcError(
-        400,
-        "InvalidDelegationToken",
-        cause instanceof Error ? cause.message : "a bad delegation token"
-      );
+      // Refused by the group's object, once it has said the group is active and the space not deleted: a syncer that missed the deletion learns of it whatever it sends, as atproto's PDS and the reference answer it.
+      delegation = {
+        refused:
+          cause instanceof Error ? cause.message : "a bad delegation token"
+      };
     }
   }
 
