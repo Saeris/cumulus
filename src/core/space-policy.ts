@@ -3,7 +3,9 @@
  *
  * Each of atproto's is kept as given, its defaults filled in and every field its lexicon does not define dropped. None grants a group's roles anything of its own: there, each role holds what its group-wide space permissions reach (`Group.policy`). A memberspace's members are kept beside it (`Spaces.putMember`).
  *
- * `com.atproto.managedspace.policy`, which asks an app each time, and a memberspace's `allowedApps`, which holds readers to the app they attest they are, are refused (`UnsupportedPolicy`): this host can't yet hold anyone to either, and a policy kept but not held to would let in those it means to keep out.
+ * A memberspace's `allowedApps` names the apps alone that may read it, by client id, whoever asks: `authorizeSpaceSync` gives a credential only to one proved by its `clientAttestation` (`src/oauth-clients.ts`).
+ *
+ * `com.atproto.managedspace.policy`, which asks an app each time, is refused (`UnsupportedPolicy`): this host can't yet hold anyone to it, and a policy kept but not held to would let in those it means to keep out.
  */
 import type { JsonValue } from "./json";
 import { POLICY } from "./rbac";
@@ -23,6 +25,8 @@ export type SpacePolicy =
       readonly kind: "member";
       readonly publicRead: boolean;
       readonly publicWrite: boolean;
+      /** The apps alone that may read it, by client id, if it names any. */
+      readonly allowedApps?: readonly string[];
       readonly publishPolicy: boolean;
       readonly publishMembers: boolean;
     };
@@ -46,16 +50,13 @@ export const normalized = (asked: unknown): SpacePolicy => {
       return { kind: "personal" };
     }
     case MEMBER: {
-      if (field(asked, "allowedApps") !== undefined) {
-        throw unsupported(
-          `this host keeps no ${MEMBER} with allowedApps: it holds no reader to the app they attest they are`
-        );
-      }
+      const apps = field(asked, "allowedApps");
 
       return {
         kind: "member",
         publicRead: flag("publicRead"),
         publicWrite: flag("publicWrite"),
+        ...(Array.isArray(apps) && { allowedApps: apps.map(String) }),
         publishPolicy: flag("publishPolicy"),
         publishMembers: flag("publishMembers")
       };
@@ -103,6 +104,9 @@ export const asJson = (policy: SpacePolicy): Record<string, JsonValue> => {
         $type: MEMBER,
         publicRead: policy.publicRead,
         publicWrite: policy.publicWrite,
+        ...(policy.allowedApps !== undefined && {
+          allowedApps: [...policy.allowedApps]
+        }),
         publishPolicy: policy.publishPolicy,
         publishMembers: policy.publishMembers
       };

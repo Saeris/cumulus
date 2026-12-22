@@ -22,6 +22,7 @@
     "@atcute/mst": "^1.1.1",
     "@atcute/multibase": "^1.2.5",
     "@atcute/space": "^0.1.0",
+    "@atcute/space-client": "^0.1.0",
     "@atcute/star": "^0.2.1",
     "@atcute/tid": "^1.1.4",
     "@atcute/uint8array": "^1.2.1",
@@ -33,7 +34,6 @@
   },
   "devDependencies": {
     "@atcute/repo": "^2.0.0",
-    "@atcute/space-client": "^0.1.0",
     "@atproto/crypto": "^0.5.9",
     "@atproto/lex": "^0.8.0",
     "@atproto/lex-schema": "^0.4.0",

@@ -32,8 +32,10 @@ import {
 import { blobKey, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
+import type { GroupDO } from "./group-do";
 import { checkInput } from "./lexicons";
 import { bySession } from "./migration";
+import { attestedClient } from "./oauth-clients";
 import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./core/rbac";
 import { acting } from "./resource";
@@ -578,7 +580,7 @@ const TOKEN_AT_MOST = 512;
 const DELEGATION_AT_MOST_S = 3600;
 
 /**
- * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, lasting an hour at most, and for this space), or to anyone, without one, for a space anyone may read; with `notify`, the endpoint registered.
+ * A space credential for `credentialKey`, a P-256 key of the caller's: to the user a `delegationToken` names (signed by them, for this space's authority as a space host, lasting an hour at most, and for this space), or to anyone, without one, for a space anyone may read; under a memberspace naming the apps that may read it, only to one of those, proved by its `clientAttestation`; with `notify`, the endpoint registered. An empty attestation is as none, as the reference PDS reads one.
  */
 export const authorizeSpaceSync = async (
   env: Env,
@@ -594,6 +596,7 @@ export const authorizeSpaceSync = async (
     space: string;
     credentialKey: string;
     delegationToken?: string;
+    clientAttestation?: string;
     notify?: { endpoint: string; token: string };
   };
   const at = spaceAt(input.space);
@@ -656,11 +659,31 @@ export const authorizeSpaceSync = async (
     }
   }
 
+  // One that does not verify is refused by the group's object, once it has spent the delegation token, as the reference has it.
+  let attested: Parameters<GroupDO["authorizeSync"]>[0]["attested"];
+
+  if (input.clientAttestation !== undefined && input.clientAttestation !== "") {
+    try {
+      attested = await attestedClient(
+        input.clientAttestation,
+        spaceHostAud(asDid(at.authority)),
+        Date.now()
+      );
+    } catch (cause) {
+      if (!(cause instanceof XrpcError)) {
+        throw cause;
+      }
+
+      attested = { refused: cause.message };
+    }
+  }
+
   return answered(
     groupObject(env, at.authority).authorizeSync({
       space: input.space,
       credentialKey: input.credentialKey,
       delegation,
+      attested,
       notify: input.notify
     })
   );
