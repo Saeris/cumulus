@@ -54,7 +54,7 @@ node scripts/group-keys.ts https://groups.example.com --check
 
 Each key-encryption key is named by an id made from it, which gives nothing of it away; `unsealed` is a key stored as it is. `done` is true, and the command exits 0, when every group's keys opened and are stored as the settings say. `failed` names each group whose keys didn't, and why; nothing of theirs is changed. It may be stopped at any point and run again.
 
-It asks `gg.saeris.cumulus.resealGroupKeys`, a page of groups to a call ([What the host answers](./api.md#running-the-host)).
+It asks `test.cumulus.resealGroupKeys`, a page of groups to a call ([What the host answers](./api.md#running-the-host)). Its name is under the reserved `.test` namespace because the domain that will own this host's own lexicons has not been chosen, so the name will change.
 
 ## Turning it on
 

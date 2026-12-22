@@ -1,5 +1,5 @@
 /**
- * Storing every group's private keys as the host's settings say now, for one of its operators (`gg.saeris.cumulus.resealGroupKeys`, a method of this host's own, as the reference seals no key): after its key-encryption key is set, changed or turned off, so that nothing is left under the one before, and an operator knows it before taking that one away. docs/keys.md is how it is used.
+ * Storing every group's private keys as the host's settings say now, for one of its operators (`test.cumulus.resealGroupKeys`, a method of this host's own, as the reference seals no key): after its key-encryption key is set, changed or turned off, so that nothing is left under the one before, and an operator knows it before taking that one away. docs/keys.md is how it is used.
  *
  * A page of groups at a time, in DID order, each group's keys stored again by its own object, in one step or not at all. So it may be stopped anywhere and asked again, from its last cursor or from the start, and does over nothing already done.
  */
@@ -9,7 +9,7 @@ import type { Asking } from "./membership";
 import { groupObject, hostObject } from "./objects";
 import { keyId, storing } from "./sealed-keys";
 
-export const RESEAL = "gg.saeris.cumulus.resealGroupKeys";
+export const RESEAL = "test.cumulus.resealGroupKeys";
 
 /** What a page found: how the host stores keys now, and how those groups' are stored after it. */
 export interface Resealed {

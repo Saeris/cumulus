@@ -12,7 +12,7 @@ import { readRecord } from "./spec/readers";
  */
 
 const ENTRY = "src/__tests__/stored-keys-host.ts";
-const RESEAL = "gg.saeris.cumulus.resealGroupKeys";
+const RESEAL = "test.cumulus.resealGroupKeys";
 const OLD = "a1".repeat(32);
 const NEW = "b2".repeat(32);
 const OTHER = "c3".repeat(32);

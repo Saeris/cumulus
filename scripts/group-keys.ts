@@ -1,13 +1,13 @@
 /**
- * Stores every group's private keys on a host as its settings say now, or only says how they are stored (`--check`), page by page until there are no more (`gg.saeris.cumulus.resealGroupKeys`), and says whether the previous key-encryption key is still needed. docs/keys.md says when it is run.
+ * Stores every group's private keys on a host as its settings say now, or only says how they are stored (`--check`), page by page until there are no more (`test.cumulus.resealGroupKeys`), and says whether the previous key-encryption key is still needed. docs/keys.md says when it is run.
  *
  *     OPERATOR_PDS=https://pds.example OPERATOR=me.example OPERATOR_PASSWORD=… node scripts/group-keys.ts https://groups.example [--check]
  *
  * Run by one of the host's operators (`HOST_ADMINS`), who signs in at their own PDS (an app password will do), which signs them service auth for this one method. It may be stopped and run again: what is done stays done. It exits 1 unless every group's keys were read and are stored as the host's settings say.
  */
-const RESEAL = "gg.saeris.cumulus.resealGroupKeys";
+const RESEAL = "test.cumulus.resealGroupKeys";
 
-/** A page, as the method answers it: its lexicon is `lexicons/gg/saeris/cumulus/resealGroupKeys.json`. */
+/** A page, as the method answers it: its lexicon is `lexicons/test/cumulus/resealGroupKeys.json`. */
 interface Page {
   readonly storing: string;
   readonly previous?: string;

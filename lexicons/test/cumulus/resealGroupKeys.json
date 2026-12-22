@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "gg.saeris.cumulus.resealGroupKeys",
+  "id": "test.cumulus.resealGroupKeys",
   "defs": {
     "main": {
       "type": "procedure",
