@@ -123,6 +123,7 @@ import {
   notifyCredentialsRevoked,
   spaceRead
 } from "./space-reads";
+import { listSpaceRecords } from "./space-records";
 import {
   checkEncoding,
   failure,
@@ -659,6 +660,14 @@ const queries: Readonly<Record<string, Method>> = {
       await listInvites(
         asking(c, config),
         queryOf(c, "org.atgrp.internal.listInvites")
+      )
+    ),
+
+  "org.atgrp.internal.listSpaceRecords": async (c, config) =>
+    c.json(
+      await listSpaceRecords(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listSpaceRecords")
       )
     ),
 
