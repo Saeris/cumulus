@@ -308,13 +308,12 @@ describe("a group's spaces under atproto's own policies", () => {
       ).body["policy"]
     ).toEqual({ $type: PERSONAL });
 
-    // A managing app it would never ask, and apps it would never hold a reader to, would let in those the policy keeps out: refused, as is a policy of no kind it knows.
+    // A managing app it would never ask would let in those the policy keeps out: refused, as is a policy of no kind it knows.
     for (const policy of [
       {
         $type: "com.atproto.managedspace.policy",
         managingApp: "did:web:app.example#app"
       },
-      { $type: MEMBER, allowedApps: ["https://app.example/client.json"] },
       { $type: "com.example.policy" }
     ]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn

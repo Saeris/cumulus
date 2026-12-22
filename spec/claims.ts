@@ -314,7 +314,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("configuration-spaces.spec.ts"),
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). It still holds as written of every space made under `org.atgrp.policy`; a group's `createSpace` now also takes one of the baseline policies."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). It still holds as written of every space made under `org.atgrp.policy`; a group's `createSpace` now also takes one of the baseline policies."
   },
   {
     id: "spaces.meta-members-undeletable",
@@ -331,7 +331,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("configuration-spaces.spec.ts"),
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). A space under a baseline policy is in no index, as the reference has it, as an unlisted one under `org.atgrp.policy` is in none: `getGroup` shows it to those whose roles reach it, without a policy, as that view's lexicon describes `org.atgrp.policy` alone."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). A space under a baseline policy is in no index, as the reference has it, as an unlisted one under `org.atgrp.policy` is in none: `getGroup` shows it to those whose roles reach it, without a policy, as that view's lexicon describes `org.atgrp.policy` alone."
   },
   {
     id: "spaces.index-maintained",
@@ -536,7 +536,7 @@ export const claims: readonly Claim[] = [
       "the spec's authors saying whether a group may keep a space under one of atproto's baseline policies, as the reference host does from v0.14.0 and apps built for accounts' spaces ask of a group (a finding for them), or cumulus refusing those policies again"
     ),
     fails:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). Such a space has no `org.atgrp.policy`, so this sentence no longer holds of every space in a group, as the addition contradicts it: it holds of the meta and members spaces, which `updateSpace` keeps under `org.atgrp.policy` alone, and of every space made under it, as src/__tests__/space-policies.spec.ts shows; it holds of none an admin makes under a baseline policy."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). Such a space has no `org.atgrp.policy`, so this sentence no longer holds of every space in a group, as the addition contradicts it: it holds of the meta and members spaces, which `updateSpace` keeps under `org.atgrp.policy` alone, and of every space made under it, as src/__tests__/space-policies.spec.ts shows; it holds of none an admin makes under a baseline policy."
   },
   {
     id: "roles.policy-grants",
@@ -615,7 +615,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("roles-and-access.spec.ts"),
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`. Under a baseline policy roles grant no `write` there and never prune its writer set: the policy's member list and `publicWrite` say who is in it, accounts outside the group among them, and their records sync to its readers (src/__tests__/space-policies.spec.ts)."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`. Under a baseline policy roles grant no `write` there and never prune its writer set: the policy's member list and `publicWrite` say who is in it, accounts outside the group among them, and their records sync to its readers (src/__tests__/space-policies.spec.ts)."
   },
   {
     id: "roles.public-is-not-open-writing",
@@ -624,7 +624,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("roles-and-access.spec.ts"),
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`, and of `publicRead` under a memberspace; what lets non-members' records in there is `publicWrite`, which the group's own policy hasn't."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`, and of `publicRead` under a memberspace; what lets non-members' records in there is `publicWrite`, which the group's own policy hasn't."
   },
   {
     id: "roles.losing-write",
@@ -1068,7 +1068,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("moderation.spec.ts"),
     differs:
-      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus has no such index and serves no member's record or a space's files, so it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
+      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus does so in listSpaceRecords and /img, and answers no getSpaceBlob; beside that it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
   },
   {
     id: "moderation.history",
@@ -1280,7 +1280,7 @@ export const claims: readonly Claim[] = [
       "| `org.atgrp.inbox` | `self` | Hosted by each **user**, not by groups. Where invites arrive. |",
     binds: "pds",
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). So a group keeps inboxes of its own, each of an app's own type. Neither host refuses a group a space of this type, which this row gives users alone: a finding for the spec's authors, whether a host should. Invites go to people's inboxes as before, and a group still writes nothing but invites in an `org.atgrp.inbox`."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). So a group keeps inboxes of its own, each of an app's own type. Neither host refuses a group a space of this type, which this row gives users alone: a finding for the spec's authors, whether a host should. Invites go to people's inboxes as before, and a group still writes nothing but invites in an `org.atgrp.inbox`."
   },
 
   // ── At a glance: record types ───────────────────────────────────────
@@ -1386,7 +1386,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("at-a-glance.spec.ts"),
     differs:
-      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace and a memberspace's `allowedApps` (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`, whose policy is always published. A space under a baseline policy publishes its policy here only if it says `publishPolicy`, as atproto's PDS has it, and this record then holds that baseline policy, not an `org.atgrp.policy`."
+      "The reference host, from v0.14.0, also keeps a group's spaces under atproto's baseline policies (`com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`), as an account's PDS keeps them, so that a group keeps an inbox under a memberspace with `publicWrite` that accounts outside it write in; cumulus does too, but for the managedspace (src/core/space-policy.ts). It holds as written of every space under `org.atgrp.policy`, whose policy is always published. A space under a baseline policy publishes its policy here only if it says `publishPolicy`, as atproto's PDS has it, and this record then holds that baseline policy, not an `org.atgrp.policy`."
   },
   {
     id: "glance.record-label",

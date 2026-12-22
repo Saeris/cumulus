@@ -4,10 +4,12 @@
  * Unlike the reference, no client's metadata is kept between requests: each is read again when asked.
  */
 import { fromBase64Url } from "@atcute/multibase";
+import { CLIENT_ATTESTATION_TYP } from "@atcute/space/token";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import type { ClientAuth } from "./grants";
 import { DpopError, keyOf } from "./dpop";
 import type { Spend } from "./requests";
+import { XrpcError } from "./core/xrpc-error";
 
 /** The atproto loopback client's id, before its query. */
 const LOOPBACK = "http://localhost";
@@ -336,6 +338,72 @@ const signedBy = async (
   return undefined;
 };
 
+/** The keys `client`'s metadata lists, or the key set at its `jwks_uri`. */
+const keysOf = async (client: Client): Promise<Record<string, unknown>> => {
+  const inline = client.metadata["jwks"];
+
+  return typeof inline === "object" && inline !== null
+    ? Object.fromEntries(Object.entries(inline))
+    : fetchJson(String(client.metadata["jwks_uri"]), "the client's keys");
+};
+
+/** How far ahead a client attestation's `exp` may be, in seconds, as the reference group host takes one, so a spent one is kept that long at most. */
+const ATTESTATION_AT_MOST_S = 3600;
+
+/** A client attestation refused, as the spaces' lexicons name it. */
+export const unattested = (why: string): XrpcError =>
+  new XrpcError(400, "InvalidClientAttestation", why);
+
+/** An app a client attestation proves is asking, by its client id, and what is to be spent so the attestation is taken once. */
+export interface Attested {
+  readonly client: string;
+  readonly jti: string;
+  readonly until: number;
+}
+
+/**
+ * The app `attestation` proves is asking, for a space whose host is `audience` (`<did>#atproto_pds`), as the reference group host (`attested`) and atproto's PDS check a `clientAttestation`: the client's own, typed as one and for this space's host, lapsing within the hour, signed by a key its metadata lists. Any other is `InvalidClientAttestation`. Whether it was used before is asked where it is spent.
+ */
+export const attestedClient = async (
+  attestation: string,
+  audience: string,
+  now: number
+): Promise<Attested> => {
+  try {
+    const parts = attestation.split(".");
+    const header = jsonPart(parts[0] ?? "");
+    const { iss, sub, aud, jti, exp } = jsonPart(parts[1] ?? "");
+    const secs = Math.floor(now / 1000);
+
+    if (
+      parts.length !== 3 ||
+      header["typ"] !== CLIENT_ATTESTATION_TYP ||
+      typeof iss !== "string" ||
+      sub !== iss ||
+      aud !== audience ||
+      typeof jti !== "string" ||
+      jti === "" ||
+      typeof exp !== "number" ||
+      exp <= secs ||
+      exp > secs + ATTESTATION_AT_MOST_S
+    ) {
+      throw unattested(
+        "not an attestation of a client's, lasting, for this space's host"
+      );
+    }
+
+    const keys = await keysOf(await clientOf(iss));
+
+    if ((await signedBy(keys, header["kid"], attestation)) === undefined) {
+      throw unattested("no key of the client signed it");
+    }
+
+    return { client: iss, jti, until: exp * 1000 };
+  } catch (cause) {
+    throw cause instanceof OAuthError ? unattested(cause.message) : cause;
+  }
+};
+
 /**
  * How `client` authenticates on a request whose form is `form`, to this host at `issuer`: as itself alone, if public; with an assertion signed by one of its keys, for this host, if confidential. Answers how, and the assertion's `jti` to spend, which the caller spends where the request is kept.
  */
@@ -370,15 +438,7 @@ export const authenticateClient = async (
 
   const header = jsonPart(parts[0] ?? "");
   const claims = jsonPart(parts[1] ?? "");
-  const inline = client.metadata["jwks"];
-  const keys =
-    typeof inline === "object" && inline !== null
-      ? Object.fromEntries(Object.entries(inline))
-      : await fetchJson(
-          String(client.metadata["jwks_uri"]),
-          "the client's keys"
-        );
-  const jkt = await signedBy(keys, header["kid"], assertion);
+  const jkt = await signedBy(await keysOf(client), header["kid"], assertion);
 
   if (jkt === undefined) {
     throw invalidClient("no key of the client signed this");
