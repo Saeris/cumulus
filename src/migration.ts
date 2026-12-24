@@ -109,8 +109,17 @@ export const getServiceAuth = async (
     );
   }
 
-  if (!isDid(aud.split("#")[0] ?? "")) {
+  const [did = "", service, ...more] = aud.split("#");
+
+  if (!isDid(did) || service === "" || more.length > 0) {
     throw invalid("aud must be a valid atproto DID or did#serviceId reference");
+  }
+
+  // The group's word is for others to take: to this host or to itself, whoever holds it would be the group with no session to end.
+  if (did === config.serviceDid || did === token.group) {
+    throw invalid(
+      "service auth requires an audience outside this host and group"
+    );
   }
 
   if (typeof exp === "number") {

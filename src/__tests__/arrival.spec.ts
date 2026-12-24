@@ -543,18 +543,17 @@ describe("a group arriving here from another host", () => {
       body: { error: "BadJwtAudience" }
     });
 
-    // A group here already is not taken in again.
+    // A group here already is not taken in again: its word signed by its own object, as this host gives no session any for itself.
     const home = await makeGroup(sandbox, "alice", "home");
-    const own = await groupSession(sandbox, alice, home.did, MOVING);
-    const auth = await sessionGet(
-      sandbox,
-      own,
-      "com.atproto.server.getServiceAuth",
-      { aud: sandbox.did, lxm: CREATE_ACCOUNT }
+    const auth = await sandbox.call<{ value: string }>(
+      "GROUP",
+      home.did,
+      "serviceAuth",
+      { member: alice.did, aud: sandbox.did, lxm: CREATE_ACCOUNT }
     );
 
     await expect(
-      creating((await auth.json<{ token: string }>()).token, {
+      creating(auth.value, {
         handle: "home2.cumulus.test",
         did: home.did
       })
