@@ -148,16 +148,19 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Whether this host is set to hold one group (`SINGLE_GROUP`) and holds it already: a group its registry still counts, which is any not deleted, as its handle stays held (one switched off, taken down, moved away or still arriving among them); with `making`, a group being made, its handle reserved, as well. Never, on a host set to hold as many as come.
+   * Whether this host is set to hold one group (`SINGLE_GROUP`) and holds it already: a group its registry still counts, which is any not deleted, as its handle stays held (one switched off, taken down, moved away or still arriving among them), but for the one at `besides`; with `making`, a group being made, its handle reserved, as well. Never, on a host set to hold as many as come.
    */
-  #full(making: boolean): boolean {
+  #full(making: boolean, besides = ""): boolean {
     if (!configFrom(this.env).singleGroup) {
       return false;
     }
 
     return (
       this.#sql
-        .exec("SELECT 1 FROM grp WHERE status != 'deleted' LIMIT 1")
+        .exec(
+          "SELECT 1 FROM grp WHERE status != 'deleted' AND did != ? LIMIT 1",
+          besides
+        )
         .toArray().length > 0 ||
       (making &&
         this.#sql
@@ -235,23 +238,25 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Registers a group arriving from another host at `did`, under `handle`, switched off and found nowhere until it is switched on here, which its `#sync` says: `HandleTaken` if another group has the handle or is being made with it, `AlreadyExists` if the group is here already, `GroupLimitReached` if this host holds its one group already, or one is being made. An arrival at `did` never switched on (a move started before and not finished) gives way to this one, its handle free again.
+   * Registers a group arriving from another host at `did`, under `handle`, switched off and found nowhere until it is switched on here, which its `#sync` says: `HandleTaken` if another group has the handle or is being made with it, `AlreadyExists` if the group is here already, `GroupLimitReached` if this host holds its one group already, or one is being made. An arrival at `did` never switched on (a move started before and not finished) gives way to this one, its handle free again: only once this one is taken, as one refused leaves the move under way its place.
    */
   arrive(
     did: string,
     handle: string
   ): "arriving" | "HandleTaken" | "AlreadyExists" | "GroupLimitReached" {
     return this.ctx.storage.transactionSync(() => {
-      this.forgetArrival(did);
-
       if (
-        this.#sql.exec("SELECT 1 FROM grp WHERE did = ?", did).toArray()
-          .length > 0
+        this.#sql
+          .exec(
+            "SELECT 1 FROM grp WHERE did = ? AND NOT (head IS NULL AND status = 'deactivated')",
+            did
+          )
+          .toArray().length > 0
       ) {
         return "AlreadyExists";
       }
 
-      if (this.#full(true)) {
+      if (this.#full(true, did)) {
         return "GroupLimitReached";
       }
 
@@ -260,14 +265,17 @@ export class HostDO extends DurableObject<Env> {
         .toArray();
 
       if (
-        this.#sql.exec("SELECT 1 FROM grp WHERE handle = ?", handle).toArray()
-          .length > 0 ||
+        this.#sql
+          .exec("SELECT 1 FROM grp WHERE handle = ? AND did != ?", handle, did)
+          .toArray().length > 0 ||
         (reserved !== undefined &&
           integer(reserved["reserved_at"]) > Date.now() - RESERVED_MS)
       ) {
         return "HandleTaken";
       }
 
+      // Forgotten here and not before: a refusal is answered, not thrown, so what was deleted before it would stay deleted.
+      this.forgetArrival(did);
       this.#sql.exec(
         "INSERT INTO grp (did, handle, status, created_at) VALUES (?, ?, 'deactivated', ?)",
         did,
@@ -443,11 +451,18 @@ export class HostDO extends DurableObject<Env> {
   }
 
   /**
-   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else, as an `invite` entry changes the index of invites. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced.
+   * Takes `did`'s outbox, in order, each entry once: one whose id is at or below the last held from `did` is held already, and skipped. Each event is sequenced: a `#commit` moves the group's head as the registry has it, and an `#account` its status. A `member` entry is no event: it changes the index of members, and nothing else, as an `invite` entry changes the index of invites. Answers the last id held, for the group to forget those up to it. Each new event goes to every open socket as it is sequenced. A group the registry has no row for is refused, thrown, and nothing of it taken: its status and head would have nowhere to be kept, so its object keeps the events, says so in the log and hands them over again.
    */
   ingest(did: string, events: readonly Pending[]): number {
     const frames: Uint8Array[] = [];
     const held = this.ctx.storage.transactionSync(() => {
+      if (
+        this.#sql.exec("SELECT 1 FROM grp WHERE did = ?", did).toArray()
+          .length === 0
+      ) {
+        throw new Error(`no group here is ${did}, whose events these are`);
+      }
+
       const [row] = this.#sql
         .exec("SELECT last_id FROM delivered WHERE did = ?", did)
         .toArray();

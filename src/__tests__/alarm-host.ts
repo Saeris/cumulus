@@ -1,16 +1,131 @@
 /**
- * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
+ * The host as it deploys, but for a way to run a group's alarm when a test asks, as the runtime runs it: `alarm` is not callable over RPC, so `runAlarm` calls it; for a way to make the next call its object makes of the host's object or of R2 fail, as one that can't be reached would (`failNext`), or wait (`holdNext`); for a caller who goes away while what they asked is under way (`LEAVES`); and for a way to set up what a test can't reach over the network, a group's tables as an older version of this host kept them. A Worker entry for the tests alone (`startSandbox({ entry })`): the production code has no hook for it.
  */
+import { app } from "../app";
+import type { Env } from "../config";
 import { Credentials } from "../credentials";
 import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
 import { Moderation, type Queued } from "../moderation";
+import { hostObject } from "../objects";
 
 export { HostDO } from "../host-do";
+
+/** The header a request names a handle in, whose caller goes away once the handle is held for the group they asked for. */
+const LEAVES = "test-leaves-once-held";
+
 // oxlint-disable-next-line import/no-default-export -- a Worker's handlers are its module's default export
-export { default } from "../index";
+export default {
+  /** The host's own handler; but a request whose caller leaves is answered before it is done, and the runtime then drops what is left of it, as it may drop the work of a request whose client has gone: all but what was given to `waitUntil`. */
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const handle = request.headers.get(LEAVES);
+    const answer = app.fetch(request, env, ctx);
+
+    if (handle === null) {
+      return answer;
+    }
+
+    // oxlint-disable-next-line eslint/no-await-in-loop -- asked again until it is
+    while (!(await hostObject(env).held(handle))) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a pause between askings
+      await scheduler.wait(10);
+    }
+
+    return new Response(null, { status: 204 });
+  }
+} satisfies ExportedHandler<Env>;
+
+/** What becomes of the next call of a method: it fails, or waits until it is let go. */
+type Upset = "fails" | Promise<undefined>;
+
+/** `target`, the next call of each of its methods `upsets` names upset as it says. */
+const upsetting = <T extends object>(
+  target: T,
+  upsets: Map<string, Upset>
+): T =>
+  new Proxy(target, {
+    get: (_target, name) => {
+      const value: unknown = Reflect.get(target, name);
+
+      return typeof value === "function"
+        ? async (...args: unknown[]): Promise<unknown> => {
+            const upset = upsets.get(String(name));
+
+            upsets.delete(String(name));
+
+            if (upset === "fails") {
+              throw new Error(`${String(name)} fails, for the test`);
+            }
+
+            await upset;
+
+            return Reflect.apply(value, target, args) as unknown;
+          }
+        : value;
+    }
+  });
+
+/** The host's namespace, its object's methods upset as `upsetting` has them. */
+const upsettingHost = (
+  host: Env["HOST"],
+  upsets: Map<string, Upset>
+): Env["HOST"] =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what of a namespace a group's object asks
+  ({
+    idFromName: (name: string) => host.idFromName(name),
+    get: (id: DurableObjectId) => upsetting(host.get(id), upsets)
+  }) as unknown as Env["HOST"];
 
 export class GroupDO extends Base {
+  /** The methods whose next call from this object is upset, by name. */
+  readonly #upsets: Map<string, Upset>;
+  /** Lets go the call `holdNext` holds. */
+  #release: (() => void) | undefined;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    const upsets = new Map<string, Upset>();
+
+    super(ctx, {
+      ...env,
+      HOST: upsettingHost(env.HOST, upsets),
+      BLOBS: upsetting(env.BLOBS, upsets)
+    });
+    this.#upsets = upsets;
+  }
+
+  /** The next call this object makes of `method`, of the host's object or of R2, fails. */
+  failNext(method: "forgetArrival" | "ingest" | "delete"): void {
+    this.#upsets.set(method, "fails");
+  }
+
+  /** The next call this object makes of `method`, of R2, waits until `letGo`. */
+  holdNext(method: "delete"): void {
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    this.#upsets.set(method, promise);
+    this.#release = (): void => {
+      resolve(undefined);
+    };
+  }
+
+  letGo(): void {
+    this.#release?.();
+  }
+
+  /** The word this object owes, as it keeps it. */
+  owed(): Record<string, SqlStorageValue>[] {
+    return this.ctx.storage.sql
+      .exec(
+        "SELECT kind, target, state, attempts, next_at FROM notice ORDER BY id"
+      )
+      .toArray();
+  }
+
+  /** When the group's alarm is set for, if it is. */
+  async alarmAt(): Promise<number | null> {
+    return this.ctx.storage.getAlarm();
+  }
+
   /** The group's alarm, now: after anything running in the object that it waits on, as the runtime's would. */
   async runAlarm(): Promise<void> {
     await this.alarm();

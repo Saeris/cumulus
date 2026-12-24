@@ -180,6 +180,26 @@ describe("a DPoP proof", () => {
     ).resolves.toMatch(/ath/u);
   });
 
+  it("is to be remembered as spent for as long as it is taken, to the last millisecond, so one captured is never taken twice", async () => {
+    const { sign } = await es256();
+    const iat = Math.floor(Date.now() / 1000);
+    const proof = await sign({}, await claims({ iat }));
+    // Whole seconds are compared, so it is taken all through the 70th second after it was signed.
+    const refused = (iat + 71) * 1000;
+    const { spentUntil } = await verifyProof(proof, {
+      method: "POST",
+      url: URL,
+      rotationKey: ROTATION,
+      now: refused - 1
+    });
+
+    await expect(refusal(proof, undefined, refused)).resolves.toMatch(
+      /too old/u
+    );
+    // What is spent is forgotten once its time is reached (`Grants.spend`): not while the proof is still taken, and no later than it is refused.
+    expect(spentUntil).toBe(refused);
+  });
+
   it("is refused stale, from the future, unsigned by its key, or holding a private key", async () => {
     const { sign } = await es256();
     // Checked at the second the proofs are dated from, so a second ticking over between signing and checking moves neither edge.

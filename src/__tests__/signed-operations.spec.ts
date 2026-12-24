@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -23,6 +24,7 @@ import {
   makeGroup,
   membersOf,
   membership,
+  requestJoin,
   update,
   writeAs,
   type Group
@@ -32,7 +34,7 @@ import { WORKER } from "./worker-host";
 /**
  * A PLC operation this host signs for a group to move (`signPlcOperation`) is handed to whoever drove the move, and the directory takes it from anyone. Left unsent, it would stay good until the group's next operation: whoever holds it, the member who asked for it even after they lose the role that let them, could later point the group's identity at keys of their choosing. So the host keeps the one it handed out and withdraws it, by an operation of its own on top of the group's latest, signed by the same rotation key, which the directory never lets the handed-out one displace: a day after it was signed, once another is signed, once the group is switched on here again, and once the member it was signed for no longer holds `identity:*`. It never withdraws one the directory has taken (the group has moved, and its identity is no longer this host's), asks the directory first, and keeps trying while the directory can't be reached. Asking for signatures again and again is refused before it spends what the directory takes of a DID.
  *
- * The day passing is set up by asking the group's object to sign as if a day ago, the time the host's own call would pass it; its alarm is then run as the runtime runs it, by a test-only entry (`alarm-host.ts`), as `alarm` is not callable over RPC. Nothing is waited for.
+ * The day passing is set up by asking the group's object to sign as if a day ago, the time the host's own call would pass it; its alarm is then run as the runtime runs it, by a test-only entry (`alarm-host.ts`), as `alarm` is not callable over RPC. Nothing is waited for, but where the test is that the runtime fires it.
  */
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -165,6 +167,57 @@ describe("a PLC operation the host signed for a group", () => {
     expect(sent.status).toBe(400);
     await expect(audit(group.did)).resolves.toEqual(log);
   });
+
+  /**
+   * One alarm of the group's does all it does later, and every change sets it, to hand its events over should this object stop. Were a change to put it back, a former admin holding an operation could keep it good for as long as they liked, from any account, by asking to join every few seconds; and a busy group would do the same by itself. Here the runtime fires the alarm, as nothing else would show that it is let to.
+   */
+  it.each([
+    {
+      name: "besieged",
+      what: "a stranger asks to join it again and again",
+      change: async (group: Group): Promise<void> => {
+        await requestJoin(sandbox, bob, group.did);
+      }
+    },
+    {
+      name: "unheard",
+      what: "it is written to again and again, the host not to be reached",
+      change: async (group: Group): Promise<void> => {
+        await sandbox.call("GROUP", group.did, "failNext", "ingest");
+        await sandbox.call("GROUP", group.did, "write", [
+          {
+            action: "create",
+            collection: "com.example.note",
+            rkey: crypto.randomUUID(),
+            value: { $type: "com.example.note" }
+          }
+        ]);
+      }
+    }
+  ])(
+    "is withdrawn on its day though $what, which can't put the group's alarm off",
+    async ({ name, change }) => {
+      const group = await makeGroup(sandbox, "alice", name);
+      const due = Date.now() + 3000;
+
+      await signedAt(group, alice, await takeover(), due - DAY_MS);
+
+      let withdrawn = false;
+
+      // Changes no more than half a second apart, where each would put the alarm five seconds off.
+      while (!withdrawn && Date.now() < due + 10_000) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one change after another
+        await change(group);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one change after another
+        await sleep(500);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- looked at between changes
+        withdrawn = (await audit(group.did)).length === 2;
+      }
+
+      expect(withdrawn).toBe(true);
+    },
+    30_000
+  );
 
   it("is left alone until then: an alarm before the day passes withdraws nothing, and the operation still moves the group's identity", async () => {
     const group = await makeGroup(sandbox, "alice", "keepers");

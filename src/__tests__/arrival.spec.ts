@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   P256PrivateKeyExportable,
   Secp256k1PrivateKeyExportable
@@ -15,7 +16,8 @@ import {
   ok,
   MOVING,
   sessionGet,
-  type Hosts
+  type Hosts,
+  type Moved
 } from "./moving";
 import {
   createGroup,
@@ -156,6 +158,276 @@ describe("a group arriving here from another host", () => {
         async (answer) => answer.json()
       )
     ).resolves.toMatchObject({ active: true });
+  });
+
+  it("frees an abandoned arrival's handle though the host can't be told of it at first: the arrival is kept until it is, to be tried again", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const stray = await makeGroup(source, "alice", "unheard");
+    const handle = "unheard.cumulus.test";
+
+    await move(
+      hosts,
+      stray,
+      await groupSession(source, alice, stray.did, MOVING),
+      handle,
+      "created"
+    );
+    await sandbox.call("GROUP", stray.did, "failNext", "forgetArrival");
+    await sandbox.call("GROUP", stray.did, "lapse");
+    await sandbox.call("GROUP", stray.did, "lapsed");
+
+    // Set to look again by itself, within the minute a directory that can't be reached is given...
+    const next = await sandbox.call<number | null>(
+      "GROUP",
+      stray.did,
+      "alarmAt"
+    );
+
+    expect(next).not.toBeNull();
+    expect(next).toBeLessThanOrEqual(Date.now() + 60_000);
+
+    // ...when the handle is free: held by an arrival nothing remembers, it would be for good.
+    await sandbox.call("GROUP", stray.did, "runAlarm");
+    expect(
+      (await createGroup(sandbox, alice, { handle, displayName: "Heard" }))
+        .status
+    ).toBe(200);
+  });
+
+  /**
+   * A migration tool that asks again under another handle may be refused it. Were the first arrival's place in the registry given up by asking, its move would go on to the end, the directory naming a host that answers for no such group, and its handle open to anyone.
+   */
+  it("keeps an arrival's place when createAccount is asked again and refused, so the move under way still ends in a group found here", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const mover = await makeGroup(source, "alice", "mover");
+    const session = await groupSession(source, alice, mover.did, MOVING);
+    const moving = await move(
+      hosts,
+      mover,
+      session,
+      "mover.cumulus.test",
+      "signed"
+    );
+
+    await makeGroup(sandbox, "alice", "settled");
+    await expect(
+      answerOf(
+        await arriving(sandbox, await consent(hosts, session), CREATE_ACCOUNT, {
+          json: { handle: "settled.cumulus.test", did: mover.did }
+        })
+      )
+    ).resolves.toMatchObject({
+      status: 400,
+      body: { error: "HandleNotAvailable" }
+    });
+
+    // Its handle is still held for it...
+    await expect(
+      createGroup(sandbox, alice, {
+        handle: "mover.cumulus.test",
+        displayName: "Squatters"
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ error: "HandleTaken" });
+
+    // ...and the move it was asked in the middle of goes on.
+    ok(
+      "submitPlcOperation",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.identity.submitPlcOperation",
+          { json: { operation: moving.operation } }
+        )
+      )
+    );
+    ok(
+      "activateAccount",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.server.activateAccount",
+          { json: {} }
+        )
+      )
+    );
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", { did: mover.did }).then(
+        async (answer) => answer.json()
+      )
+    ).resolves.toMatchObject({ active: true });
+  });
+
+  /**
+   * `createAccount` again starts a move over, everything the first brought and the keys made for it forgotten. Once the directory names those keys, forgetting them would leave the group an identity nobody holds a key to: the old host's rotation key is listed no more, so no operation could repair it. A client that only tries its first request again, its service auth still good, must not be able to do that.
+   */
+  it.each([
+    {
+      name: "resent",
+      when: "once this host has sent its operation to the directory",
+      send: async (moving: Moved): Promise<void> => {
+        ok(
+          "submitPlcOperation",
+          await answerOf(
+            await arriving(
+              sandbox,
+              moving.token,
+              "com.atproto.identity.submitPlcOperation",
+              { json: { operation: moving.operation } }
+            )
+          )
+        );
+      }
+    },
+    {
+      name: "direct",
+      when: "once whoever holds its operation has sent it to the directory themselves",
+      send: async (moving: Moved, did: string): Promise<void> => {
+        const sent = await sandbox.terrarium.fetch(
+          new Request(`https://plc.directory/${did}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(moving.operation)
+          })
+        );
+
+        expect(sent.status).toBe(200);
+      }
+    }
+  ])(
+    "never starts an arrival over $when, so the keys its identity names are never lost",
+    async ({ name, send }) => {
+      const alice = sandbox.accounts["alice"]!;
+      const group = await makeGroup(source, "alice", name);
+      const session = await groupSession(source, alice, group.did, MOVING);
+      const auth = await consent(hosts, session);
+      const handle = `${name}.cumulus.test`;
+      const moving = await move(hosts, group, session, handle, "signed");
+
+      await send(moving, group.did);
+      await expect(
+        answerOf(
+          await arriving(sandbox, auth, CREATE_ACCOUNT, {
+            json: { handle, did: group.did }
+          })
+        )
+      ).resolves.toMatchObject({
+        status: 400,
+        body: { error: "AlreadyExists" }
+      });
+
+      // The move it was asked in the middle of ends as it would have.
+      ok(
+        "activateAccount",
+        await answerOf(
+          await arriving(
+            sandbox,
+            moving.token,
+            "com.atproto.server.activateAccount",
+            { json: {} }
+          )
+        )
+      );
+      await expect(
+        query(sandbox, "com.atproto.sync.getRepoStatus", {
+          did: group.did
+        }).then(async (answer) => answer.json())
+      ).resolves.toMatchObject({ active: true });
+    }
+  );
+
+  it("never starts an arrival over while the directory has its operation and has not answered, as it may take it", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const group = await makeGroup(source, "alice", "hasty");
+    const session = await groupSession(source, alice, group.did, MOVING);
+    const auth = await consent(hosts, session);
+    const handle = "hasty.cumulus.test";
+    const moving = await move(hosts, group, session, handle, "signed");
+    const sent = Promise.withResolvers<undefined>();
+    const taken = Promise.withResolvers<undefined>();
+
+    sandbox.intercept = async (request) => {
+      if (request.method === "POST" && request.url.endsWith(`/${group.did}`)) {
+        sent.resolve(undefined);
+        await taken.promise;
+      }
+
+      return undefined;
+    };
+
+    try {
+      const submitting = arriving(
+        sandbox,
+        moving.token,
+        "com.atproto.identity.submitPlcOperation",
+        { json: { operation: moving.operation } }
+      );
+
+      await sent.promise;
+
+      const again = arriving(sandbox, auth, CREATE_ACCOUNT, {
+        json: { handle, did: group.did }
+      });
+
+      // Long enough for it to be waiting on the group's object, behind the operation in flight.
+      await sleep(500);
+      taken.resolve(undefined);
+      ok("submitPlcOperation", await answerOf(await submitting));
+      await expect(answerOf(await again)).resolves.toMatchObject({
+        status: 400,
+        body: { error: "AlreadyExists" }
+      });
+    } finally {
+      taken.resolve(undefined);
+      sandbox.intercept = undefined;
+    }
+
+    ok(
+      "activateAccount",
+      await answerOf(
+        await arriving(
+          sandbox,
+          moving.token,
+          "com.atproto.server.activateAccount",
+          { json: {} }
+        )
+      )
+    );
+  });
+
+  it("starts an arrival over while the directory names its old host, what it brought before forgotten", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const group = await makeGroup(source, "alice", "again");
+    const session = await groupSession(source, alice, group.did, MOVING);
+    const first = await move(
+      hosts,
+      group,
+      session,
+      "again.cumulus.test",
+      "signed"
+    );
+
+    // Under another handle this time, all the way.
+    await move(hosts, group, session, "anew.cumulus.test", "activated");
+    await expect(
+      answerOf(
+        await arriving(
+          sandbox,
+          first.token,
+          "com.atproto.server.checkAccountStatus"
+        )
+      )
+    ).resolves.toMatchObject({ status: 401, body: { error: "InvalidToken" } });
+    // The handle it had first is free again.
+    expect(
+      (
+        await createGroup(sandbox, alice, {
+          handle: "again.cumulus.test",
+          displayName: "Again"
+        })
+      ).status
+    ).toBe(200);
   });
 
   /**

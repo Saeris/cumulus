@@ -600,6 +600,7 @@ export const uploadBlob = async (
 
   const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
 
+  await group.expectUpload(cid);
   await env.BLOBS.put(blobKey(token.group, cid), bytes, {
     httpMetadata: { contentType: mimeType }
   });
