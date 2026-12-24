@@ -6,7 +6,7 @@ import { random, sha256 } from "./dpop";
 import { groupNotFound } from "./group";
 import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./objects";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { isInbox } from "./core/invites";
 import { spaceAt } from "./core/rbac";
 import { signedIn } from "./membership";
@@ -24,10 +24,8 @@ export const getGroupAuth = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  checkInput(GET_GROUP_AUTH, body);
-
   const me = await signedIn(
     {
       env,
@@ -37,6 +35,7 @@ export const getGroupAuth = async (
     },
     GET_GROUP_AUTH
   );
+  const body = checked(GET_GROUP_AUTH, sent);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked both are there
   const { group, space } = body as { group: string; space: string };
   const found = await hostObject(env).find(group);
@@ -123,11 +122,10 @@ export const manageSpace = async (
     | "com.atproto.space.updateSpace"
     | "com.atproto.space.deleteSpace"
     | "com.atproto.space.removeWriter",
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  checkInput(nsid, body);
-
   const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
+  const body = checked(nsid, sent);
   const group = groupObject(env, token.group);
   const { member, scope, clientId } = token.grant;
   const as = { scope, clientId };

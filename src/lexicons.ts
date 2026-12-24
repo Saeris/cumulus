@@ -1,5 +1,5 @@
 /**
- * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
+ * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, a method's parameters and JSON input are checked against its lexicon once it is known who calls, before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
  */
 import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
@@ -388,6 +388,18 @@ export const checkInput = (nsid: string, input: unknown): void => {
   if (!result.success) {
     throw refusal(result.issues, "Input");
   }
+};
+
+/** What a request sent a method, read only when the method asks for it: once it knows who calls, so a call of no one's is refused for that whatever it sent, as atproto's PDS refuses one. */
+export type Sent<T = unknown> = () => T;
+
+/** The input `sent` the procedure `nsid`, as its lexicon describes it, or refused as `InvalidRequest`. */
+export const checked = (nsid: string, sent: Sent): unknown => {
+  const body = sent();
+
+  checkInput(nsid, body);
+
+  return body;
 };
 
 /** A query string's value as its parameter's declared type reads it: an integer or a boolean from its text, which the lexicon then checks. */

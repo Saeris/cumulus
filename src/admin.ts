@@ -3,7 +3,7 @@
  *
  * Only an account is taken down here. A record's content in the group's spaces is the group's own `!takedown` labels' to take out. A group is switched off (`deactivated`) by its own stewards, as it moves to another host (`src/migration.ts`), not by the host's operators; a takedown and being switched off are kept apart, so lifting one never lifts the other.
  */
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject, hostObject } from "./objects";
 import { answered } from "./xrpc";
@@ -58,12 +58,12 @@ const subjectOf = (did: string): Record<string, unknown> => ({
  */
 export const updateSubjectStatus = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
   const lxm = `${ADMIN}.updateSubjectStatus`;
 
-  checkInput(lxm, body);
   await operator(asking, lxm);
+  const body = checked(lxm, sent);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const asked = body as {
@@ -104,13 +104,13 @@ export const updateSubjectStatus = async (
 /** Takes a group down, for one of the host's operators, as `updateSubjectStatus` does, by the reference's own method: one down already stays as it was taken down. */
 export const takeDownGroup = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.internal.takeDownGroup";
 
   await operator(asking, lxm);
-  checkInput(lxm, body);
 
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, String(text(body, "group")));
   const group = groupObject(asking.env, did);
 
@@ -124,13 +124,13 @@ export const takeDownGroup = async (
 /** Brings back a group taken down, for one of the host's operators, by the reference's own method: as it was, so still switched off if it was; and one not down, left as it is. */
 export const restoreGroup = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.internal.restoreGroup";
 
   await operator(asking, lxm);
-  checkInput(lxm, body);
 
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, String(text(body, "group")));
 
   await answered(groupObject(asking.env, did).takedown(undefined));
@@ -141,9 +141,10 @@ export const restoreGroup = async (
 /** Whether a group is taken down, and switched off, for one of the host's operators. Of an account alone, as only one is taken down here. */
 export const getSubjectStatus = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Record<string, unknown>> => {
   await operator(asking, `${ADMIN}.getSubjectStatus`);
+  const params = sent();
 
   const did = params["did"];
 

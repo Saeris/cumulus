@@ -9,7 +9,7 @@ import type { Config, Env } from "./config";
 import { sha256 } from "./dpop";
 import { tokenFor } from "./grants";
 import { groupObject, hostObject } from "./objects";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupNotFound } from "./group";
 import { caller, signedIn, type Asking } from "./membership";
 import { consoleOthers } from "./console";
@@ -162,10 +162,11 @@ const spaces = async (
  */
 export const getAuthorization = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Record<string, unknown>> => {
   const { env, config } = asking;
   const me = await signedIn(asking, `${INTERNAL}.getAuthorization`);
+  const params = sent();
   const request = await pending(env, String(params["requestUri"]));
   const asked = requested(request);
   const metadata = await clientOf(request.clientId, config.publicUrl).then(
@@ -213,14 +214,13 @@ export const getAuthorization = async (
  */
 export const approveAuthorization = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<{ redirectUrl: string }> => {
   const lxm = `${INTERNAL}.approveAuthorization`;
 
-  checkInput(lxm, body);
-
   const { env, config } = asking;
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked both are there
   const { requestUri, group } = body as { requestUri: string; group: string };
   const request = await pending(env, requestUri);
@@ -284,15 +284,14 @@ export const approveAuthorization = async (
 /** Declines an app's pending request: the URL to send the browser back to it with, carrying `access_denied`. */
 export const declineAuthorization = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<{ redirectUrl: string }> => {
   const lxm = `${INTERNAL}.declineAuthorization`;
-
-  checkInput(lxm, body);
 
   const { env, config } = asking;
 
   await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is there
   const { requestUri } = body as { requestUri: string };
@@ -341,10 +340,11 @@ export const getViewer = async (
  */
 export const getActor = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Record<string, unknown>> => {
   const { env, config } = asking;
   const me = await signedIn(asking, `${INTERNAL}.getActor`);
+  const params = sent();
   const actor = String(params["actor"]);
 
   if (actor !== me && (await hostObject(env).groupsOf(actor)).length === 0) {

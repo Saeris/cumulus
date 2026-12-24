@@ -2,7 +2,7 @@
  * A memberspace's member list, as a group keeps it through atproto's own methods (`com.atproto.memberspace.putMembers`, `removeMembers`, `listMembers`), by a session as the group, as the reference host has them (`memberspace.rs`): each member a DID, reading, writing, or both. Changing it takes what `updateSpace` takes; listing it, what `getSpace` takes (`Group.putMembers`, `removeMembers`, `listMembers`).
  */
 import type { Config, Env } from "./config";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupObject } from "./objects";
 import { acting } from "./resource";
 import type { SpaceMember } from "./spaces";
@@ -18,11 +18,10 @@ export const changeMembers = async (
   config: Config,
   headers: Headers,
   nsid: typeof PUT | typeof REMOVE,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
-  checkInput(nsid, body);
-
   const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
+  const body = checked(nsid, sent);
   const group = groupObject(env, token.group);
   const { member, scope, clientId } = token.grant;
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
@@ -60,9 +59,10 @@ export const listSpaceMembers = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const token = await acting(env, config, headers, "GET", `/xrpc/${LIST}`);
+  const params = sent();
 
   return answered(
     groupObject(env, token.group).listSpaceMembers(

@@ -7,7 +7,7 @@ import * as CID from "@atcute/cid";
 import * as TID from "@atcute/tid";
 import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
 import type { Config, Env } from "./config";
-import { checkInput, lexicons } from "./lexicons";
+import { checked, lexicons, type Sent } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { LABEL } from "./core/rbac";
 import type { Committed } from "./repo/engine";
@@ -81,17 +81,16 @@ const validation = (body: unknown, collections: readonly string[]): boolean => {
   return validate !== false;
 };
 
-/** The token on a request to `nsid`, once its input is as the standard's lexicon describes it and the repo it names is the group the token acts as. */
+/** The token on a request to `nsid`, and its input, once it is as the standard's lexicon describes it and the repo it names is the group the token acts as. */
 const writer = async (
   env: Env,
   config: Config,
   headers: Headers,
   nsid: string,
-  body: unknown
-): Promise<Acting> => {
-  checkInput(nsid, body);
-
+  sent: Sent
+): Promise<{ token: Acting; body: unknown }> => {
   const token = await acting(env, config, headers, "POST", `/xrpc/${nsid}`);
+  const body = checked(nsid, sent);
   const found = await hostObject(env).find(text(body, "repo"));
 
   if (found?.did !== token.group) {
@@ -102,7 +101,7 @@ const writer = async (
     );
   }
 
-  return token;
+  return { token, body };
 };
 
 /** The writes an `applyWrites` body lists, of `com.atproto.<kind>.applyWrites`. */
@@ -169,14 +168,14 @@ const result = async (
 
 // ── The group's repos in its spaces ──────────────────────────────────
 
-/** Makes `writes` in the space `body` names as the group, as `token` reaches and its member's roles now let them: the space, the group, the writes as asked (each record with its `$type`), those as made, and whether their results say how they were validated. A write of a collection only the host publishes is refused first, as a PDS refuses it before the token's scope is asked. */
+/** Makes the `writes` its input asks in the space it names as the group, as `token` reaches and its member's roles now let them: the space, the group, the writes as asked (each record with its `$type`), those as made, and whether their results say how they were validated. A write of a collection only the host publishes is refused first, as a PDS refuses it before the token's scope is asked. */
 const spaceWrites = async (
   env: Env,
   config: Config,
   headers: Headers,
   nsid: string,
-  body: unknown,
-  writes: () => Write[],
+  sent: Sent,
+  writes: (body: unknown) => Write[],
   ensure: boolean
 ): Promise<{
   space: string;
@@ -185,9 +184,9 @@ const spaceWrites = async (
   made: readonly Made[];
   validated: boolean;
 }> => {
-  const token = await writer(env, config, headers, nsid, body);
+  const { token, body } = await writer(env, config, headers, nsid, sent);
   const space = text(body, "space");
-  const given = writes();
+  const given = writes(body);
   const published = given.find((write) =>
     PUBLISHED_COLLECTIONS.includes(write.collection)
   );
@@ -229,18 +228,18 @@ const spaceUri = (
 ): string => `${space}/${group}/${collection}/${rkey}`;
 
 /** A space record's view: its URI, CID and, unless `validate` was `false`, its validation. The record is the one made, if it was made at another key than asked (an invite written while the group's other one to the same person waits is that one, answered), and the one asked otherwise. */
-const spaceRecord = async (
-  {
-    space,
-    group,
-    asked,
-    made,
-    validated
-  }: Awaited<ReturnType<typeof spaceWrites>>,
-  rkey: string
-): Promise<Record<string, unknown>> => {
+const spaceRecord = async ({
+  space,
+  group,
+  asked,
+  made,
+  validated
+}: Awaited<ReturnType<typeof spaceWrites>>): Promise<
+  Record<string, unknown>
+> => {
   const [write] = asked;
   const [first] = made;
+  const rkey = write?.rkey ?? "";
   const other =
     first !== undefined && first.action !== "delete" && first.rkey !== rkey
       ? first
@@ -257,74 +256,78 @@ const spaceRecord = async (
   };
 };
 
+/** The key a record made is asked at, or a new one. */
+const newKey = (body: unknown): string => {
+  const asked = field(body, "rkey");
+
+  return typeof asked === "string" ? asked : TID.now();
+};
+
 export const spaceCreateRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  const asked = field(body, "rkey");
-  const rkey = typeof asked === "string" ? asked : TID.now();
   const written = await spaceWrites(
     env,
     config,
     headers,
     "com.atproto.space.createRecord",
-    body,
-    () => [
+    sent,
+    (body) => [
       {
         action: "create",
         collection: text(body, "collection"),
-        rkey,
+        rkey: newKey(body),
         value: field(body, "record")
       }
     ],
     false
   );
 
-  return spaceRecord(written, rkey);
+  return spaceRecord(written);
 };
 
 export const spacePutRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  const rkey = text(body, "rkey");
   const written = await spaceWrites(
     env,
     config,
     headers,
     "com.atproto.space.putRecord",
-    body,
-    () => [
+    sent,
+    (body) => [
       {
         action: "put",
         collection: text(body, "collection"),
-        rkey,
+        rkey: text(body, "rkey"),
         value: field(body, "record")
       }
     ],
     true
   );
 
-  return spaceRecord(written, rkey);
+  return spaceRecord(written);
 };
 
 export const spaceDeleteRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   await spaceWrites(
     env,
     config,
     headers,
     "com.atproto.space.deleteRecord",
-    body,
-    () => [
+    sent,
+    (body) => [
       {
         action: "delete",
         collection: text(body, "collection"),
@@ -341,15 +344,15 @@ export const spaceApplyWrites = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
   const { space, group, asked, validated } = await spaceWrites(
     env,
     config,
     headers,
     "com.atproto.space.applyWrites",
-    body,
-    () => listed("space", body),
+    sent,
+    (body) => listed("space", body),
     false
   );
 
@@ -372,14 +375,14 @@ export const spaceClearRecords = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
-  const token = await writer(
+  const { token, body } = await writer(
     env,
     config,
     headers,
     "com.atproto.space.clearRecords",
-    body
+    sent
   );
 
   await answered(
@@ -412,21 +415,26 @@ const swaps = (
   };
 };
 
-/** Makes `writes` to the group's public repo, as `token` reaches and its member's roles now let them: the group, and the commit, if one was made. */
+/** Makes the `writes` its input asks to the group's public repo, as its token reaches and its member's roles now let them: the group, the writes as asked, and the commit, if one was made. */
 const repoWrites = async (
   env: Env,
   config: Config,
   headers: Headers,
   nsid: string,
-  body: unknown,
-  writes: Write[],
+  sent: Sent,
+  writes: (body: unknown) => Write[],
   ensure: boolean
-): Promise<{ group: string; commit?: { cid: string; rev: string } }> => {
-  const token = await writer(env, config, headers, nsid, body);
+): Promise<{
+  group: string;
+  asked: Write[];
+  commit?: { cid: string; rev: string };
+}> => {
+  const { token, body } = await writer(env, config, headers, nsid, sent);
+  const asked = writes(body);
   const committed: Committed = await answered(
     groupObject(env, token.group).writePublic(
       token.grant.member,
-      writes,
+      asked,
       { scope: token.grant.scope, clientId: token.grant.clientId, ensure },
       swaps(body)
     )
@@ -434,6 +442,7 @@ const repoWrites = async (
 
   return {
     group: token.group,
+    asked,
     ...(committed.ops.length > 0 && {
       commit: { cid: committed.cid, rev: committed.rev }
     })
@@ -443,74 +452,89 @@ const repoWrites = async (
 const repoUri = (group: string, collection: string, rkey: string): string =>
   `at://${group}/${collection}/${rkey}`;
 
+/** One write to the public repo, as its answer views it. */
+const repoRecord = async ({
+  group,
+  asked: [write],
+  commit
+}: Awaited<ReturnType<typeof repoWrites>>): Promise<
+  Record<string, unknown>
+> => {
+  if (write === undefined || write.action === "delete") {
+    throw new Error("a record's view is of one made");
+  }
+
+  return {
+    uri: repoUri(group, write.collection, write.rkey),
+    cid: await cidOf(write.collection, write.value),
+    ...(commit !== undefined && { commit }),
+    validationStatus: validationOf(write.collection)
+  };
+};
+
 export const repoCreateRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
-): Promise<Record<string, unknown>> => {
-  const collection = text(body, "collection");
-  const asked = field(body, "rkey");
-  const rkey = typeof asked === "string" ? asked : TID.now();
-  const record = field(body, "record");
-  const { group, commit } = await repoWrites(
-    env,
-    config,
-    headers,
-    "com.atproto.repo.createRecord",
-    body,
-    [{ action: "create", collection, rkey, value: record }],
-    false
+  sent: Sent
+): Promise<Record<string, unknown>> =>
+  repoRecord(
+    await repoWrites(
+      env,
+      config,
+      headers,
+      "com.atproto.repo.createRecord",
+      sent,
+      (body) => [
+        {
+          action: "create",
+          collection: text(body, "collection"),
+          rkey: newKey(body),
+          value: field(body, "record")
+        }
+      ],
+      false
+    )
   );
-
-  return {
-    uri: repoUri(group, collection, rkey),
-    cid: await cidOf(collection, record),
-    ...(commit !== undefined && { commit }),
-    validationStatus: validationOf(collection)
-  };
-};
 
 export const repoPutRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
-): Promise<Record<string, unknown>> => {
-  const collection = text(body, "collection");
-  const rkey = text(body, "rkey");
-  const record = field(body, "record");
-  const { group, commit } = await repoWrites(
-    env,
-    config,
-    headers,
-    "com.atproto.repo.putRecord",
-    body,
-    [{ action: "put", collection, rkey, value: record }],
-    true
+  sent: Sent
+): Promise<Record<string, unknown>> =>
+  repoRecord(
+    await repoWrites(
+      env,
+      config,
+      headers,
+      "com.atproto.repo.putRecord",
+      sent,
+      (body) => [
+        {
+          action: "put",
+          collection: text(body, "collection"),
+          rkey: text(body, "rkey"),
+          value: field(body, "record")
+        }
+      ],
+      true
+    )
   );
-
-  return {
-    uri: repoUri(group, collection, rkey),
-    cid: await cidOf(collection, record),
-    ...(commit !== undefined && { commit }),
-    validationStatus: validationOf(collection)
-  };
-};
 
 export const repoDeleteRecord = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
   const { commit } = await repoWrites(
     env,
     config,
     headers,
     "com.atproto.repo.deleteRecord",
-    body,
-    [
+    sent,
+    (body) => [
       {
         action: "delete",
         collection: text(body, "collection"),
@@ -527,23 +551,22 @@ export const repoApplyWrites = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  const writes = listed("repo", body);
-  const { group, commit } = await repoWrites(
+  const { group, asked, commit } = await repoWrites(
     env,
     config,
     headers,
     "com.atproto.repo.applyWrites",
-    body,
-    writes,
+    sent,
+    (body) => listed("repo", body),
     false
   );
 
   return {
     ...(commit !== undefined && { commit }),
     results: await Promise.all(
-      writes.map(async (write) =>
+      asked.map(async (write) =>
         result("repo", repoUri(group, write.collection, write.rkey), write)
       )
     )

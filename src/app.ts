@@ -78,7 +78,12 @@ import {
 import { resolveHandle } from "./did-resolver";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
-import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
+import {
+  answersNothing,
+  checkParams,
+  INPUT_AT_MOST,
+  type Sent
+} from "./lexicons";
 import {
   caller,
   cancelJoinRequest,
@@ -198,9 +203,11 @@ const asking = (c: Ctx, config: Config): Asking => ({
   headers: c.req.raw.headers
 });
 
-/** A query's parameters, as its lexicon reads and checks them. */
-const queryOf = (c: Ctx, nsid: string): Record<string, unknown> =>
-  checkParams(nsid, new URL(c.req.url).searchParams);
+/** A query's parameters, as its lexicon reads and checks them once the method asks for them. */
+const queryOf =
+  (c: Ctx, nsid: string): Sent<Record<string, unknown>> =>
+  () =>
+    checkParams(nsid, new URL(c.req.url).searchParams);
 
 const car = (bytes: Uint8Array): Response =>
   new Response(bytes, {
@@ -721,7 +728,7 @@ const queries: Readonly<Record<string, Method>> = {
 
   // The reference's own, for what this host doesn't have (`src/absent.ts`): none of each.
   "org.atgrp.internal.searchActors": (c) => {
-    queryOf(c, "org.atgrp.internal.searchActors");
+    queryOf(c, "org.atgrp.internal.searchActors")();
 
     return c.json(searchActors());
   },
@@ -798,11 +805,13 @@ const queries: Readonly<Record<string, Method>> = {
 /** How deep a JSON input's lists and objects may nest, as the reference host's JSON reader has it. */
 const NESTED_AT_MOST = 127;
 
-/** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
-const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
-  const bytes = await c.req.arrayBuffer();
-
-  checkEncoding(c.req.raw.headers, "application/json", bytes.byteLength === 0);
+/** The JSON `bytes` are, sent with `headers`, if there are no more than `most` of them. */
+const jsonOf = (
+  headers: Headers,
+  bytes: ArrayBuffer,
+  most: number
+): unknown => {
+  checkEncoding(headers, "application/json", bytes.byteLength === 0);
 
   if (bytes.byteLength > most) {
     throw new XrpcError(
@@ -828,6 +837,13 @@ const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
   }
 
   return value;
+};
+
+/** A procedure's JSON input, up to `most` bytes: the most any method reads, unless the method reads less. What is wrong with it is said once the method asks for it. */
+const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<Sent> => {
+  const bytes = await c.req.arrayBuffer();
+
+  return () => jsonOf(c.req.raw.headers, bytes, most);
 };
 
 /** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */

@@ -110,7 +110,7 @@ export const loopbackMetadata = (id: string): Record<string, unknown> => {
 const validate = (
   id: string,
   metadata: Record<string, unknown>,
-  local: boolean
+  local: boolean | undefined
 ): Record<string, unknown> => {
   const m = metadata;
 
@@ -163,6 +163,7 @@ const validate = (
   }
 
   if (
+    local !== undefined &&
     !redirects.every(
       (uri) =>
         typeof uri === "string" && isRedirect(id, kind === "native", uri, local)
@@ -255,10 +256,10 @@ const fetchJson = async (
   throw unreadable("not a JSON object");
 };
 
-/** The client `id` names, its metadata fetched and checked, or derived from the id for the loopback client. `issuer` is this host's own URL: only one at a local name itself, as in a sandbox, sends a code to another. */
+/** The client `id` names, its metadata fetched and checked, or derived from the id for the loopback client. `issuer` is this host's own URL: only one at a local name itself, as in a sandbox, sends a code to another. With none, the app asks for no code, only to be known (`attestedClient`), and where one would be sent is not judged. */
 export const clientOf = async (
   id: string,
-  issuer: string
+  issuer?: string
 ): Promise<Client> => ({
   id,
   metadata: isLoopback(id)
@@ -266,7 +267,7 @@ export const clientOf = async (
     : validate(
         id,
         await fetchJson(id, "client metadata"),
-        isLocalName(new URL(issuer).hostname)
+        issuer === undefined ? undefined : isLocalName(new URL(issuer).hostname)
       )
 });
 
@@ -389,12 +390,11 @@ export interface Attested {
 }
 
 /**
- * The app `attestation` proves is asking, for a space whose host is `audience` (`<did>#atproto_pds`), asked of this host at `issuer`, as the reference group host (`attested`) and atproto's PDS check a `clientAttestation`: the client's own, typed as one and for this space's host, lapsing within the hour, signed by a key its metadata lists. Any other is `InvalidClientAttestation`. Whether it was used before is asked where it is spent.
+ * The app `attestation` proves is asking, for a space whose host is `audience` (`<did>#atproto_pds`), as the reference group host (`attested`) and atproto's PDS check a `clientAttestation`: the client's own, typed as one and for this space's host, lapsing within the hour, signed by a key its metadata lists. Any other is `InvalidClientAttestation`. Whether it was used before is asked where it is spent.
  */
 export const attestedClient = async (
   attestation: string,
   audience: string,
-  issuer: string,
   now: number
 ): Promise<Attested> => {
   try {
@@ -420,7 +420,7 @@ export const attestedClient = async (
       );
     }
 
-    const keys = await keysOf(await clientOf(iss, issuer));
+    const keys = await keysOf(await clientOf(iss));
 
     if ((await signedBy(keys, header["kid"], attestation)) === undefined) {
       throw unattested("no key of the client signed it");

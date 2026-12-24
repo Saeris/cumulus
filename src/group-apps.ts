@@ -4,7 +4,7 @@
 import { isNsid } from "@atcute/lexicons/syntax";
 import { actorView } from "./did-resolver";
 import { isInbox } from "./core/invites";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
 import { spaceAt } from "./core/rbac";
@@ -98,9 +98,10 @@ export const spaceOf = (
  */
 export const listGroupTokens = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ sessions: unknown[]; activity: unknown[] }> => {
   const me = await signedIn(asking, `${INTERNAL}.listGroupTokens`);
+  const params = sent();
   const { did } = await groupAt(asking.env, String(params["group"]));
   const { sessions, activity } = await answered(
     groupObject(asking.env, did).groupTokens(me, ACTIVITY_SHOWN, Date.now())
@@ -154,13 +155,12 @@ export const listGroupTokens = async (
 /** Ends one grant that acts as the group, for a member who configures it, by their service auth or the console's cookie, as the reference's `revokeGroupToken` does: what it bought of the group's spaces ends with it, and the log says who ended it. `NotFound` for a grant the group has not. */
 export const revokeGroupToken = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.revokeGroupToken`;
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, String(text(body, "group")));
 
   await answered(

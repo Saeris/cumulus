@@ -4,6 +4,7 @@
  * As the reference PDS keeps them for a session with full access, which one acting as the group anywhere is (from v0.16.0): each names its `$type`, in `app.bsky`; a birth date (`personalDetailsPref`) is kept, and read back with the age the PDS works out from it (`declaredAgePref`), which is never kept itself. A call `atproto-proxy` names another service for is sent on by the reference; this host sends nothing on, so it is not answered.
  */
 import { isDatetime } from "@atcute/lexicons/syntax";
+import type { Sent } from "./lexicons";
 import type { Config, Env } from "./config";
 import { groupObject } from "./objects";
 import { acting, type Acting } from "./resource";
@@ -185,11 +186,14 @@ export const putPreferences = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<void> => {
   const token = await preferring(env, config, headers, "POST", PUT_PREFERENCES);
 
   await answered(
-    groupObject(env, token.group).putPreferences(token.grant.member, kept(body))
+    groupObject(env, token.group).putPreferences(
+      token.grant.member,
+      kept(sent())
+    )
   );
 };
