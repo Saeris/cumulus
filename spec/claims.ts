@@ -1135,7 +1135,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("moderation.spec.ts"),
     differs:
-      "The reference host gives the network no way to take a group's account down: its operators (HOST_ADMINS) read its logs and stats, and a group is switched off only by its own stewards (org.atgrp.internal.deactivateGroup). cumulus takes com.atproto.admin.updateSubjectStatus from the operators HOST_ADMINS names, by their service auth, as a PDS takes it from its own: the group's status takendown, said on the firehose, its repo, spaces and handle served to nobody and its sessions ended, until they put it back. Labels from the wider network ask nothing of the host: they are the labelers', about a DID like any other."
+      "The reference host's operators (HOST_ADMINS) take a group's account down by its own methods alone (org.atgrp.internal.takeDownGroup and restoreGroup, from v0.16.0), and its stewards may still move it to another host or delete it. cumulus takes those, and com.atproto.admin.updateSubjectStatus, from the operators HOST_ADMINS names, by their service auth, as a PDS takes it from its own, and lets nobody move it until it is put back: the group's status takendown, said on the firehose, its repo, spaces and handle served to nobody and its sessions ended, until they put it back. Labels from the wider network ask nothing of the host: they are the labelers', about a DID like any other."
   },
 
   // ── Invites ─────────────────────────────────────────────────────────

@@ -1,10 +1,10 @@
 /**
- * What the host's operators, the accounts `HOST_ADMINS` names, may do to a group's account, as a PDS's operator does to an account (`com.atproto.admin.*`): take it down and put it back (`updateSubjectStatus`), and read whether it is (`getSubjectStatus`). So the group account, like any account, stays subject to takedowns from the wider network: whoever acts for it asks the host's operators, as they would ask a PDS's. They call by their own service auth, or the console's cookie, as the reference's operators read its logs and stats (`admin.rs`); a PDS takes its admin password, or its moderation service's service auth, instead.
+ * What the host's operators, the accounts `HOST_ADMINS` names, may do to a group's account, as a PDS's operator does to an account (`com.atproto.admin.*`): take it down and put it back (`updateSubjectStatus`, or the reference's own `takeDownGroup` and `restoreGroup`, from v0.16.0), and read whether it is (`getSubjectStatus`). So the group account, like any account, stays subject to takedowns from the wider network: whoever acts for it asks the host's operators, as they would ask a PDS's. They call by their own service auth, or the console's cookie, as the reference's operators read its logs and stats (`admin.rs`); a PDS takes its admin password, or its moderation service's service auth, instead.
  *
  * Only an account is taken down here. A record's content in the group's spaces is the group's own `!takedown` labels' to take out. A group is switched off (`deactivated`) by its own stewards, as it moves to another host (`src/migration.ts`), not by the host's operators; a takedown and being switched off are kept apart, so lifting one never lifts the other.
  */
 import { checkInput } from "./lexicons";
-import { signedIn, type Asking } from "./membership";
+import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject, hostObject } from "./objects";
 import { answered } from "./xrpc";
 import { invalid, XrpcError } from "./core/xrpc-error";
@@ -99,6 +99,43 @@ export const updateSubjectStatus = async (
         );
 
   return { subject: subjectOf(did), takedown: now };
+};
+
+/** Takes a group down, for one of the host's operators, as `updateSubjectStatus` does, by the reference's own method: one down already stays as it was taken down. */
+export const takeDownGroup = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.internal.takeDownGroup";
+
+  await operator(asking, lxm);
+  checkInput(lxm, body);
+
+  const { did } = await groupAt(asking.env, String(text(body, "group")));
+  const group = groupObject(asking.env, did);
+
+  if (!(await answered(group.subjectStatus())).applied) {
+    await answered(group.takedown(new Date().toISOString()));
+  }
+
+  return {};
+};
+
+/** Brings back a group taken down, for one of the host's operators, by the reference's own method: as it was, so still switched off if it was; and one not down, left as it is. */
+export const restoreGroup = async (
+  asking: Asking,
+  body: unknown
+): Promise<Record<string, never>> => {
+  const lxm = "org.atgrp.internal.restoreGroup";
+
+  await operator(asking, lxm);
+  checkInput(lxm, body);
+
+  const { did } = await groupAt(asking.env, String(text(body, "group")));
+
+  await answered(groupObject(asking.env, did).takedown(undefined));
+
+  return {};
 };
 
 /** Whether a group is taken down, and switched off, for one of the host's operators. Of an account alone, as only one is taken down here. */

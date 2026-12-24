@@ -47,7 +47,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 **`GET org.atgrp.listJoinRequests`, `POST org.atgrp.denyJoinRequest`**. An app signed in as the group whose scope holds the method's `rpc:` permission, as the spec has it, or a member by their service auth or the console's cookie naming the group, as the reference adds; either way for a member holding `admit`, or whose roles grant the method's own `rpc:` permission, at that call. The requests waiting, and turning one down.
 
-**`GET org.atgrp.internal.getGroup`, `listMembers`, `getActorGroups`, `getJoinRequest`**. `getGroup` to anyone, as its viewer may see it; the others to a person. A group as its viewer may see it, its roster to whoever reads its members space (its members who have confirmed, as the spec has a confirmation gate the roster, and counted so; every member, each marked `accepted` or not, to one whose roles may change or end memberships), the groups someone is in that the caller shares, and the caller's own request.
+**`GET org.atgrp.internal.getGroup`, `listMembers`, `getActorGroups`, `getJoinRequest`**. `getGroup` to anyone, as its viewer may see it; the others to a person. A group as its viewer may see it, its roster to whoever reads its members space (its members who have confirmed, as the spec has a confirmation gate the roster, and counted so; every member, each marked `accepted` or not, to one whose roles may change or end memberships), the groups someone is in that the caller shares, and the caller's own request. Of a group taken down or switched off, whose spaces nobody reads, `getGroup` says only that it is (`takenDown`, `deactivated`), as the reference does.
 
 **`GET org.atgrp.internal.getActor`**. A person. A person as the console names them, to someone signed in: themselves, with whether this host starts groups for them, or a member of a group here; `ActorNotFound` for anyone else.
 
@@ -103,7 +103,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 ## Running the host
 
-**`POST com.atproto.admin.updateSubjectStatus`, `GET getSubjectStatus`**. An operator `HOST_ADMINS` names, by their service auth or the console's cookie. A group's account taken down (a reference of the operator's, or when) or put back, and whether it is. Taken down, its status says so on the firehose, in `getRepoStatus` and `listRepos`; its repo, its spaces, `getGroup`, `listMembers` and its handle answer `RepoTakendown` (or not at all); every session acting as it ends, and no member is given one, until it is put back. Only an account: content in its spaces is the group's own `!takedown` labels' to take out.
+**`POST com.atproto.admin.updateSubjectStatus`, `GET getSubjectStatus`, `POST org.atgrp.internal.takeDownGroup`, `restoreGroup`**. An operator `HOST_ADMINS` names, by their service auth or the console's cookie. A group's account taken down (a reference of the operator's, or when) or put back, and whether it is. Taken down, its status says so on the firehose, in `getRepoStatus` and `listRepos`; its repo, its spaces, `listMembers` and its handle answer `RepoTakendown` (or not at all), and `getGroup` only that it is (`takenDown`); every session acting as it ends, and no member is given one, until it is put back. Only an account: content in its spaces is the group's own `!takedown` labels' to take out. `takeDownGroup` and `restoreGroup` are the reference's own, from v0.16.0, for the same takedown: a group down already stays as it was taken down.
 
 ## Starting groups
 

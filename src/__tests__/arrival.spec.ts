@@ -26,7 +26,7 @@ import {
   type HostReach,
   type Sandbox
 } from "./sandbox";
-import { eventually, makeGroup, query } from "./spec/groups";
+import { call, eventually, makeGroup, query } from "./spec/groups";
 import { WORKER } from "./worker-host";
 
 /**
@@ -54,6 +54,7 @@ describe("a group arriving here from another host", () => {
     sandbox = await startSandbox({
       accounts: ["alice", "bob"],
       founders: ["alice"],
+      admins: ["alice"],
       entry: "src/__tests__/alarm-host.ts",
       groupHost: { worker: WORKER }
     });
@@ -558,6 +559,40 @@ describe("a group arriving here from another host", () => {
         did: home.did
       })
     ).resolves.toMatchObject({ status: 400, body: { error: "AlreadyExists" } });
+  });
+
+  it("is no group here for an operator to take down until it is switched on, so none is taken down as it arrives and then told to be active", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const caught = await makeGroup(source, "alice", "caught");
+    const { token } = await move(
+      hosts,
+      caught,
+      await groupSession(source, alice, caught.did, MOVING),
+      "caught.cumulus.test",
+      "submitted"
+    );
+    const takeDown = async (): Promise<unknown> =>
+      call(sandbox, alice, "org.atgrp.internal.takeDownGroup", {
+        body: { group: caught.did }
+      });
+
+    await expect(takeDown()).resolves.toMatchObject({
+      status: 400,
+      body: { error: "GroupNotFound" }
+    });
+    await expect(
+      answerOf(
+        await arriving(sandbox, token, "com.atproto.server.activateAccount", {
+          json: {}
+        })
+      )
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(takeDown()).resolves.toMatchObject({ status: 200 });
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", {
+        did: caught.did
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ active: false, status: "takendown" });
   });
 
   it("takes in a public repo holding nothing, as a group whose face is private has, the same tree and commit", async () => {

@@ -1096,7 +1096,7 @@ describe('the section "Moderation"', () => {
       "RepoTakendown"
     );
     await expect(
-      call(sandbox, frank, "org.atgrp.internal.getGroup", {
+      call(sandbox, frank, "org.atgrp.internal.listMembers", {
         params: { group: outcast.did }
       })
     ).resolves.toMatchObject({ status: 400, body: { error: "RepoTakendown" } });

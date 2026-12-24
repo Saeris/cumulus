@@ -64,11 +64,13 @@ import listAppPasswords from "../lexicons/org/atgrp/internal/listAppPasswords.js
 import listConnectedApps from "../lexicons/org/atgrp/internal/listConnectedApps.json";
 import listGroupTokens from "../lexicons/org/atgrp/internal/listGroupTokens.json";
 import listSpaceRecords from "../lexicons/org/atgrp/internal/listSpaceRecords.json";
+import restoreGroup from "../lexicons/org/atgrp/internal/restoreGroup.json";
 import revokeAppPassword from "../lexicons/org/atgrp/internal/revokeAppPassword.json";
 import revokeConnectedApp from "../lexicons/org/atgrp/internal/revokeConnectedApp.json";
 import revokeGroupToken from "../lexicons/org/atgrp/internal/revokeGroupToken.json";
 import searchActors from "../lexicons/org/atgrp/internal/searchActors.json";
 import startAccountMove from "../lexicons/org/atgrp/internal/startAccountMove.json";
+import takeDownGroup from "../lexicons/org/atgrp/internal/takeDownGroup.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
 import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
 import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
@@ -163,11 +165,13 @@ const DOCS = [
   listConnectedApps,
   listGroupTokens,
   listSpaceRecords,
+  restoreGroup,
   revokeAppPassword,
   revokeConnectedApp,
   revokeGroupToken,
   searchActors,
   startAccountMove,
+  takeDownGroup,
   adminDefs,
   adminGetSubjectStatus,
   adminUpdateSubjectStatus,

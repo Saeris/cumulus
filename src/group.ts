@@ -3882,11 +3882,24 @@ export class Group {
   }
 
   /**
-   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Nothing of it while it is not active, when none of its spaces is read.
+   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Of one not active, none of whose spaces is read, only that it is taken down, or switched off, or both, as the reference has it.
    */
   view(viewer: string): GroupView {
-    const group = this.#active();
-    const { handle } = this.#group();
+    const { did: group, handle, status } = this.#group();
+
+    if (status !== "active") {
+      return {
+        group: {
+          ...base(group, handle),
+          ...(this.#repo.takedownRef() !== undefined && { takenDown: true }),
+          ...(this.#repo.deactivatedAt() !== undefined && {
+            deactivated: true
+          }),
+          viewer: { member: false, roles: [], actions: [] }
+        }
+      };
+    }
+
     const meta = metaSpace(group);
     const members = membersSpace(group);
     const roles = this.roles(group, viewer);

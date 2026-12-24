@@ -16,7 +16,12 @@ import {
   searchActors
 } from "./absent";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
-import { getSubjectStatus, updateSubjectStatus } from "./admin";
+import {
+  getSubjectStatus,
+  restoreGroup,
+  takeDownGroup,
+  updateSubjectStatus
+} from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
 import {
   addFounder,
@@ -846,6 +851,12 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.admin.updateSubjectStatus": async (c, config) =>
     c.json(await updateSubjectStatus(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.takeDownGroup": async (c, config) =>
+    c.json(await takeDownGroup(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.restoreGroup": async (c, config) =>
+    c.json(await restoreGroup(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(
