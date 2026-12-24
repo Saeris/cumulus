@@ -1123,14 +1123,14 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Refuses an upload for a member whose roles no longer let them write anything as the group. */
-  mayUpload(member: string): Answer<undefined> {
+  /** Refuses an upload of type `mimeType` for a member whose roles do not let them upload one for the group's records now. */
+  mayUpload(member: string, mimeType: string): Answer<undefined> {
     return answerNow(() => {
-      if (!this.#group.writesAnything(member)) {
+      if (!this.#group.mayUpload(member, mimeType)) {
         throw new XrpcError(
           403,
           "Forbidden",
-          "the member who signed this app in may no longer write anything as the group"
+          "the member's roles do not let this app upload that file type"
         );
       }
 

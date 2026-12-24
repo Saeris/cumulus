@@ -573,11 +573,11 @@ export const uploadBlob = async (
 
   const group = groupObject(env, token.group);
 
-  await answered(group.mayUpload(token.grant.member));
-
   const named = request.headers.get("content-type")?.split(";")[0]?.trim();
   const mimeType =
     named === undefined || named === "" ? "application/octet-stream" : named;
+
+  await answered(group.mayUpload(token.grant.member, mimeType));
 
   if (!token.permissions.blob(mimeType)) {
     throw new XrpcError(

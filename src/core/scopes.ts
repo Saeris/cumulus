@@ -207,6 +207,10 @@ export const included = (scope: string, set: OtherSet): string[] => {
     );
 };
 
+/** `blob` as a scope for each type it takes, as atproto writes one. */
+export const typedBlobs = (blob: BlobPermission): string[] =>
+  blob.accept.map((accept) => `blob:${accept.toLowerCase()}`);
+
 /** A space scope read, with an authority of `self` made `group`. */
 const spaceScope = (
   scope: string,
@@ -253,10 +257,7 @@ export const concrete = (
     }
 
     const blob = blobPermission(made);
-    const each =
-      blob === null
-        ? [made]
-        : blob.accept.map((accept) => `blob:${accept.toLowerCase()}`);
+    const each = blob === null ? [made] : typedBlobs(blob);
 
     for (const one of each) {
       if (!out.includes(one)) {
@@ -320,15 +321,18 @@ export class Permissions {
     this.#repos = scopes.flatMap((scope) => repoPermission(scope) ?? []);
   }
 
-  /** May they `action` (`read`, `read_self`, `create`, `update`, `delete`) in `space`, on a `collection` record for a write? */
+  /** May they `action` (`read`, `read_self`, `create`, `update`, `delete`) in `space`, on a `collection` record for a write? A scope that manages spaces writes nothing in them. */
   space(
     space: SpaceAt,
     collection: string | undefined,
     action: string
   ): boolean {
     const asked = target(space, action, collection, undefined);
+    const reads = action === "read" || action === "read_self";
 
-    return this.#spaces.some((scope) => scope.matches(asked));
+    return this.#spaces.some(
+      (scope) => (reads || scope.manage === undefined) && scope.matches(asked)
+    );
   }
 
   /** May they call `lxm`, one of this host's own methods? An `rpc:` scope naming it, for this host (`ours`) or any audience, as the reference reads one. */
@@ -385,13 +389,19 @@ const written = (scope: string, group: string): string =>
   scope;
 
 /**
- * Whether the scopes `held` grant all that `scope` does, for `group`: the same scope, or one as wide or wider. A permission set is made into its scopes first, on both sides. A scope of a kind not read here is held only as written. A scope that manages spaces reads and writes nothing here.
+ * Whether the scopes `held` grant all that `scope` does, for `group`: the same scope, or one as wide or wider, so one managing a space is held only by one managing that space, not another of its type. A permission set is made into its scopes first, on both sides. A scope of a kind not read here is held only as written. A scope that manages spaces reads and writes nothing here, and one that names records too is none: it is made into two first ({@link separated}).
  */
 export const covers = (
   held: readonly string[],
   scope: string,
   group: string
 ): boolean => {
+  const space = spaceScope(scope, group);
+
+  if (space?.manage !== undefined && space.collection !== undefined) {
+    return false;
+  }
+
   const want = written(scope, group);
 
   if (held.some((one) => written(one, group) === want)) {
@@ -432,8 +442,6 @@ export const covers = (
     return blob.accept.every((accept) => takes(holding, accept));
   }
 
-  const space = spaceScope(scope, group);
-
   if (space === undefined) {
     return false;
   }
@@ -446,15 +454,12 @@ export const covers = (
 
   if (space.manage !== undefined) {
     return space.manage.every((op) =>
-      held.some((one) => {
-        const theirs = spacePermission(one);
-
-        return (
-          theirs !== null &&
-          (theirs.spaceType === "*" || theirs.spaceType === space.spaceType) &&
-          (theirs.manage ?? []).some((mine) => mine === op)
-        );
-      })
+      held.some(
+        (one) =>
+          spaceScope(one, group)?.matches(
+            target(at, undefined, undefined, op)
+          ) === true
+      )
     );
   }
 
@@ -463,4 +468,87 @@ export const covers = (
   return space.action.every((action) =>
     collections.every((collection) => permissions.space(at, collection, action))
   );
+};
+
+/** Whether `grant`, a part of a space scope, names `value`. */
+const names = (grant: string, value: string): boolean =>
+  grant === "*" || grant === value;
+
+/** `scope` as it counts in `space` alone, naming it: none for a scope of no kind of space, or of another. */
+const within = (scope: string, space: SpaceAt): string | undefined => {
+  const parsed = spaceScope(scope, space.authority);
+
+  return parsed === undefined ||
+    !names(parsed.spaceType, space.spaceType) ||
+    !names(parsed.authority, space.authority) ||
+    !names(parsed.skey, space.skey)
+    ? undefined
+    : new SpacePermission(
+        // oxlint-disable typescript/no-unsafe-type-assertion -- a space's parts are as its URI has them
+        space.authority as SpacePermission["authority"],
+        space.spaceType as SpacePermission["spaceType"],
+        space.skey,
+        // oxlint-enable typescript/no-unsafe-type-assertion
+        parsed.collection,
+        parsed.action,
+        parsed.manage
+      ).toString();
+};
+
+/** Whether the scopes `held` grant all that `scope`, a permission of a grant in the policy of `space`, does there: both count in that space alone, so one that names more than it is held by what reaches it, and one that names another space, which would grant nothing, is held by nobody. */
+export const coversIn = (
+  held: readonly string[],
+  scope: string,
+  space: SpaceAt
+): boolean => {
+  const want = within(scope, space);
+
+  return (
+    want !== undefined &&
+    covers(
+      held.flatMap((one) => within(one, space) ?? []),
+      want,
+      space.authority
+    )
+  );
+};
+
+/** `scope` as the scopes it is held to: two for a space scope that names records and manages the space too, the records and then the managing, each decided alone, and any other as it is. */
+export const separated = (scope: string): string[] => {
+  const space = spacePermission(scope);
+
+  if (space?.manage === undefined || space.collection === undefined) {
+    return [scope];
+  }
+
+  const { authority, spaceType, skey, collection, action, manage } = space;
+
+  return [
+    new SpacePermission(
+      authority,
+      spaceType,
+      skey,
+      collection,
+      action,
+      undefined
+    ),
+    new SpacePermission(authority, spaceType, skey, undefined, action, manage)
+  ].map(String);
+};
+
+/** `grant`, a role's record or a role's grant in a space's policy, with each of its permissions as {@link separated} has it: as it is kept. */
+export const separatedGrant = <T>(grant: T): T => {
+  const permissions: unknown =
+    typeof grant === "object" && grant !== null
+      ? Reflect.get(grant, "permissions")
+      : undefined;
+
+  return Array.isArray(permissions)
+    ? {
+        ...grant,
+        permissions: permissions.flatMap((scope: unknown) =>
+          typeof scope === "string" ? separated(scope) : [scope]
+        )
+      }
+    : grant;
 };

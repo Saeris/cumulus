@@ -25,10 +25,11 @@ const INBOX = "inbox.conformance.internal";
 const hostFor = (role: string): string =>
   `${role.toLowerCase().replaceAll(/[^a-z0-9-]/gu, "-")}.identities.internal`;
 
-/** What the operator's session asks for, the nearest a group's session comes to a PDS account's full access: every space of any authority, read, written and managed (a foreign authority's, for the checks that write in or manage a space the group is not the authority of), and its public repo and files (for the blob checks). */
+/** What the operator's session asks for, the nearest a group's session comes to a PDS account's full access: every space of any authority, read and written (a foreign authority's, for the checks that write in a space the group is not the authority of), every one of its own managed (no role manages another's, so none can give an app that), and its public repo and files (for the blob checks). */
 const SCOPE = [
   "atproto",
-  "space:*?authority=*&collection=*&action=read&action=create&action=update&action=delete&manage=create&manage=update&manage=delete",
+  "space:*?authority=*&collection=*&action=read&action=create&action=update&action=delete",
+  "space:*?manage=create&manage=update&manage=delete",
   "repo:*",
   "blob:*/*"
 ].join(" ");
@@ -62,6 +63,8 @@ const LEFT_OUT: Readonly<Record<string, string>> = {
     "as migration.import-repo: asks with the active group's session",
   "migration.import-repo-mismatch":
     "as migration.import-repo: asks with the active group's session",
+  "space.not-authority-refused":
+    "asks to manage a foreign authority's space with a session that holds managing every authority's, which an account's PDS gives and no role of a group's can (the reference's narrowing, from v0.16.0): atproto asks the scope first, so it is refused ScopeMissing",
   "sync.listrecords-descending-default":
     "a should, citing the reference PDS's order alone: listRecords's lexicon says none, and this host lists in key order, ascending, a cursor being the last record's path"
 };

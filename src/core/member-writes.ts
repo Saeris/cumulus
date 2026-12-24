@@ -22,7 +22,15 @@ import {
   type Grant,
   type Writes
 } from "./rbac";
-import { covers, expanded } from "./scopes";
+import {
+  blobPermission,
+  covers,
+  expanded,
+  repoPermission,
+  spacePermission,
+  typedBlobs,
+  WRITES
+} from "./scopes";
 import { invalid, XrpcError } from "./xrpc-error";
 
 /** A write as the group, as the rules read it: `put`s already made a create or an update by what is there. */
@@ -99,7 +107,7 @@ export const membersWrites = (
   roles: readonly string[],
   group: string
 ): Writes => {
-  const actions: readonly string[] = actionsFor(granted, roles);
+  const actions: readonly string[] = actionsFor(granted, roles, group);
   const out = membersRecordsWrites(granted, roles, group);
   const memberships = new Set(
     (
@@ -140,6 +148,35 @@ export const held = (
     .filter((grant) => roles.includes(grant.role))
     .flatMap((grant) => grant.permissions.flatMap(expanded));
 
+/** Whether `scope` writes records, in the group's public repo or in a space. */
+const writesRecords = (scope: string): boolean => {
+  const space = spacePermission(scope);
+
+  return (
+    repoPermission(scope) !== null ||
+    (space !== null &&
+      space.manage === undefined &&
+      space.collection !== undefined &&
+      space.action.some((action) => WRITES.some((write) => write === action)))
+  );
+};
+
+/** The files holders of `roles` may upload for the group's records, as `blob:` scopes: any, for roles whose own records write a collection, in its public repo or in a space; else the types they name. */
+export const uploads = (
+  granted: readonly Grant[],
+  roles: readonly string[]
+): string[] => {
+  const scopes = held(granted, roles);
+
+  return scopes.some(writesRecords)
+    ? ["blob:*/*"]
+    : scopes.flatMap((scope) => {
+        const blob = blobPermission(scope);
+
+        return blob === null ? [] : typedBlobs(blob);
+      });
+};
+
 /** The members space, as the writes of a batch leave it: each role by its key, and its grant; each membership by its key, its member's DID, and their roles. */
 export interface Book {
   readonly roles: ReadonlyMap<string, Grant>;
@@ -156,14 +193,14 @@ export const bookOf = (
 });
 
 /** Whether anyone holds a role that configures the group. */
-const run = (book: Book): boolean =>
+const run = (book: Book, group: string): boolean =>
   [...book.members.values()].some((roles) =>
     roles.some((role) => {
       const grant = book.roles.get(role);
 
       return (
         grant !== undefined &&
-        actionsOf(grant.permissions).includes("group.configure")
+        actionsOf(grant.permissions, group).includes("group.configure")
       );
     })
   );
@@ -239,7 +276,10 @@ const role = (
     throw bad("NotAssignable", `not yours to change: ${key}'s grant`);
   }
 
-  const holding = held(writer.granted, writer.roles);
+  const holding = [
+    ...held(writer.granted, writer.roles),
+    ...uploads(writer.granted, writer.roles)
+  ];
 
   for (const scope of after.permissions.filter(
     (permission) => !before.permissions.includes(permission)
@@ -361,7 +401,7 @@ export const membersRules = ({
   // A role is let assign only roles defined.
   defined(book, named);
 
-  if (run(before) && !run(book)) {
+  if (run(before, group) && !run(book, group)) {
     throw bad(
       "LastConfigurer",
       "That would leave the group with no admin. Make someone else an admin first."
@@ -369,12 +409,16 @@ export const membersRules = ({
   }
 };
 
-/** Refuses `who` leaving if nobody else could configure the group: the last who could may not leave, as nobody could run it again. */
-export const keepsAConfigurer = (book: Book, who: string): void => {
+/** Refuses `who` leaving `group` if nobody else could configure the group: the last who could may not leave, as nobody could run it again. */
+export const keepsAConfigurer = (
+  book: Book,
+  who: string,
+  group: string
+): void => {
   const configuring = new Set(
     [...book.roles.values()]
       .filter((grant) =>
-        actionsOf(grant.permissions).includes("group.configure")
+        actionsOf(grant.permissions, group).includes("group.configure")
       )
       .map((grant) => grant.role)
   );
