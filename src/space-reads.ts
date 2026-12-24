@@ -29,7 +29,7 @@ import {
   spaceHostAud,
   verifySpaceToken
 } from "@atcute/space/token";
-import { blobKey, type BlobRow } from "./blobs";
+import { blobKey, servedAs, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
 import type { GroupDO } from "./group-do";
@@ -487,7 +487,7 @@ export const spaceRead = async (
       return privately(
         new Response(file.body, {
           headers: {
-            "content-type": held.mimeType,
+            "content-type": servedAs(held.mimeType),
             "content-length": String(held.size),
             "content-disposition": `attachment; filename="${held.cid}"`,
             "x-content-type-options": "nosniff",

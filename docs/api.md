@@ -31,7 +31,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 **`GET com.atproto.sync.getRepo`, `getRecord`, `getLatestCommit`, `getRepoStatus`, `listRepos`**. Anyone. A group's repo as a CAR, a record's proof, its head, and every repo here.
 
-**`GET com.atproto.sync.subscribeRepos`**. Anyone. The firehose: `#identity`, `#account` and `#commit` for every group, and `#sync` for one arriving from another host, one sequence, from a cursor or from now.
+**`GET com.atproto.sync.subscribeRepos`**. Anyone. The firehose: `#identity`, `#account` and `#commit` for every group, and `#sync` for one arriving from another host, one sequence, from a cursor or from now. A cursor past its last event (`FutureCursor`), or that is no number (`InvalidRequest`), is refused in an error frame once the socket is open, which then closes (1008); a reader who sends more than 64 KiB at once is closed (1009).
 
 **`GET com.atproto.sync.getBlob`, `listBlobs`**. Anyone. The files the group's public repo references.
 

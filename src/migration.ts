@@ -21,7 +21,7 @@ import {
 } from "@atcute/crypto";
 import { isDid } from "@atcute/lexicons/syntax";
 import { fromBase16, toBase64 } from "@atcute/multibase";
-import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
+import { BLOB_UPLOAD_LIMIT, blobKey, servedAs } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
 import { founding } from "./founders";
@@ -781,7 +781,7 @@ export const ownSpaceRead = async (
       // A download named for its CID, as a PDS serves a space's file.
       return new Response(file.body, {
         headers: {
-          "content-type": held.mimeType,
+          "content-type": servedAs(held.mimeType),
           "content-length": String(held.size),
           "content-disposition": `attachment; filename="${held.cid}"`,
           "x-content-type-options": "nosniff",

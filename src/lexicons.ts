@@ -132,6 +132,16 @@ import spacePutRecord from "../lexicons/upstream/com/atproto/space/putRecord.jso
 import spaceRemoveWriter from "../lexicons/upstream/com/atproto/space/removeWriter.json";
 import spaceUpdateSpace from "../lexicons/upstream/com/atproto/space/updateSpace.json";
 import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
+import identityResolveHandle from "../lexicons/upstream/com/atproto/identity/resolveHandle.json";
+import repoDescribeRepo from "../lexicons/upstream/com/atproto/repo/describeRepo.json";
+import repoGetRecord from "../lexicons/upstream/com/atproto/repo/getRecord.json";
+import repoListRecords from "../lexicons/upstream/com/atproto/repo/listRecords.json";
+import syncGetLatestCommit from "../lexicons/upstream/com/atproto/sync/getLatestCommit.json";
+import syncGetRecord from "../lexicons/upstream/com/atproto/sync/getRecord.json";
+import syncGetRepo from "../lexicons/upstream/com/atproto/sync/getRepo.json";
+import syncGetRepoStatus from "../lexicons/upstream/com/atproto/sync/getRepoStatus.json";
+import syncListRepos from "../lexicons/upstream/com/atproto/sync/listRepos.json";
+import syncSubscribeRepos from "../lexicons/upstream/com/atproto/sync/subscribeRepos.json";
 import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
 import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
 import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
@@ -233,6 +243,16 @@ const DOCS = [
   spaceRemoveWriter,
   spaceUpdateSpace,
   syncGetBlob,
+  identityResolveHandle,
+  repoDescribeRepo,
+  repoGetRecord,
+  repoListRecords,
+  syncGetLatestCommit,
+  syncGetRecord,
+  syncGetRepo,
+  syncGetRepoStatus,
+  syncListRepos,
+  syncSubscribeRepos,
   syncListBlobs,
   about,
   cancelJoinRequest,

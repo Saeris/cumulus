@@ -152,6 +152,37 @@ describe("who calls is asked before what they sent", () => {
     ).resolves.toBe(403);
   });
 
+  // What anyone may ask has no one to ask of first: its lexicon is, so what isn't a name is not looked for.
+  it.each([
+    ["com.atproto.identity.resolveHandle", "handle=not%20one"],
+    ["com.atproto.repo.describeRepo", "repo=not%20one"],
+    [
+      "com.atproto.repo.getRecord",
+      "repo=did:web:x.test&collection=nothing&rkey=self"
+    ],
+    ["com.atproto.repo.listRecords", "repo=did:web:x.test&collection=nothing"],
+    ["com.atproto.sync.getRepo", "did=alice"],
+    [
+      "com.atproto.sync.getRecord",
+      "did=did:web:x.test&collection=nothing&rkey=self"
+    ],
+    ["com.atproto.sync.getLatestCommit", "did=alice"],
+    ["com.atproto.sync.getRepoStatus", "did=alice"],
+    ["com.atproto.sync.listRepos", "limit=1001"],
+    ["com.atproto.sync.getBlob", "did=did:web:x.test&cid=nothing"],
+    ["com.atproto.sync.listBlobs", "did=alice"]
+  ])("%s?%s is not as its lexicon has it", async (nsid, query) => {
+    const response = await sandbox.terrarium.fetch(
+      new Request(`${HOST_URL}/xrpc/${nsid}?${query}`)
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: "InvalidRequest",
+      message: expect.stringMatching(/^(?:Error: )?Params/u)
+    });
+  });
+
   it("still reads the input of someone who may call", async () => {
     for (const [nsid, method] of [
       ["org.atgrp.leaveGroup", "POST"],

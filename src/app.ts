@@ -125,7 +125,7 @@ import {
   spacePutRecord,
   uploadBlob
 } from "./token-writes";
-import { blobKey } from "./blobs";
+import { blobKey, servedAs } from "./blobs";
 import {
   authorizeSpaceSync,
   getDelegationToken,
@@ -440,7 +440,7 @@ const queries: Readonly<Record<string, Method>> = {
 
     return new Response(file.body, {
       headers: {
-        "content-type": held.mimeType,
+        "content-type": servedAs(held.mimeType),
         "content-length": String(held.size),
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; sandbox"
@@ -801,6 +801,21 @@ const queries: Readonly<Record<string, Method>> = {
       )
     )
 };
+
+/** The queries anyone may ask, whose parameters are checked against their lexicons before anything else, there being no one to ask for first. */
+const OPEN: ReadonlySet<string> = new Set([
+  "com.atproto.identity.resolveHandle",
+  "com.atproto.repo.describeRepo",
+  "com.atproto.repo.getRecord",
+  "com.atproto.repo.listRecords",
+  "com.atproto.sync.getRepo",
+  "com.atproto.sync.getRecord",
+  "com.atproto.sync.getLatestCommit",
+  "com.atproto.sync.getRepoStatus",
+  "com.atproto.sync.listRepos",
+  "com.atproto.sync.getBlob",
+  "com.atproto.sync.listBlobs"
+]);
 
 /** How deep a JSON input's lists and objects may nest, as the reference host's JSON reader has it. */
 const NESTED_AT_MOST = 127;
@@ -1364,6 +1379,10 @@ app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
   const method = c.req.method === "POST" ? procedures[nsid] : queries[nsid];
 
   if (method !== undefined) {
+    if (method === queries[nsid] && OPEN.has(nsid)) {
+      queryOf(c, nsid)();
+    }
+
     const answer = await method(c, config);
 
     // A procedure whose lexicon declares no output answers a success with nothing, as atproto's server ends a handler that returns nothing: no `{}`, and no Content-Type.
