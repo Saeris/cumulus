@@ -8,7 +8,13 @@ import {
 } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { asGroup, groupToken } from "./as-group";
-import { createGroup, terrariumHost, type HostReach } from "./sandbox";
+import { groupSession, push } from "./oauth-app";
+import {
+  createGroup,
+  serviceAuth,
+  terrariumHost,
+  type HostReach
+} from "./sandbox";
 import {
   admit,
   call,
@@ -20,12 +26,14 @@ import {
   membersOf,
   query,
   recordIn,
+  remove,
   spaceOf,
   writeAs,
   writeOwn,
   type Answer,
   type Group
 } from "./spec/groups";
+import { writers } from "./spec/readers";
 import { WORKER } from "./worker-host";
 
 /**
@@ -65,6 +73,10 @@ const hosts = ["groups", ...(REFERENCE === undefined ? [] : ["guilds"])];
 
 let terrarium: Terrarium;
 const accounts: Record<string, Account> = {};
+
+/** What `host` answers a query sent with no credential at all. */
+const statusOf = async (host: HostReach, path: string): Promise<number> =>
+  (await host.fetch(`/xrpc/${path}`)).status;
 
 describe("what the reference host does", () => {
   beforeAll(async () => {
@@ -441,6 +453,314 @@ describe("what the reference host does", () => {
         } finally {
           unmount();
         }
+      });
+
+      it("asks who calls before what they sent (v0.16.0): no one is 401 and no operator is 403, however wrong the input", async () => {
+        const wrongly = async (nsid: string, who?: Account): Promise<unknown> =>
+          (
+            await host.fetch(`/xrpc/${nsid}`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                ...(who !== undefined && {
+                  authorization: `Bearer ${await serviceAuth(host, who, nsid)}`
+                })
+              },
+              body: "{}"
+            })
+          ).status;
+
+        await expect(wrongly("org.atgrp.leaveGroup")).resolves.toBe(401);
+        await expect(wrongly("org.atgrp.leaveGroup", alice)).resolves.toBe(400);
+        await expect(wrongly("org.atgrp.mod.submitReport")).resolves.toBe(401);
+        await expect(wrongly("com.atproto.space.createRecord")).resolves.toBe(
+          401
+        );
+        await expect(
+          wrongly("org.atgrp.internal.takeDownGroup", alice)
+        ).resolves.toBe(403);
+        await expect(
+          wrongly("org.atgrp.internal.createInviteCode", alice)
+        ).resolves.toBe(403);
+        await expect(
+          statusOf(host, "org.atgrp.internal.listMembers?limit=many")
+        ).resolves.toBe(401);
+        await expect(
+          statusOf(host, "com.atproto.space.getRecord?limit=many")
+        ).resolves.toBe(401);
+      });
+
+      it("checks what anyone may ask against its lexicon (v0.16.0), before looking for what it names", async () => {
+        for (const path of [
+          "com.atproto.sync.getLatestCommit?did=alice",
+          "com.atproto.repo.getRecord?repo=did:web:x.test&collection=nothing&rkey=self",
+          "com.atproto.sync.getBlob?did=did:web:x.test&cid=nothing",
+          "com.atproto.identity.resolveHandle?handle=not%20one"
+        ]) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+          const response = await host.fetch(`/xrpc/${path}`);
+
+          expect(response.status).toBe(400);
+          // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+          await expect(response.json()).resolves.toMatchObject({
+            error: "InvalidRequest"
+          });
+        }
+      });
+
+      it("takes no request to send an app's code where another app may be (v0.16.0)", async () => {
+        const app = `redirects-${name}.internal`;
+        const clientId = `https://${app}/client-metadata.json`;
+        const asks = async (uri: string, at: string): Promise<unknown> => {
+          // Each at a client id of its own, as the reference keeps a client's metadata for minutes.
+          const id = `${clientId}?${at}`;
+          const mounted = terrarium.mount(app, async () =>
+            Response.json({
+              client_id: id,
+              client_name: "An App",
+              client_uri: `https://${app}`,
+              redirect_uris: [uri],
+              scope: "atproto",
+              grant_types: ["authorization_code", "refresh_token"],
+              response_types: ["code"],
+              application_type: "web",
+              token_endpoint_auth_method: "none",
+              dpop_bound_access_tokens: true
+            })
+          );
+
+          try {
+            await push(host, id, { redirect_uri: uri, scope: "atproto" });
+
+            return "taken";
+          } catch (cause) {
+            return /"error":"(?<error>[^"]+)"/u.exec(String(cause))?.groups?.[
+              "error"
+            ];
+          } finally {
+            mounted();
+          }
+        };
+
+        await expect(asks(`https://${app}/callback`, "a")).resolves.toBe(
+          "taken"
+        );
+
+        for (const [index, uri] of [
+          `http://${app}/callback`,
+          "http://127.0.0.1/callback",
+          `https://${app}:443/callback`,
+          `https://user@${app}/callback`,
+          `https://${app}/callback#here`,
+          `https:\\\\${app}/callback`
+        ].entries()) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+          await expect(asks(uri, `b${String(index)}`)).resolves.toBe(
+            "invalid_client_metadata"
+          );
+        }
+      });
+
+      it("lets a space's policy give no more than its space (v0.16.0): none of the group's public repo, by a token or an app's", async () => {
+        const dave = await terrarium.createAccount({ name: `dave-${name}` });
+        const type = "com.example.wall";
+        const space = spaceOf(group.did, type, "self");
+
+        await admit(host, alice, group.did, [dave]);
+        await expect(
+          manage(
+            host,
+            alice,
+            group.did,
+            space,
+            "com.atproto.space.createSpace",
+            {
+              spaceType: type,
+              skey: "self",
+              policy: {
+                $type: "org.atgrp.policy",
+                grants: [
+                  {
+                    role: "member",
+                    read: true,
+                    permissions: [`space:${type}?collection=${NOTE}`]
+                  }
+                ]
+              }
+            }
+          )
+        ).resolves.toMatchObject({ status: 200 });
+
+        const own = await groupToken(host, dave, group.did, space);
+        const written = async (
+          nsid: string,
+          at: Record<string, string>
+        ): Promise<unknown> => {
+          const { status, body } = await asGroup(host, own, nsid, {
+            body: {
+              repo: group.did,
+              collection: NOTE,
+              record: { $type: NOTE, text: "x" },
+              ...at
+            }
+          });
+
+          return body["error"] ?? status;
+        };
+
+        await expect(
+          written("com.atproto.space.createRecord", { space })
+        ).resolves.toBe(200);
+        await expect(
+          written("com.atproto.repo.createRecord", {})
+        ).resolves.toBe("ScopeMissing");
+
+        const app = await groupSession(
+          host,
+          dave,
+          group.did,
+          `atproto repo:${NOTE} space:${type}?collection=${NOTE}`
+        );
+        const scopes = String(app.body["scope"]).split(" ");
+
+        expect(scopes.some((scope) => scope.startsWith("space:"))).toBe(true);
+        expect(scopes.some((scope) => scope.startsWith("repo:"))).toBe(false);
+      });
+
+      it("takes an account the group takes down out of its spaces' writer sets (v0.16.0), and back once the label is gone", async () => {
+        const [carol, erin] = [
+          accounts["carol"]!,
+          await terrarium.createAccount({ name: `erin-${name}` })
+        ];
+        const space = spaceOf(group.did, "com.example.square", "self");
+
+        await admit(host, alice, group.did, [erin]);
+        await expect(
+          manage(
+            host,
+            alice,
+            group.did,
+            space,
+            "com.atproto.space.createSpace",
+            {
+              spaceType: "com.example.square",
+              skey: "self",
+              policy: {
+                $type: "org.atgrp.policy",
+                grants: [{ role: "member", read: true, write: true }],
+                publicRead: true
+              }
+            }
+          )
+        ).resolves.toMatchObject({ status: 200 });
+        await writeOwn(host, erin, space, NOTE, "one", { text: "erin's" });
+
+        const listed = async (): Promise<boolean> =>
+          (await writers(host, space, carol)).includes(erin.did);
+
+        await expect.poll(listed, { timeout: 10_000 }).toBe(true);
+
+        const rkey = TID.now();
+
+        await writeAs(host, alice, group.did, membersOf(group.did), [
+          create(LABEL, rkey, labelOn(erin.did, "!takedown"))
+        ]);
+        await expect.poll(listed, { timeout: 10_000 }).toBe(false);
+        await writeAs(host, alice, group.did, membersOf(group.did), [
+          remove(LABEL, rkey)
+        ]);
+        await expect.poll(listed, { timeout: 10_000 }).toBe(true);
+      });
+
+      it("signs no service auth of the group's for the host itself, or for the group (v0.16.0)", async () => {
+        const lxm = "com.example.do";
+        const app = await groupSession(
+          host,
+          alice,
+          group.did,
+          `atproto rpc:${lxm}?aud=* rpc:com.atproto.server.createAccount?aud=*`
+        );
+
+        for (const aud of [host.did, group.did, `${host.did}#atgrp`]) {
+          for (const method of [lxm, "com.atproto.server.createAccount"]) {
+            // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+            const { status } = await asGroup(
+              host,
+              app,
+              "com.atproto.server.getServiceAuth",
+              { params: { aud, lxm: method } }
+            );
+
+            expect([400, 403]).toContain(status);
+          }
+        }
+      });
+
+      it("keeps a group's birth date for Bluesky's app, and says from it how old that makes it (v0.16.0)", async () => {
+        const [getting, putting] = [
+          "app.bsky.actor.getPreferences",
+          "app.bsky.actor.putPreferences"
+        ];
+        const aud = encodeURIComponent("did:web:api.bsky.app#bsky_appview");
+        const app = await groupSession(
+          host,
+          alice,
+          group.did,
+          `atproto rpc:${getting}?aud=${aud} rpc:${putting}?aud=${aud}`
+        );
+        const born = {
+          $type: "app.bsky.actor.defs#personalDetailsPref",
+          birthDate: "1990-01-02T00:00:00.000Z"
+        };
+        const saved = await asGroup(host, app, putting, {
+          body: { preferences: [born] }
+        });
+
+        expect(saved.status).toBe(200);
+        await expect(asGroup(host, app, getting, {})).resolves.toMatchObject({
+          body: {
+            preferences: [
+              born,
+              {
+                $type: "app.bsky.actor.defs#declaredAgePref",
+                isOverAge13: true,
+                isOverAge16: true,
+                isOverAge18: true
+              }
+            ]
+          }
+        });
+      });
+
+      it("names the console by its host in its client id (v0.16.0), and starts no sign-in another site asks for", async () => {
+        const metadata = await host.fetch("/oauth-client-metadata.json");
+
+        await expect(metadata.json()).resolves.toMatchObject({
+          client_id: expect.stringMatching(
+            /^https?:\/\/[^/]+\/oauth-client-metadata\.json$/u
+          )
+        });
+
+        const elsewhere = await host.fetch(
+          `/console/login?${new URLSearchParams({ handle: alice.handle }).toString()}`,
+          { headers: { "sec-fetch-site": "cross-site" } }
+        );
+
+        expect(elsewhere.status).toBe(403);
+        await expect(elsewhere.json()).resolves.toMatchObject({
+          error: "Forbidden"
+        });
+      });
+
+      it("brings no group back by the operators' own methods but for one of them (v0.16.0)", async () => {
+        const { status, body } = await call(
+          host,
+          alice,
+          "org.atgrp.internal.restoreGroup",
+          { body: { group: group.did } }
+        );
+
+        expect([status, body["error"]]).toEqual([403, "Forbidden"]);
       });
     }
   );
