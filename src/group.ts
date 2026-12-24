@@ -891,14 +891,12 @@ export class Group {
     );
   }
 
-  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes a record of `did`'s in `space`, at `path` and the version `cid`, out there, as the reference's `takedown.rs` has it: a label beside it on that record (on that version, if the label names one), or one on the account in its members space, which reaches every space. The labels are read once, for however many records are asked. */
-  #takedowns(
-    group: string,
-    space: string
-  ): (did: string, path: string, cid: string | undefined) => boolean {
+  /** The `!takedown` labels of the group's written in `space`, or on an account in its members space, which reaches every space, not past their `exp`. */
+  #inForce(group: string, space: string): JsonValue[] {
     const members = membersSpace(group);
     const now = Date.now();
-    const labels = [space, ...(space === members ? [] : [members])]
+
+    return [space, ...(space === members ? [] : [members])]
       .flatMap((at) => this.records(at, LABEL))
       .map(([, label]) => label)
       .filter((label) => {
@@ -909,6 +907,49 @@ export class Group {
           !(typeof exp === "string" && Date.parse(exp) <= now)
         );
       });
+  }
+
+  /** Whether the group has taken `did` down in `space`, so holds them out of its writer set, as the reference's `takedown.rs` has it (from v0.16.0): an app reads a space from its writers' own hosts, and may not read the members space, where the label is. Never the group itself, whose repo holds the labels; nor anyone in the members space, where who reads it reads the label, and a member's confirmation says they are one. */
+  #keptOut(group: string, space: string): (did: string) => boolean {
+    if (space === membersSpace(group)) {
+      return () => false;
+    }
+
+    const down = new Set(
+      this.#inForce(group, space).map((label) => field(label, "uri"))
+    );
+
+    return (did) => did !== group && down.has(did);
+  }
+
+  /** Brings who is held out of the writer sets of `spaces` to the labels in force: each account taken down there held out, and each no longer let back in, their syncers told. Run in the transaction that changes the labels. */
+  #hold(group: string, spaces: readonly string[]): void {
+    for (const space of spaces) {
+      const out = this.#keptOut(group, space);
+
+      for (const { did } of this.#spaces.writers(space)) {
+        this.#spaces.holdWriter(space, did, out(did));
+      }
+    }
+  }
+
+  /** Brings who is held out of every space's writer set to the labels in force now, as `#hold` does: what lapsed, what came with a group arriving, and what a host from before it held anyone out left. One whose group is off waits until it is on again. */
+  holdTakenDown(): void {
+    const account = this.#repo.account();
+
+    if (account?.status === "active") {
+      this.#transaction(() => {
+        this.#hold(account.did, this.#spaces.uris());
+      });
+    }
+  }
+
+  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes a record of `did`'s in `space`, at `path` and the version `cid`, out there, as the reference's `takedown.rs` has it: a label beside it on that record (on that version, if the label names one), or one on the account in its members space, which reaches every space. The labels are read once, for however many records are asked. */
+  #takedowns(
+    group: string,
+    space: string
+  ): (did: string, path: string, cid: string | undefined) => boolean {
+    const labels = this.#inForce(group, space);
 
     return (did, path, cid) =>
       labels.some((label) => {
@@ -1271,7 +1312,13 @@ export class Group {
       if (elsewhere) {
         this.#owe(commit);
       } else {
-        this.#spaces.recordWriter(space, group, commit.rev, commit.data);
+        this.#spaces.recordWriter(
+          space,
+          group,
+          commit.rev,
+          commit.data,
+          () => false
+        );
       }
 
       if (space === membersSpace(group)) {
@@ -1673,6 +1720,11 @@ export class Group {
               createdAt: now
             });
           }
+        }
+
+        // An account taken down, or put back, in the members space is in every space.
+        if (made.some((one) => one.collection === LABEL)) {
+          this.#hold(group, members ? this.#spaces.uris() : [space]);
         }
 
         if (!members) {
@@ -2781,7 +2833,7 @@ export class Group {
           : [],
       writers: this.#spaces
         .writers(uri)
-        .filter((writer) => !writer.removed)
+        .filter((writer) => !writer.removed && !writer.held)
         .map(({ did, repoRev, data, spaceRev }) => ({
           did,
           repoRev,
@@ -3361,9 +3413,23 @@ export class Group {
     return swept;
   }
 
-  /** When the next invite lapses, if one does: the alarm takes it back then. */
+  /** When the next invite lapses, or the next label that holds someone out of a writer set, if one does: the alarm takes the one back, and lets in who the other held (`holdTakenDown`), then. */
   nextLapse(): number | undefined {
-    return this.#invites.nextLapse();
+    const account = this.#repo.account();
+    const labels =
+      account?.status === "active" && this.#spaces.holding()
+        ? this.#spaces
+            .uris()
+            .flatMap((space) => this.#inForce(account.did, space))
+            .map((label) => field(label, "exp"))
+            .filter((exp) => typeof exp === "string")
+            .map((exp) => Date.parse(exp))
+            .filter((exp) => !Number.isNaN(exp))
+        : [];
+    const lapses = [this.#invites.nextLapse() ?? Infinity, ...labels];
+    const next = Math.min(...lapses);
+
+    return next === Infinity ? undefined : next;
   }
 
   /** The group's invites waiting, newest first, those before the cursor `before`, for `by` holding `invite` or their roles' `rpc:` permission for the method, for this host (`ours`). */
@@ -3489,7 +3555,9 @@ export class Group {
         );
       }
 
-      this.#spaces.recordWriter(space, repo, rev, data);
+      this.#spaces.recordWriter(space, repo, rev, data, () =>
+        this.#keptOut(account.did, space)(repo)
+      );
     });
   }
 
