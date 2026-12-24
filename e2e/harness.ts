@@ -139,7 +139,10 @@ export const consoleStandIn = (
   terrarium.mount(new URL(GROUP_CONSOLE_URL).host, async (request) => {
     const url = new URL(request.url);
 
-    if (url.pathname.startsWith("/console/")) {
+    if (
+      url.pathname.startsWith("/console/") ||
+      url.pathname === "/oauth-client-metadata.json"
+    ) {
       const body =
         request.method === "GET" || request.method === "HEAD"
           ? undefined

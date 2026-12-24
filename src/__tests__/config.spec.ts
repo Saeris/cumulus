@@ -35,6 +35,23 @@ describe("the host's config", () => {
     });
   });
 
+  it("refuses to start with a console anywhere but at an origin, where its sign-in's own paths would be answered by nothing", () => {
+    expect(
+      configFrom(env({ CONSOLE_URL: "https://groups.test/" })).consoleUrl
+    ).toBe("https://groups.test");
+
+    for (const at of [
+      "https://groups.test/console",
+      "https://groups.test?a",
+      "ftp://groups.test",
+      "groups.test"
+    ]) {
+      expect(() => configFrom(env({ CONSOLE_URL: at }))).toThrow(
+        "CONSOLE_URL is an origin on http or https"
+      );
+    }
+  });
+
   it("holds one group only when told to, and refuses to start where its group's name would be anything but the host's own", () => {
     expect(configFrom(env({ SINGLE_GROUP: "true" })).singleGroup).toBe(true);
     expect(configFrom(env({ SINGLE_GROUP: "on" })).singleGroup).toBe(true);
