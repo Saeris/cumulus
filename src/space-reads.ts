@@ -686,6 +686,7 @@ export const authorizeSpaceSync = async (
       attested = await attestedClient(
         input.clientAttestation,
         spaceHostAud(asDid(at.authority)),
+        config.publicUrl,
         Date.now()
       );
     } catch (cause) {

@@ -168,7 +168,7 @@ export const getAuthorization = async (
   const me = await signedIn(asking, `${INTERNAL}.getAuthorization`);
   const request = await pending(env, String(params["requestUri"]));
   const asked = requested(request);
-  const metadata = await clientOf(request.clientId).then(
+  const metadata = await clientOf(request.clientId, config.publicUrl).then(
     ({ metadata: theirs }) => theirs,
     () => ({})
   );
