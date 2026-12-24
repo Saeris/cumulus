@@ -1,9 +1,9 @@
 /**
- * The reference host's two example apps (`examples/upstream`, vendored at v0.15.0), run as they are against cumulus's built bundle as a sandbox's group host, as a person runs them: each in a Node process of its own, its requests to the network answered by a Terrarium sandbox (`@saeris/terrarium/register`, which forwards them to the sandbox's control API), printing a link a browser opens, where a person signs in at their own PDS.
+ * The reference host's two example apps (`examples/upstream`, vendored at v0.16.0), run as they are against cumulus's built bundle as a sandbox's group host, as a person runs them: each in a Node process of its own, its requests to the network answered by a Terrarium sandbox (`@saeris/terrarium/register`, which forwards them to the sandbox's control API), printing a link a browser opens, where a person signs in at their own PDS.
  *
  * Each runs from a directory laid out as the reference's repository is, `<dir>/lexicons` beside `<dir>/examples/<name>`, as `npm run lex` reads `../../lexicons`: there, the spec's lexicons (`spec/upstream/lexicons`) and atproto's that the examples' code names (`lexicons/upstream`), so the examples are typed by the standard, not by any host's copies. The directory is under `.examples/` in this repository, so the examples find cumulus's own installed packages (the spaces beta's `@atproto/lex`, `lex-space` and `oauth-client-node`, where the examples name the alpha's, the beta being the alpha's wire as released), with nothing installed for them.
  *
- * Cumulus has no console of its own. Unless a build of the reference's is named by `CUMULUS_GROUP_CONSOLE`, the approval page an admin opens at `CONSOLE_URL` (`https://groups.internal`) is played by `consoleStandIn`: it sends `/console/*` on to the host, as the reference's console does, so the admin signs in to the host at their own PDS; and at `/authorize` it approves the app's request as the console's page does when the admin presses its button, by the host's own `getAuthorization` and `approveAuthorization` with the admin's cookie, and sends the browser back to the app.
+ * Cumulus has no console of its own. Unless a build of the reference's is named by `CUMULUS_GROUP_CONSOLE`, the approval page an admin opens at `CONSOLE_URL` (`https://groups.internal`) is played by `consoleStandIn`: it sends `/console/*` and `/oauth-client-metadata.json` on to the host, as the reference's console does, so the admin signs in to the host at their own PDS; and at `/authorize` it approves the app's request as the console's page does when the admin presses its button, by the host's own `getAuthorization` and `approveAuthorization` with the admin's cookie, and sends the browser back to the app.
  */
 import { exec, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -23,7 +23,7 @@ import {
 
 export const ROOT = resolvePath(import.meta.dirname, "..");
 
-/** A build of the reference's console (v0.15.0), to approve apps through its own pages in place of the stand-in. */
+/** A build of the reference's console (v0.16.0), to approve apps through its own pages in place of the stand-in. */
 export const CONSOLE_BUILD = process.env["CUMULUS_GROUP_CONSOLE"];
 
 /** An example laid out to run: the directory it runs in, and the one holding it, which `remove` deletes. */
@@ -130,7 +130,7 @@ export const serveControl = async (
 };
 
 /**
- * The console's part, played for the test at `CONSOLE_URL`: `/console/*` sent on to the host, as the reference's console sends it, so a person signs in to the host at their own PDS and its cookie is kept at the console's address; `/authorize`, the approval page, approving the app's request for the group it names (its login hint, by DID or handle) with that cookie, as the console's page does when its button is pressed, and sending the browser back to the app; anything else, an empty page. Each approval it makes is kept in `approved`.
+ * The console's part, played for the test at `CONSOLE_URL`: `/console/*` and `/oauth-client-metadata.json` sent on to the host, as the reference's console sends it, so a person signs in to the host at their own PDS and its cookie is kept at the console's address; `/authorize`, the approval page, approving the app's request for the group it names (its login hint, by DID or handle) with that cookie, as the console's page does when its button is pressed, and sending the browser back to the app; anything else, an empty page. Each approval it makes is kept in `approved`.
  */
 export const consoleStandIn = (
   terrarium: Terrarium,
