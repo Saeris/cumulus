@@ -13,6 +13,7 @@ import {
 } from "@atcute/did-plc";
 import * as v from "valibot";
 import { invalid, XrpcError } from "./core/xrpc-error";
+import { listedKey, type RotationKeys } from "./rotation-keys";
 
 /**
  * The PLC directory (`PLC_URL`): where a group's identity is published, as the reference host publishes it.
@@ -30,7 +31,7 @@ export interface Genesis {
   readonly handle: string;
   /** Its PDS: this host. */
   readonly pds: string;
-  /** The host's rotation key, the only one: it signs every operation for its groups. */
+  /** The host's rotation key as it is now, the only one the DID is given. */
   readonly rotationKey: PrivateKey;
 }
 
@@ -169,7 +170,7 @@ export interface Change {
 export const operationAfter = async (
   cid: string,
   was: NonNullable<Latest["says"]>,
-  rotationKey: PrivateKey,
+  keys: RotationKeys,
   change: Change
 ): Promise<Operation> => {
   const asked = v.safeParse(defs.unsignedOperation, {
@@ -185,7 +186,8 @@ export const operationAfter = async (
     throw invalid(`not a PLC operation: ${asked.issues[0].message}`);
   }
 
-  const operation = await signOperation(asked.output, rotationKey);
+  const { key } = listedKey(keys, was.rotationKeys) ?? keys.current;
+  const operation = await signOperation(asked.output, key);
 
   try {
     validateIncomingOp(operation);
@@ -199,12 +201,12 @@ export const operationAfter = async (
 };
 
 /**
- * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with this host's rotation key, which must be one the last operation lists for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
+ * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with whichever of this host's rotation keys the last operation lists, which it must for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
  */
 export const nextOperation = async (
   plcUrl: string,
   did: string,
-  rotationKey: PrivateKey,
+  keys: RotationKeys,
   change: Change
 ): Promise<{ operation: Operation; applicable: boolean }> => {
   const last = await latest(plcUrl, did);
@@ -215,10 +217,8 @@ export const nextOperation = async (
   }
 
   return {
-    operation: await operationAfter(last.cid, was, rotationKey, change),
-    applicable: was.rotationKeys.includes(
-      await rotationKey.exportPublicKey("did")
-    )
+    operation: await operationAfter(last.cid, was, keys, change),
+    applicable: listedKey(keys, was.rotationKeys) !== undefined
   };
 };
 
@@ -226,10 +226,10 @@ export const nextOperation = async (
 export const updateOperation = async (
   plcUrl: string,
   did: string,
-  rotationKey: PrivateKey,
+  keys: RotationKeys,
   change: Change
 ): Promise<Operation> =>
-  (await nextOperation(plcUrl, did, rotationKey, change)).operation;
+  (await nextOperation(plcUrl, did, keys, change)).operation;
 
 /** How long after an operation one signed by a key of higher priority may still displace it, as plc.directory has it. */
 const RECOVERY_MS = 72 * 60 * 60 * 1000;
@@ -241,14 +241,14 @@ export interface Outstanding {
 }
 
 /**
- * Makes `signed`, an operation this host's rotation key signed for `did` and handed out, one the directory can never take, unless it has taken it already. By the directory's own rules an operation is taken only on top of the DID's latest, or in place of an operation after the one it was built on that a key of lower priority than its own signed, within 72 hours of it: so while `signed` is built on the latest, an operation of this host's own on top of it, signed by the same key, ends it. That operation changes nothing: it says again what the latest says.
+ * Makes `signed`, an operation a rotation key of this host's signed for `did` and handed out, one the directory can never take, unless it has taken it already. By the directory's own rules an operation is taken only on top of the DID's latest, or in place of an operation after the one it was built on that a key of lower priority than its own signed, within 72 hours of it: so while `signed` is built on the latest, an operation of this host's own on top of it, signed by the same key, ends it. That operation changes nothing: it says again what the latest says.
  *
  * `"applied"`: the directory took `signed`, so the group's identity is no longer this host's to change, and nothing is sent. `"withdrawn"`: it can never be taken now, by what was sent or what the directory holds already. A time: it may still displace the operation after the one it was built on, which a key of lower priority than this host's signed (none this host writes), until then, when it is looked at again. The directory unreachable or refusing is thrown, for the caller to try again.
  */
 export const withdraw = async (
   plcUrl: string,
   did: string,
-  rotationKey: PrivateKey,
+  keys: RotationKeys,
   signed: Outstanding,
   now: number
 ): Promise<"applied" | "withdrawn" | number> => {
@@ -267,12 +267,14 @@ export const withdraw = async (
     return "withdrawn";
   }
 
+  const listed = built.operation.rotationKeys ?? [];
+  const ours = listedKey(keys, listed);
+
   if (after !== undefined) {
-    const ours = await rotationKey.exportPublicKey("did");
     const closes = Date.parse(after.createdAt) + RECOVERY_MS;
 
     // No key below this host's to have signed what came after, or too late to displace it.
-    return built.operation.rotationKeys?.at(-1) === ours || closes <= now
+    return (ours !== undefined && listed.at(-1) === ours.did) || closes <= now
       ? "withdrawn"
       : closes;
   }
@@ -288,7 +290,7 @@ export const withdraw = async (
       verificationMethods: was.verificationMethods,
       services: was.services
     },
-    rotationKey
+    (ours ?? keys.current).key
   );
   const response = await fetch(`${plcUrl}/${did}`, {
     method: "POST",
@@ -353,12 +355,12 @@ export const submit = async (
 };
 
 /**
- * Ends `did` in the directory, as only this host's rotation key can: a tombstone after its last operation. Whether it is ended, as it is already when asked again. A DID someone else holds a rotation key to (a steward's recovery key) is theirs to keep, and is left alone, as the reference leaves it. The directory unreachable or refusing is thrown.
+ * Ends `did` in the directory, as only a rotation key of this host's can: a tombstone after its last operation. Whether it is ended, as it is already when asked again. A DID someone else holds a rotation key to (a steward's recovery key) is theirs to keep, and is left alone, as the reference leaves it. The directory unreachable or refusing is thrown.
  */
 export const tombstone = async (
   plcUrl: string,
   did: string,
-  rotationKey: PrivateKey
+  keys: RotationKeys
 ): Promise<boolean> => {
   const last = await lastEntry(plcUrl, did);
 
@@ -366,9 +368,13 @@ export const tombstone = async (
     return true;
   }
 
-  const ours = await rotationKey.exportPublicKey("did");
+  const listed = last.operation.rotationKeys ?? [];
+  const ours = listedKey(keys, listed);
 
-  if ((last.operation.rotationKeys ?? []).some((key) => key !== ours)) {
+  if (
+    ours === undefined ||
+    listed.some((key) => listedKey(keys, [key]) === undefined)
+  ) {
     return false;
   }
 
@@ -376,10 +382,7 @@ export const tombstone = async (
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(
-      await signTombstone(
-        { type: "plc_tombstone", prev: last.cid },
-        rotationKey
-      )
+      await signTombstone({ type: "plc_tombstone", prev: last.cid }, ours.key)
     ),
     signal: AbortSignal.timeout(PLC_MS)
   });

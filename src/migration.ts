@@ -16,11 +16,11 @@
 import * as CID from "@atcute/cid";
 import {
   P256PrivateKeyExportable,
-  Secp256k1PrivateKey,
   Secp256k1PrivateKeyExportable
 } from "@atcute/crypto";
 import { isDid } from "@atcute/lexicons/syntax";
-import { fromBase16, toBase64 } from "@atcute/multibase";
+import { toBase64 } from "@atcute/multibase";
+import { rotationKeysOf } from "./rotation-keys";
 import { BLOB_UPLOAD_LIMIT, blobKey, servedAs } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
@@ -367,11 +367,9 @@ export const IMPORT_AT_MOST = 30 * 1024 * 1024;
 export const byArrival = (headers: Headers): boolean =>
   /^bearer /iu.test(headers.get("authorization") ?? "");
 
-/** This host's rotation key, as a `did:key`. */
+/** This host's rotation key, as a `did:key`: the one it has now, which a group arriving is to list. */
 const rotationDid = async (config: Config): Promise<string> =>
-  (
-    await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
-  ).exportPublicKey("did");
+  (await rotationKeysOf(config)).current.did;
 
 /**
  * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves), which on a host that holds one group (`SINGLE_GROUP`) is the host's own name, taken only while it holds none (`GroupLimitReached`); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
@@ -498,7 +496,7 @@ const arriving = async (
     throw new XrpcError(401, "AuthMissing", "a token is required");
   }
 
-  const did = await groupOfToken(config.rotationKey, token);
+  const did = await groupOfToken(config, token);
 
   if (did === undefined) {
     throw new XrpcError(401, "InvalidToken", "the token is invalid");

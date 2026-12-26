@@ -143,6 +143,17 @@ describe("the host's config", () => {
       "PLC_ROTATION_KEY is a 32-byte private key as hex"
     ],
     [
+      "a previous rotation key that isn't one",
+      { PLC_ROTATION_KEY_PREVIOUS: "" },
+      "PLC_ROTATION_KEY_PREVIOUS is a 32-byte private key as hex"
+    ],
+    // The groups that list it would be taken for changed, and the secret deleted.
+    [
+      "one rotation key as both",
+      { PLC_ROTATION_KEY_PREVIOUS: KEY.toUpperCase() },
+      "PLC_ROTATION_KEY and PLC_ROTATION_KEY_PREVIOUS are the same key"
+    ],
+    [
       "no signing key",
       { SIGNING_KEY: "" },
       "SIGNING_KEY is a 32-byte private key as hex"

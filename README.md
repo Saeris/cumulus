@@ -96,11 +96,12 @@ The variables are named as the reference host names them.
 | `PDS_CRAWLERS`                         | none                              | comma-separated relays asked to crawl the host, every 20 minutes                                                                                                                                                                                                                           |
 | `HOST_ADMINS`                          | nobody                            | comma-separated DIDs of who runs the host: who may take a group's account down and put it back (`com.atproto.admin.updateSubjectStatus`)                                                                                                                                                   |
 | `PLC_ROTATION_KEY` (secret)            | none: required                    | the K256 key that signs every group's PLC operations, as hex                                                                                                                                                                                                                               |
+| `PLC_ROTATION_KEY_PREVIOUS` (secret)   | none                              | the one before it, which signs for the groups that list it still, while it is changed: see [Keys](./docs/keys.md#changing-the-hosts-rotation-key)                                                                                                                                          |
 | `SIGNING_KEY` (secret)                 | none: required                    | the K256 key of the host's `did:web` document, as hex                                                                                                                                                                                                                                      |
-| `KEY_ENCRYPTION_KEY` (secret)          | none                              | the AES-256 key each group's own private keys are stored sealed under, as hex, or `off`: see [Groups' keys](./docs/keys.md)                                                                                                                                                                |
+| `KEY_ENCRYPTION_KEY` (secret)          | none                              | the AES-256 key each group's own private keys are stored sealed under, as hex, or `off`: see [Keys](./docs/keys.md)                                                                                                                                                                        |
 | `KEY_ENCRYPTION_KEY_PREVIOUS` (secret) | none                              | the one they were sealed under before, still read, while it is changed                                                                                                                                                                                                                     |
 
-`PLC_ROTATION_KEY` and `SIGNING_KEY` are each a secp256k1 private key as 64 hex digits, and `KEY_ENCRYPTION_KEY` 64 random ones. Under Terrarium, the sandbox sets all of these but the last two.
+`PLC_ROTATION_KEY` and `SIGNING_KEY` are each a secp256k1 private key as 64 hex digits, and `KEY_ENCRYPTION_KEY` 64 random ones. Under Terrarium, the sandbox sets all of these but `KEY_ENCRYPTION_KEY` and the two previous keys.
 
 ## 🛠 Managing a host
 
@@ -110,7 +111,9 @@ The variables are named as the reference host names them.
 
 **Host administrators.** `HOST_ADMINS` names who runs the host. They may take a group's account down and put it back (`com.atproto.admin.updateSubjectStatus`, or the reference's `takeDownGroup` and `restoreGroup`), as a PDS's operators take down an account: a group taken down answers `RepoTakendown`, says so on the firehose, and every session acting as it ends until it is put back. They act on the account alone: content in a group's spaces is the group's own moderation to take out.
 
-**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. Groups whose keys got out or were lost can be given new ones. [Groups' keys](./docs/keys.md) says how to turn sealing on, change its key, check it and turn it off again, what to keep a copy of, and how to give groups new keys: read it before setting one.
+**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. Groups whose keys got out or were lost can be given new ones. [Keys](./docs/keys.md) says how to turn sealing on, change its key, check it and turn it off again, what to keep a copy of, and how to give groups new keys: read it before setting one.
+
+**The host's rotation key.** `PLC_ROTATION_KEY` signs every change to a group's identity, and the console's sessions rest on it, so whoever else has it can take the groups and sign in as anyone. Where it may have got out, another can be put in its place in every group: [Changing the host's rotation key](./docs/keys.md#changing-the-hosts-rotation-key).
 
 **Moderation** is each group's own: its labels, which it writes beside what they label, and reports and appeals, which open subjects in a queue the host keeps privately, read and resolved by members whose roles hold `mod.read` and `mod.resolve`. See [Features](#-features) for what is missing.
 
@@ -145,7 +148,7 @@ Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the re
 
 - [What the host answers](./docs/api.md): every route and method, who may call it, and what it does.
 - [Architecture](./docs/architecture.md): the Worker, its Durable Objects, the firehose's hand-over and roles, for anyone reading or changing the code.
-- [Groups' keys](./docs/keys.md): sealing them, changing the key they are sealed under, turning it off again, and giving groups new keys.
+- [Keys](./docs/keys.md): sealing groups' keys, changing the key they are sealed under, turning it off again, giving groups new keys, and changing the host's rotation key.
 - [Conformance](./docs/conformance.md): where it stands against the spec and the reference host, how that is checked, and the known gaps.
 - [Contributing](./CONTRIBUTING.md): the toolchain, the tests and what they need, and keeping the vendored spec and examples in step.
 

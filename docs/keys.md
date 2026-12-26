@@ -1,6 +1,6 @@
-# Groups' keys
+# Keys
 
-How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; and how to give groups new keys, where the ones they have got out or were lost. For whoever runs a host.
+How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; how to give groups new keys, where the ones they have got out or were lost; and how to change the host's own rotation key. For whoever runs a host.
 
 Each group has two private keys, made by the host: the K256 key it signs its repo, its space credentials and its service auth with, and the P-256 key others agree secrets with. They are stored in the group's Durable Object: as they are, unless the host has a **key-encryption key**, and then sealed under it.
 
@@ -10,16 +10,18 @@ Each group has two private keys, made by the host: the K256 key it signs its rep
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `KEY_ENCRYPTION_KEY`          | what groups' keys are stored under now: a key of 32 random bytes, as hex; or `off`, to store them unsealed |
 | `KEY_ENCRYPTION_KEY_PREVIOUS` | the key they were sealed under before, still read while any are                                            |
+| `PLC_ROTATION_KEY`            | the host's rotation key, which signs every group's operations in the PLC directory: a K256 key, as hex     |
+| `PLC_ROTATION_KEY_PREVIOUS`   | the one before it, only while it is [being changed](#changing-the-hosts-rotation-key)                      |
 
-With neither, keys are stored unsealed. The host refuses to start on a value that is no key, on one key given as both, and on a previous key with no `KEY_ENCRYPTION_KEY` beside it, as a secret deleted by mistake would leave it.
+With neither key-encryption key, keys are stored unsealed. The host refuses to start on a value that is no key, on one key given as both the one in use and the previous one, and on a previous key-encryption key with no `KEY_ENCRYPTION_KEY` beside it, as a secret deleted by mistake would leave it.
 
-A group's keys are read under either secret, and stored again as the settings say when they are next used. A group nothing asks of isn't, so each change ends by asking it of every group.
+A group's keys are read under either key-encryption key, and stored again as the settings say when they are next used. A group nothing asks of isn't, so each change ends by asking it of every group.
 
 ## What sealing does, and what it doesn't
 
 It protects against someone who gets what is stored and not the Worker's secrets: a copy of it, or an account member who can open Data Studio in the dashboard.
 
-It doesn't protect against anyone who can run or change the Worker, which holds the secret, nor against Cloudflare; nor against anyone with `PLC_ROTATION_KEY`, which can take over every group's identity. Nor does it undo what was stored before: Cloudflare keeps 30 days of each object's past for point-in-time recovery, keys unsealed then among it. If an unsealed key may have got out, only a new key helps: [give the groups new ones](#giving-groups-new-keys).
+It doesn't protect against anyone who can run or change the Worker, which holds the secret, nor against Cloudflare; nor against anyone with `PLC_ROTATION_KEY`, who can take every group's identity and sign in to the console as anyone ([what it can do](#changing-the-hosts-rotation-key)). Nor does it undo what was stored before: Cloudflare keeps 30 days of each object's past for point-in-time recovery, keys unsealed then among it. If an unsealed key may have got out, only a new key helps: [give the groups new ones](#giving-groups-new-keys).
 
 > [!CAUTION]
 >
@@ -85,7 +87,7 @@ Each group gets a new signing key and a new KEM key in place of those it has, wh
 
 **When.** When the keys the groups have may have got out: stored unsealed and copied, or sealed under a key-encryption key that got out. When a key-encryption key is lost for good, with the keys sealed under it. When a group's object was recovered to a time before its keys were last changed. It is not something to do on a schedule.
 
-It doesn't help where `PLC_ROTATION_KEY` may have got out: whoever has it can put keys of their own in a group's DID document, before or after.
+It doesn't help where `PLC_ROTATION_KEY` may have got out: whoever has it can put keys of their own in a group's DID document, before or after. [Change that](#changing-the-hosts-rotation-key) first.
 
 **Before starting.**
 
@@ -151,7 +153,94 @@ There is no going back to the keys before. An object recovered to a time before 
 
 The script asks `test.cumulus.changeGroupKeys`, a page of groups to a call ([What the host answers](./api.md#running-the-host)).
 
+## Changing the host's rotation key
+
+`PLC_ROTATION_KEY` is listed in the PLC directory, for every group, as a key that may change its DID document. Changing it puts another in its place, by one operation per group in the PLC directory, signed by the one before. The host holds both until every group is done. Nothing else of a group changes: its DID, its handle, its own keys, its records, its members. Any other rotation key a group lists, a steward's say, stays as it is, and before or after the host's as it was.
+
+**What it can do in someone else's hands.** They can:
+
+- take every group's identity: write their own keys and address in its DID document, and end the host's say in it;
+- sign in to the console as anyone, an operator among them, with a cookie they make themselves, and see and do there what that person may. The key the console's cookies are signed with is made from this one.
+
+By itself it reads nothing that is stored: not the groups' private keys, nor what is in their spaces.
+
+**When.** When it may have got out, or someone who had it no longer should. It is not something to do on a schedule.
+
+> [!CAUTION]
+>
+> **It doesn't win against someone already using it.** The directory lets a key undo what another did only if it ranks above it, and never what a key of the same rank did: where they were first, the group is theirs, and shows as `uncontrolled`, or as `elsewhere` if they named another host. Where the host is first, the key they have can do nothing more to that group. So change it as soon as you suspect, and no later. What protects against it is a key that ranks above the host's, held somewhere else: recovery keys, which this host doesn't offer yet ([Known gaps](./conformance.md#known-gaps)).
+
+> [!CAUTION]
+>
+> **Losing every copy of the key in use is final, for every group.** Nobody can change their DID documents again, but whoever holds another rotation key of theirs: they can't be given new keys, nor move to another host. Cloudflare never shows a secret again once it is set, so while the only copy is the one the host has, groups work and it can't be changed: don't set another over it.
+
+**Before starting.**
+
+1. Have every request answered by a version of the Worker that knows of the previous key (no gradual deployment under way).
+2. Find the copy of the key in use. It is needed to be set as the previous one.
+3. Make the new one, `openssl rand -hex 32`, and keep a copy of it somewhere that isn't Cloudflare, before it is set.
+4. If the key got out with the host's other secrets, those need changing too: [the key-encryption key](#changing-the-key), then [the groups' own keys](#giving-groups-new-keys), after this one.
+
+**Doing it.** Set both **at once**: the one in use as `PLC_ROTATION_KEY_PREVIOUS` and the new one as `PLC_ROTATION_KEY`. `npx wrangler secret bulk <file>` takes both from a JSON file, which you then delete. Set one at a time, the previous one goes first; between the two the host refuses to start (it is told one key as both), and nothing is changed. Then, signed in as for the scripts above (`OPERATOR_PDS`, `OPERATOR` and `OPERATOR_PASSWORD`):
+
+```bash
+node scripts/change-keys.ts rotation https://groups.example.com --check
+```
+
+changes nothing, and says which of the two each group lists. `current` and `previous` are the host's two keys as the directory names them, to compare with what `https://plc.directory/<did>/data` lists as a group's `rotationKeys`. Then for every group:
+
+```bash
+node scripts/change-keys.ts rotation https://groups.example.com
+```
+
+```json
+{
+  "current": "did:key:zQ3sh...",
+  "previous": "did:key:zQ3sh...",
+  "groups": 12,
+  "states": { "current": 10, "elsewhere": 1, "arriving": 1 },
+  "arriving": ["did:plc:..."],
+  "uncontrolled": [],
+  "failed": [],
+  "done": false
+}
+```
+
+It may be stopped at any point and run again: a group already changed is left alone. Meanwhile the host signs for each group with whichever of the two it lists, and gives new groups, and those arriving, the new one alone.
+
+**What people see.**
+
+- Everyone signed in to the console is signed out the moment the new key is set, and signs in again. Their PDS may refuse that at first (`Signing in failed`): it keeps what it read of the console, with the key made from the one before, for 10 minutes on Bluesky's PDS and an hour on Cirrus. The script doesn't sign in that way, so an operator can go on.
+- Apps signed in as a group stay so, while the previous key is set. Once it is deleted, one that hasn't renewed its tokens since the change has to sign in again; one in use renews them each hour.
+- An operation a steward had asked for to move a group to another host, and not yet sent, is no longer one the directory takes: they ask for it again. For a group moving here, one its old host signed before the change and not yet submitted names the previous key, and is refused: they ask what to sign again, and go on.
+- Nobody who reads the groups sees anything: a DID document names no rotation keys.
+
+**How to know it is finished.** Run it with `--check` until `done` is true, and the command exits 0: no group lists the previous key, and none is on its way here.
+
+| What `--check` says of a group                                      | What it means, and what to do                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `current`                                                           | It lists the new key, and not the previous one. Nothing.                                                                                                                                                                                                                                                                                                                                                                   |
+| `previous`                                                          | It lists the previous key. Run the script. If it was `current` before, a steward whose key ranks above the host's undid the change, as they may for 72 hours: ask them.                                                                                                                                                                                                                                                    |
+| `arriving`, listed by DID                                           | It is moving here from another host. If the move began before the change, it needs the previous key to finish, and the host can't tell whether it did. Once it has arrived, or its move has lapsed (a day), run the script again.                                                                                                                                                                                          |
+| `elsewhere`                                                         | Its DID document names another host, and lists neither key: it has moved there. Nothing. But if the key got out and more are `elsewhere` than you know to have moved, someone may have taken them with it: ask the stewards of the groups here, and look at the DIDs' logs in the directory.                                                                                                                               |
+| `ended`                                                             | Its DID is ended in the directory. Nothing.                                                                                                                                                                                                                                                                                                                                                                                |
+| `uncontrolled`, listed by DID with the rotation keys it does list   | Its DID document names this host, and neither of its keys. If one it lists is the key from before the change, the previous secret is missing or the wrong one: set it, and run the script. If it is one the host had longer ago, set that as the previous one. If they are its stewards', ask them to put the new one there. If nobody knows them, someone took it with a key that got out. Until then `done` stays false. |
+| `failed`: `the PLC directory refused` its operation                 | It lists the key it did, and works. The directory's own words say why: most often the group had as many operations as the directory takes of a DID in an hour, a day or a week (10, 30 and 100). Run the script again after that.                                                                                                                                                                                          |
+| `failed`: `the PLC directory gave no log`, or the request timed out | The directory couldn't be asked, or didn't answer. Run the script again, which asks it first what it has.                                                                                                                                                                                                                                                                                                                  |
+
+If the key got out, look too for groups whose documents were given keys that aren't theirs: `node scripts/change-keys.ts groups <host> --before 2000-01-01T00:00:00Z --check` calls them `astray`, and [the same without `--check`](#giving-groups-new-keys) puts them right.
+
+**When to delete the previous one.** Only when `--check` says `done`, and says it again some minutes later, as a request begun before the new key was set may have made a group with the one before: `npx wrangler secret delete PLC_ROTATION_KEY_PREVIOUS`. Then `--check` once more. There is no hurry: once no group lists it, it does nothing but let apps that haven't renewed their tokens go on, so it may stay until those have (their sessions last 14 or 90 days without being renewed).
+
+Deleted too early, nothing is lost: groups that list it are `uncontrolled`, their apps are signed out, and a group arriving can't finish. Set it again, and all three go on as they were.
+
+**What is final.** Each operation stays in its DID's public log. The one before has no say in a group that is `current`, whoever has a copy. While the host has both, going back is the same change the other way round: set each in the other's place, and run the script.
+
+The script asks `test.cumulus.changeRotationKey`, a page of groups to a call ([What the host answers](./api.md#running-the-host)).
+
 ## Going back to an earlier version
+
+To one from before the host's rotation key could be changed: first finish any change of it, until `--check` says `done`, as that version knows nothing of the previous key.
 
 To one from before groups could be given new keys: first finish any change of them, until `--check` says `done`. A group left `changing` there would go on signing with its old keys once the directory names the new ones, until this version is back.
 
@@ -165,5 +254,6 @@ If it was deployed without that, groups whose keys are sealed can't sign there. 
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | its key `is sealed under the key-encryption key <id>, and this host holds` others, or none | A secret was taken away too early, or is the wrong one. Set the one with that id as `KEY_ENCRYPTION_KEY_PREVIOUS`, and run the script. Until then that group signs nothing, and its public repo is still served.                                                                                                                                    |
 | its key `is damaged`                                                                       | The host has the right secret, and what is stored was changed. Only point-in-time recovery of that group's object, to a time before, brings the key back, and its writes since go with it. This host has no way to ask for that: it takes a Worker written to. Or [give the group new keys](#giving-groups-new-keys), which loses nothing it wrote. |
-| the host answers every request with an error, and the log names a setting                  | The two secrets contradict each other or one is no key: the log says which. Nothing stored was touched.                                                                                                                                                                                                                                             |
-| the new key set isn't the one meant                                                        | Groups go on working, sealed under whichever was set. Set the right one as `KEY_ENCRYPTION_KEY` and the one set by mistake as `KEY_ENCRYPTION_KEY_PREVIOUS`, and run the script: which is why a key is copied before it is set, and the old one kept after. If groups are still under a third, put that one back first and finish.                  |
+| the host answers every request with an error, and the log names a setting                  | Two secrets contradict each other or one is no key: the log says which. Nothing stored was touched.                                                                                                                                                                                                                                                 |
+| the new key-encryption key set isn't the one meant                                         | Groups go on working, sealed under whichever was set. Set the right one as `KEY_ENCRYPTION_KEY` and the one set by mistake as `KEY_ENCRYPTION_KEY_PREVIOUS`, and run the script: which is why a key is copied before it is set, and the old one kept after. If groups are still under a third, put that one back first and finish.                  |
+| the new rotation key set isn't the one meant                                               | Groups go on working. Keep a copy of the one that was set, as groups changed or made since list it; finish the change to it, then change it for the right one.                                                                                                                                                                                      |

@@ -8,9 +8,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { decode, encode } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
-import { Secp256k1PrivateKey } from "@atcute/crypto";
 import { defs, type Operation } from "@atcute/did-plc";
-import { fromBase16, toBase64 } from "@atcute/multibase";
+import { toBase64 } from "@atcute/multibase";
 import { concat } from "@atcute/uint8array";
 import {
   createCommitMacHeaders,
@@ -33,11 +32,17 @@ import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { misnamed } from "./archives";
-import type { KeysOutcome, KeysState } from "./change-keys";
+import type {
+  KeysOutcome,
+  KeysState,
+  RotationOutcome,
+  RotationStands
+} from "./change-keys";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import type { Founding } from "./founders";
 import { Preferences } from "./preferences";
+import { listedKey, rotationKeysOf, type RotationKeys } from "./rotation-keys";
 import { integer, text } from "./sql";
 import {
   latest,
@@ -673,7 +678,7 @@ export class GroupDO extends DurableObject<Env> {
     check: boolean
   ): Promise<KeysState> {
     const { plcUrl, publicUrl } = configFrom(this.env);
-    const rotation = await this.#rotationKey();
+    const rotation = await this.#rotationKeys();
     const last = await latest(plcUrl, did);
     const says = last.says;
     const change = this.#repo.keyChange();
@@ -694,9 +699,7 @@ export class GroupDO extends DurableObject<Env> {
       return says === undefined ? "ended" : "elsewhere";
     }
 
-    const controlled = says.rotationKeys.includes(
-      await rotation.exportPublicKey("did")
-    );
+    const controlled = listedKey(rotation, says.rotationKeys) !== undefined;
 
     if (
       !check &&
@@ -790,11 +793,109 @@ export class GroupDO extends DurableObject<Env> {
   /** Makes the new keys the group's (`Repo.takeKeys`), the directory having taken the operation naming them, built on the one at `prev`: one handed out that was built on the same (`signPlcOperation`) can never be taken now, and is forgotten. */
   async #takeKeys(prev: string | null): Promise<void> {
     await this.#repo.takeKeys(this.#arrival() !== undefined, () => {
-      this.ctx.storage.sql.exec(
-        "DELETE FROM plc_outstanding WHERE prev = ?",
-        prev
-      );
+      this.#outrun(prev);
     });
+  }
+
+  /** Forgets the operation handed out if it was built on the one at `prev`, as is one the directory has taken since from this host, by a key of the same rank: it can never be taken now. */
+  #outrun(prev: string | null): void {
+    this.ctx.storage.sql.exec(
+      "DELETE FROM plc_outstanding WHERE prev = ?",
+      prev
+    );
+  }
+
+  /**
+   * Puts the host's rotation key in the place of the one before it in the group's DID document, where that is listed still, or with `check` only says which it lists: each `RotationState`, or why the directory could not be asked or refused. None of an account being made, or deleted. Nothing of it is kept here, as the directory's last operation says how far it is; and nothing is told the network, as a DID document names no rotation keys. In the serial section, as every operation this host signs for the group is.
+   */
+  async changeRotationKey(
+    check: boolean
+  ): Promise<RotationOutcome | undefined> {
+    return this.#serially(async () => {
+      const did = this.#repo.account()?.did;
+      const arrival = this.#arrival();
+
+      if (did === undefined) {
+        return undefined;
+      }
+
+      if (arrival !== undefined && arrival.state !== "submitted") {
+        return { state: "arriving" };
+      }
+
+      try {
+        const now = await this.#changeRotationKey(did, check);
+
+        // Its key is changed, and it needs the one before all the same: the session that brings it may have been given out under that, and there is no other to finish with.
+        return arrival !== undefined && now.state === "current"
+          ? { state: "arriving" }
+          : now;
+      } catch (cause) {
+        return {
+          message: cause instanceof Error ? cause.message : String(cause)
+        };
+      }
+    });
+  }
+
+  async #changeRotationKey(
+    did: string,
+    check: boolean
+  ): Promise<RotationStands> {
+    const { plcUrl, publicUrl } = configFrom(this.env);
+    const keys = await this.#rotationKeys();
+    const { current, previous } = keys;
+    const { cid, says } = await latest(plcUrl, did);
+
+    if (says === undefined) {
+      return { state: "ended" };
+    }
+
+    const { rotationKeys: listed, services } = says;
+
+    if (previous === undefined || !listed.includes(previous.did)) {
+      if (listed.includes(current.did)) {
+        return { state: "current" };
+      }
+
+      return services["atproto_pds"]?.endpoint === publicUrl
+        ? { state: "uncontrolled", rotationKeys: listed }
+        : { state: "elsewhere" };
+    }
+
+    if (check) {
+      return { state: "previous" };
+    }
+
+    // In its place, so whoever else holds a key to the DID ranks before or after this host as they did; and never beside it, as one that got out would keep its power.
+    const operation = await operationAfter(cid, says, keys, {
+      rotationKeys: [
+        ...new Set(
+          listed.map((key) => (key === previous.did ? current.did : key))
+        )
+      ]
+    });
+    const refused = await offer(plcUrl, did, operation).then(
+      (refusal) => refusal?.message,
+      (cause: unknown) =>
+        cause instanceof Error ? cause.message : String(cause)
+    );
+
+    if (refused !== undefined) {
+      // Taken all the same, if its answer was lost.
+      const { says: now } = await latest(plcUrl, did);
+
+      if (
+        now?.rotationKeys.includes(current.did) !== true ||
+        now.rotationKeys.includes(previous.did)
+      ) {
+        throw new Error(refused);
+      }
+    }
+
+    this.#outrun(cid);
+
+    return { state: "current" };
   }
 
   /** Makes `writes` to the group's repo as one commit: the write path the host's own methods use. */
@@ -1414,7 +1515,7 @@ export class GroupDO extends DurableObject<Env> {
 
   // ── Moving to another host ─────────────────────────────────────────
 
-  /** Whether the group's DID document names this host as it holds the group, as a PDS checks an account's before switching it on (`validDid`): this host's rotation key among its rotation keys, this host as its PDS, and the group's signing and KEM keys here as its own. */
+  /** Whether the group's DID document names this host as it holds the group, as a PDS checks an account's before switching it on (`validDid`): a rotation key of this host's among its rotation keys, this host as its PDS, and the group's signing and KEM keys here as its own. */
   async #validDid(did: string): Promise<boolean> {
     return (await this.#namesHere(did)) ?? false;
   }
@@ -1435,13 +1536,11 @@ export class GroupDO extends DurableObject<Env> {
       verificationMethods?: Record<string, string>;
       services?: Record<string, { endpoint?: string }>;
     }>();
-    const rotation = await (
-      await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
-    ).exportPublicKey("did");
+    const rotation = await rotationKeysOf(config);
     const keys = doc.verificationMethods ?? {};
 
     return (
-      (doc.rotationKeys ?? []).includes(rotation) &&
+      listedKey(rotation, doc.rotationKeys ?? []) !== undefined &&
       doc.services?.["atproto_pds"]?.endpoint === config.publicUrl &&
       keys["atproto"] ===
         (await (await this.#repo.signer()).exportPublicKey("did")) &&
@@ -1586,7 +1685,7 @@ export class GroupDO extends DurableObject<Env> {
         const settled = await withdraw(
           configFrom(this.env).plcUrl,
           did,
-          await this.#rotationKey(),
+          await this.#rotationKeys(),
           held,
           now
         );
@@ -1616,10 +1715,8 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  async #rotationKey(): Promise<Secp256k1PrivateKey> {
-    return Secp256k1PrivateKey.importRaw(
-      fromBase16(configFrom(this.env).rotationKey)
-    );
+  async #rotationKeys(): Promise<RotationKeys> {
+    return rotationKeysOf(configFrom(this.env));
   }
 
   /**
@@ -1638,14 +1735,14 @@ export class GroupDO extends DurableObject<Env> {
         this.#mayStillSign(now);
 
         const { plcUrl } = configFrom(this.env);
-        const key = await this.#rotationKey();
+        const keys = await this.#rotationKeys();
         const before = this.#outstanding();
 
         if (before !== undefined) {
           let settled: Awaited<ReturnType<typeof withdraw>>;
 
           try {
-            settled = await withdraw(plcUrl, did, key, before, now);
+            settled = await withdraw(plcUrl, did, keys, before, now);
           } catch (cause) {
             throw new XrpcError(
               502,
@@ -1666,7 +1763,7 @@ export class GroupDO extends DurableObject<Env> {
         const { operation, applicable } = await nextOperation(
           plcUrl,
           did,
-          key,
+          keys,
           change
         );
 

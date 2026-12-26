@@ -1,0 +1,126 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.changeRotationKey",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Put the host's rotation key (PLC_ROTATION_KEY) in the place of the one before it (PLC_ROTATION_KEY_PREVIOUS) in each group's DID document that lists that still, every other key there kept with its rank. A page of groups at a time; asked again, it changes none twice. With check, nothing is changed, and which key each group's document lists is only said. Only the accounts the host names as its operators (HOST_ADMINS) may ask.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "check": {
+              "type": "boolean",
+              "default": false,
+              "description": "Change nothing: only say which key each group's DID document lists."
+            },
+            "cursor": {
+              "type": "string",
+              "description": "From the last page: continues with the groups after it."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "default": 10
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "current",
+            "groups",
+            "states",
+            "arriving",
+            "uncontrolled",
+            "failed"
+          ],
+          "properties": {
+            "current": {
+              "type": "string",
+              "description": "The host's rotation key, as the did:key a DID document's operations list it as."
+            },
+            "previous": {
+              "type": "string",
+              "description": "The one before it, as a did:key, while the host has it."
+            },
+            "groups": {
+              "type": "integer",
+              "description": "How many groups this page looked at."
+            },
+            "states": {
+              "type": "array",
+              "description": "How those groups' DID documents stand after this call, but for those in `failed`.",
+              "items": { "type": "ref", "ref": "#count" }
+            },
+            "arriving": {
+              "type": "array",
+              "description": "The groups on their way here from another host, which need the key before until they have arrived.",
+              "items": { "type": "string", "format": "did" }
+            },
+            "uncontrolled": {
+              "type": "array",
+              "description": "The groups whose DID documents name this host as their PDS and list neither of its keys, so it can't change them.",
+              "items": { "type": "ref", "ref": "#uncontrolled" }
+            },
+            "failed": {
+              "type": "array",
+              "description": "The groups whose DID documents could not be read or changed.",
+              "items": { "type": "ref", "ref": "#failure" }
+            },
+            "cursor": { "type": "string" }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is none of this host's operators."
+        }
+      ]
+    },
+    "count": {
+      "type": "object",
+      "required": ["state", "groups"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "knownValues": [
+            "previous",
+            "current",
+            "arriving",
+            "elsewhere",
+            "ended",
+            "uncontrolled"
+          ]
+        },
+        "groups": { "type": "integer" }
+      }
+    },
+    "uncontrolled": {
+      "type": "object",
+      "required": ["did", "rotationKeys"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "rotationKeys": {
+          "type": "array",
+          "description": "The rotation keys its DID document lists, as did:keys, the highest rank first.",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["did", "message"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

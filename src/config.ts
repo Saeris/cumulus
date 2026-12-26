@@ -37,6 +37,8 @@ export interface Env {
   readonly SINGLE_GROUP?: string;
   /** Secret: the K256 key it signs its groups' PLC operations with, as hex. */
   readonly PLC_ROTATION_KEY?: string;
+  /** Secret: the one it signed them with before, while it is being changed: it signs for the groups whose DID lists it still. */
+  readonly PLC_ROTATION_KEY_PREVIOUS?: string;
   /** Secret: the K256 key of its own `did:web` document, as hex. */
   readonly SIGNING_KEY?: string;
   /** Secret: the AES-256 key each group's private keys are stored sealed under, as hex; or `off`, to store them as they are again, having sealed them. Stored as they are where it isn't set. */
@@ -66,7 +68,10 @@ export interface Config {
   readonly hostAdmins: readonly string[];
   /** Whether it holds one group at most, whose handle is the host's own name (`src/handles.ts`), as `SINGLE_GROUP` says: `handleDomain` names no group's then. */
   readonly singleGroup: boolean;
+  /** As hex, as are the two after it. What a person's session with the console and an app's proofs rest on is derived from it alone. */
   readonly rotationKey: string;
+  /** The one before it, while it is being changed: it signs for the groups whose DID lists it still (`src/rotation-keys.ts`), and leads the tokens given out under it to their group (`groupOfToken`), nothing else. */
+  readonly previousRotationKey: string | undefined;
   readonly signingKey: string;
   readonly keyEncryption: KeyEncryption;
 }
@@ -122,6 +127,25 @@ const keyEncryptionFrom = (env: Env): KeyEncryption => {
   }
 
   return { current, previous };
+};
+
+/** The host's rotation key, and the one before it while it is being changed, refused where one key is given as both: the groups that list it would be taken for changed already. */
+const rotationFrom = (
+  env: Env
+): Pick<Config, "rotationKey" | "previousRotationKey"> => {
+  const rotationKey = hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY);
+  const previousRotationKey =
+    env.PLC_ROTATION_KEY_PREVIOUS === undefined
+      ? undefined
+      : hex("PLC_ROTATION_KEY_PREVIOUS", env.PLC_ROTATION_KEY_PREVIOUS);
+
+  if (rotationKey === previousRotationKey) {
+    throw new ConfigError(
+      "PLC_ROTATION_KEY and PLC_ROTATION_KEY_PREVIOUS are the same key: the previous one is the one replaced"
+    );
+  }
+
+  return { rotationKey, previousRotationKey };
 };
 
 /** A setting that is on (`true`, `on`) or off (`false`, `off`), as the reference reads `INVITE_REQUIRED`, and `unset` when it isn't set. */
@@ -229,7 +253,7 @@ export const configFrom = (env: Env): Config => {
     crawlers: list(env.PDS_CRAWLERS).map((url) => url.replace(/\/+$/u, "")),
     hostAdmins: list(env.HOST_ADMINS),
     singleGroup,
-    rotationKey: hex("PLC_ROTATION_KEY", env.PLC_ROTATION_KEY),
+    ...rotationFrom(env),
     signingKey: hex("SIGNING_KEY", env.SIGNING_KEY),
     keyEncryption: keyEncryptionFrom(env)
   };

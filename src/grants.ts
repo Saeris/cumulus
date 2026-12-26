@@ -5,6 +5,7 @@
  */
 import { fromBase16, fromBase64Url, toBase64Url } from "@atcute/multibase";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
+import type { Config } from "./config";
 import { hmac, random } from "./dpop";
 import { integer, text } from "./sql";
 
@@ -119,9 +120,12 @@ export const tokenFor = async (
 ): Promise<string> =>
   `${toBase64Url(encodeUtf8(group))}.${await routeMac(rotationKey, group)}.${random(32)}`;
 
-/** The group a token is of, if this host made its prefix: where to look it up, nothing more. A prefix it didn't make wakes no group's object. */
+/** The group a token is of, if this host made its prefix, under its rotation key or the one before while that is being changed, so apps and arrivals keep the tokens they have: where to look it up, nothing more. A prefix it didn't make wakes no group's object. */
 export const groupOfToken = async (
-  rotationKey: string,
+  {
+    rotationKey,
+    previousRotationKey
+  }: Pick<Config, "rotationKey" | "previousRotationKey">,
   token: string
 ): Promise<string | undefined> => {
   const [prefix = "", mac = "", rest, ...more] = token.split(".");
@@ -133,7 +137,13 @@ export const groupOfToken = async (
   try {
     const did = decodeUtf8From(fromBase64Url(prefix));
 
-    return did.startsWith("did:") && mac === (await routeMac(rotationKey, did))
+    if (!did.startsWith("did:")) {
+      return undefined;
+    }
+
+    return mac === (await routeMac(rotationKey, did)) ||
+      (previousRotationKey !== undefined &&
+        mac === (await routeMac(previousRotationKey, did)))
       ? did
       : undefined;
   } catch {
