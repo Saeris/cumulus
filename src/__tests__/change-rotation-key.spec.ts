@@ -255,6 +255,7 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
       groups: 3,
       states: { current: 3 },
       arriving: [],
+      elsewhere: [],
       uncontrolled: [],
       failed: [],
       done: true
@@ -721,18 +722,20 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
         { body: {} }
       )
     );
-    ok(
-      "the takedown",
-      await call(sandbox, oscar, "com.atproto.admin.updateSubjectStatus", {
-        body: {
-          subject: {
-            $type: "com.atproto.admin.defs#repoRef",
-            did: down.did
-          },
-          takedown: { applied: true }
-        }
-      })
-    );
+
+    const takedown = async (did: string): Promise<void> => {
+      ok(
+        "the takedown",
+        await call(sandbox, oscar, "com.atproto.admin.updateSubjectStatus", {
+          body: {
+            subject: { $type: "com.atproto.admin.defs#repoRef", did },
+            takedown: { applied: true }
+          }
+        })
+      );
+    };
+
+    await takedown(down.did);
 
     const [theirs] = await audit(moved.did);
     const services = {
@@ -774,12 +777,26 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
       [off, "current"],
       [down, "current"],
       [kept, "current"],
-      [moved, "elsewhere"],
       [ended, "ended"]
     ] as const) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
       await expect(change(did)).resolves.toEqual({ state });
     }
+
+    // Whoever took a group with the key that got out leaves it just so: its document names another host, and this one has it switched on. So it is listed, by its DID, for an operator to ask whether anyone moved it, though there is nothing left for this host to do.
+    await expect(change(moved.did)).resolves.toEqual({
+      state: "elsewhere",
+      status: "active"
+    });
+
+    const report = await all(true);
+
+    expect(report.states).toMatchObject({ elsewhere: 1 });
+    expect(report.elsewhere).toEqual([{ did: moved.did, status: "active" }]);
+    await takedown(moved.did);
+    await expect(all(true)).resolves.toMatchObject({
+      elsewhere: [{ did: moved.did, status: "takendown" }]
+    });
 
     for (const { did } of [off, down, kept]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn

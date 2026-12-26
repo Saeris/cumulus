@@ -85,6 +85,8 @@ let elsewhere: HostReach;
 let alice: Account;
 let oscar: Account;
 let writes = 0;
+/** The one group here that moves away, its DID. */
+let hazel: string;
 
 const now = (): string => new Date().toISOString();
 
@@ -762,6 +764,7 @@ describe("new keys for a host's groups", () => {
         const group = await makeGroup(sandbox, "alice", "hazel");
         const mover = await groupSession(sandbox, alice, group.did, MOVING);
 
+        hazel = group.did;
         await move(
           { from: sandbox, to: elsewhere },
           group,
@@ -769,8 +772,23 @@ describe("new keys for a host's groups", () => {
           `hazel${elsewhere.handleDomain}`,
           "activated"
         );
+        // Named by another host, and switched on here still: a move with its last step to come, or a group someone took, is told from one that is over.
         await expect(change(group.did)).resolves.toEqual({
-          state: "elsewhere"
+          state: "elsewhere",
+          status: "active"
+        });
+        ok(
+          "switching it off",
+          await asGroup(
+            sandbox,
+            mover,
+            "com.atproto.server.deactivateAccount",
+            { body: {} }
+          )
+        );
+        await expect(change(group.did)).resolves.toEqual({
+          state: "elsewhere",
+          status: "deactivated"
         });
 
         const ended = await makeGroup(sandbox, "alice", "ivy");
@@ -902,6 +920,8 @@ describe("new keys for a host's groups", () => {
           before,
           groups: checked.groups,
           states: { elsewhere: 1, ended: 1, uncontrolled: 1 },
+          // By its DID, for an operator to ask whether anyone moved it.
+          elsewhere: [{ did: hazel, status: "deactivated" }],
           failed: [],
           done: false
         });

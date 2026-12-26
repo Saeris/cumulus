@@ -25,6 +25,7 @@ interface Page<Uncontrolled = string> {
   readonly groups: number;
   readonly states: ReadonlyArray<{ state: string; groups: number }>;
   readonly arriving: readonly string[];
+  readonly elsewhere: ReadonlyArray<{ did: string; status: string }>;
   readonly uncontrolled: readonly Uncontrolled[];
   readonly failed: ReadonlyArray<{ did: string; message: string }>;
   readonly cursor?: string;
@@ -37,11 +38,12 @@ export interface Asked {
   readonly check: boolean;
 }
 
-/** Every page together: `done` when there is nothing left to do for any group. */
+/** Every page together: `done` when there is nothing left for this host to do for any group. That says nothing of those `elsewhere`: whether each was moved there or taken, only its stewards know. */
 interface Every<Uncontrolled> {
   readonly groups: number;
   readonly states: Readonly<Record<string, number>>;
   readonly arriving: readonly string[];
+  readonly elsewhere: ReadonlyArray<{ did: string; status: string }>;
   readonly uncontrolled: readonly Uncontrolled[];
   readonly failed: ReadonlyArray<{ did: string; message: string }>;
   readonly done: boolean;
@@ -96,6 +98,7 @@ const together = <Uncontrolled>(
     groups: pages.reduce((sum, { groups }) => sum + groups, 0),
     states,
     arriving: pages.flatMap((page) => page.arriving),
+    elsewhere: pages.flatMap((page) => page.elsewhere),
     uncontrolled: pages.flatMap((page) => page.uncontrolled),
     failed,
     done:
