@@ -3001,7 +3001,7 @@ export class GroupDO extends DurableObject<Env> {
       const { payload } = parseSpaceToken("credential", credential);
       const expiresAt = payload.exp * 1000;
 
-      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for an hour, and nothing would revoke it.
+      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for ten minutes, and nothing would revoke it.
       decide(Date.now());
       this.#credentials.issued(
         space,
