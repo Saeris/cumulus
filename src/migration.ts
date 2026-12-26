@@ -193,7 +193,7 @@ export const requestPlcOperationSignature = async (
 };
 
 /**
- * The group's next PLC operation, signed by this host's rotation key, as a PDS's `signPlcOperation` makes its account's: what the input names (the rotation keys, handles, verification methods and services the new host recommends) in place of what the last operation has, the rest kept. Not sent to the directory: the new host submits it. A `token` is taken and not read, as no code was sent. Good for a day, unless the group's object withdraws it sooner (`GroupDO.signPlcOperation`).
+ * The group's next PLC operation, signed by this host's rotation key, as a PDS's `signPlcOperation` makes its account's: what the input names (the rotation keys, handles, verification methods and services the new host recommends) in place of what the last operation has, the rest kept, and with it the rotation keys its stewards hold, though the input leaves them out, where it moves away. Not sent to the directory: the new host submits it. A `token` is taken and not read, as no code was sent. Good for a day, unless the group's object withdraws it sooner (`GroupDO.signPlcOperation`).
  */
 export const signPlcOperation = async (
   env: Env,

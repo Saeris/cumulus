@@ -1,3 +1,4 @@
+import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
 import {
   createTerrarium,
   membersSpace,
@@ -763,6 +764,66 @@ describe.skipIf(CONSOLE_BUILD === undefined)(
           })
         ).status
       ).toBe(401);
+    }, 120_000);
+
+    it("adds a steward's recovery key to a group, says whose it is, and takes it off again", async () => {
+      const key = await (
+        await Secp256k1PrivateKeyExportable.createKeypair()
+      ).exportPublicKey("did");
+      const lists = async (): Promise<string[]> =>
+        (
+          await (
+            await terrarium.fetch(
+              new Request(`https://plc.directory/${club.did}/data`)
+            )
+          ).json<{ rotationKeys: string[] }>()
+        ).rotationKeys;
+      const [host] = await lists();
+      const context = await browser.newContext();
+
+      await route(context, terrarium, { unowned: "refuse" });
+
+      try {
+        const page = await context.newPage();
+        const keys = page.locator(".recovery-keys li");
+
+        await signInToConsole(
+          page,
+          GROUP_CONSOLE_URL,
+          alice,
+          `/g/${club.handle}/settings/recovery`
+        );
+
+        // The host's own key, and not "This host keeps no keys here", which the page says where the host doesn't answer.
+        await expect(keys.allInnerTexts()).resolves.toEqual([
+          expect.stringContaining("This host")
+        ]);
+        await page.getByRole("button", { name: "Add a recovery key" }).click();
+        await page.getByLabel("A key of yours, as a did:key").fill(key);
+        await page
+          .locator("#add-key")
+          .getByRole("button", { name: "Add", exact: true })
+          .click();
+        await keys.filter({ hasText: key }).waitFor();
+        await expect(keys.allInnerTexts()).resolves.toEqual([
+          expect.stringContaining("A steward's, added by"),
+          expect.stringContaining("This host")
+        ]);
+        await expect(lists()).resolves.toEqual([key, host]);
+
+        const steward = keys.filter({ hasText: key });
+
+        await steward.getByRole("button", { name: "Remove" }).first().click();
+        // Asked to be sure of.
+        await page
+          .locator("#unkey-0")
+          .getByRole("button", { name: "Remove", exact: true })
+          .click();
+        await steward.waitFor({ state: "detached" });
+        await expect(lists()).resolves.toEqual([host]);
+      } finally {
+        await context.close();
+      }
     }, 120_000);
   }
 );

@@ -127,7 +127,7 @@ The variables are named as the reference host names them.
 
 What a group on this host can do today, with what it can't yet beside each. Every route, with who may call it, is in [What the host answers](./docs/api.md).
 
-- **An account of its own**: its identity, its handle under `HANDLE_DOMAIN` (or the host's own name, on a host that holds one group), its public repo, and the firehose. _Not yet_: a handle on a domain of the group's own, or a new handle at all, and recovery keys on its `did:plc`.
+- **An account of its own**: its identity, its handle under `HANDLE_DOMAIN` (or the host's own name, on a host that holds one group), its public repo, and the firehose; and recovery keys on its `did:plc`, which its stewards hold and rank above the host's, so they can [take the group back](./docs/keys.md#recovery-keys) from a host that fails or turns on them. _Not yet_: a handle on a domain of the group's own, or a new handle at all.
 - **Spaces**: its `meta` and `members` spaces and any others it makes, with their policies, roles and memberships; and spaces under atproto's own policies beside the group's, which is how a group keeps an inbox. _Not yet_: atproto's `managedspace` policy.
 - **Members and roles**: joining (at once, by a request a member admits, or by invite, as the group's join policy says) and leaving; roles read from the group's own records, so what someone may do changes the moment their roles do.
 - **Invites**, which the group writes in each invitee's own inbox, at their PDS, which it tells, and which admit them whatever the join policy.
