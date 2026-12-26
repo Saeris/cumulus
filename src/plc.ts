@@ -1,3 +1,5 @@
+import { encode } from "@atcute/cbor";
+import * as CID from "@atcute/cid";
 import type { PrivateKey } from "@atcute/crypto";
 import {
   defs,
@@ -157,6 +159,18 @@ export const latest = async (plcUrl: string, did: string): Promise<Latest> => {
           normalizeOp(operation as unknown as CompatibleOperation)
   };
 };
+
+/** The CID the directory knows `operation` by. */
+export const operationCid = async (operation: Operation): Promise<string> =>
+  CID.toString(await CID.create(CID.CODEC_DCBOR, encode(operation)));
+
+/** Whether the directory has taken the operation `cid` of `did`'s, and nobody has undone it. The directory unreachable or refusing is thrown. */
+export const taken = async (
+  plcUrl: string,
+  did: string,
+  cid: string
+): Promise<boolean> =>
+  (await auditLog(plcUrl, did)).some((entry) => entry.cid === cid);
 
 /** What an update operation changes of the DID's document, as `com.atproto.identity.signPlcOperation` asks it: each part named, the rest as the last operation has it. */
 export interface Change {

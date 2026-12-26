@@ -2,6 +2,7 @@ import {
   P256PrivateKeyExportable,
   Secp256k1PrivateKeyExportable
 } from "@atcute/crypto";
+import { signOperation, type UnsignedOperation } from "@atcute/did-plc";
 import { createClientAttestation } from "@atcute/space/token";
 import * as TID from "@atcute/tid";
 import {
@@ -48,10 +49,15 @@ import { WORKER } from "./worker-host";
  * What the reference host's releases changed that a client can tell, and its own methods this host answers, asked of this host's bundle and, where `CUMULUS_REFERENCE_HOST` names a build of the reference host (the command that starts it, as JSON), of the reference too: both are held to the same answers, so what is written here is what the reference does and not what its release notes were read to say. CONTRIBUTING.md says how the reference is built, and how the version followed is moved.
  */
 
+type DidKey = `did:key:${string}`;
+
 const REFERENCE = process.env["CUMULUS_REFERENCE_HOST"];
 const RESERVED = "www, PDS,,";
 
 const NOTE = "com.example.note";
+
+/** Where the reference is told the PLC directory is: the sandbox's own, passed on to but while a test has it fail (`failing`). Terrarium lets no Worker be told, and this host's answers to a failing one are held in `recovery-keys.spec.ts`. */
+const DIRECTORY = "plc.internal";
 
 const RAW = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 const DAG = "bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
@@ -65,6 +71,7 @@ const command = (asked: string, operator: string): string[] => {
     "env",
     `RESERVED_ADDRESSES=${RESERVED}`,
     `HOST_ADMINS=${operator}`,
+    `PLC_URL=https://${DIRECTORY}`,
     ...words.slice(-1)
   ];
 };
@@ -78,6 +85,21 @@ const nested = (depth: number): Record<string, unknown> => ({
   ) as unknown
 });
 
+/** An Ed25519 key, which atproto signs nothing with. */
+const ED25519 = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+
+/** Keys stewards hold, `count` of them, neither host ever seeing the private halves. */
+const stewardsKeys = async (
+  count: number
+): Promise<{ key: Secp256k1PrivateKeyExportable; did: DidKey }[]> =>
+  Promise.all(
+    Array.from({ length: count }, async () => {
+      const key = await Secp256k1PrivateKeyExportable.createKeypair();
+
+      return { key, did: await key.exportPublicKey("did") };
+    })
+  );
+
 const hosts = ["groups", ...(REFERENCE === undefined ? [] : ["guilds"])];
 
 let terrarium: Terrarium;
@@ -86,6 +108,41 @@ const accounts: Record<string, Account> = {};
 const ports: Record<string, number> = {};
 /** Who runs both hosts: an account whose key this file holds, as its DID is a setting of theirs before the sandbox has any account. */
 let operator: { did: string; key: Secp256k1PrivateKeyExportable };
+/** While set, what the directory answers an operation sent to it, in place of taking it. */
+let failing: number | undefined;
+
+/** `did`'s rotation keys put as `order` puts them, by `key`, a steward's, with no host. */
+const reordered = async (
+  did: string,
+  key: Secp256k1PrivateKeyExportable,
+  order: (keys: DidKey[]) => DidKey[]
+): Promise<void> => {
+  const log = await (
+    await terrarium.fetch(new Request(`https://plc.directory/${did}/log/audit`))
+  ).json<{ cid: string; operation: UnsignedOperation }[]>();
+  const { cid, operation } = log.at(-1)!;
+  const sent = await terrarium.fetch(
+    new Request(`https://plc.directory/${did}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(
+        await signOperation(
+          {
+            type: "plc_operation",
+            prev: cid,
+            rotationKeys: order(operation.rotationKeys),
+            alsoKnownAs: operation.alsoKnownAs,
+            verificationMethods: operation.verificationMethods,
+            services: operation.services
+          },
+          key
+        )
+      )
+    })
+  );
+
+  expect(sent.status).toBe(200);
+};
 
 /** What `host` answers a query sent with no credential at all. */
 const statusOf = async (host: HostReach, path: string): Promise<number> =>
@@ -131,6 +188,16 @@ describe("what the reference host does", () => {
             ])
       ]
     });
+    terrarium.mount(DIRECTORY, async (request) =>
+      failing !== undefined && request.method === "POST"
+        ? Response.json({ message: "not today" }, { status: failing })
+        : terrarium.fetch(
+            new Request(
+              request.url.replace(DIRECTORY, "plc.directory"),
+              request
+            )
+          )
+    );
     await terrarium.fetch(
       new Request(`https://plc.directory/${did}`, {
         method: "POST",
@@ -210,6 +277,97 @@ describe("what the reference host does", () => {
         ).resolves.toMatchObject({ status: 200 });
 
         return uri;
+      };
+
+      /** `takeDownGroup` or `restoreGroup` of `did`, by whoever runs the host. */
+      const operates = async (method: string, did: string): Promise<void> => {
+        const lxm = `org.atgrp.internal.${method}`;
+        const response = await host.fetch(`/xrpc/${lxm}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${await serviceJwt(operator.key, { iss: operator.did, aud: host.did, lxm })}`
+          },
+          body: JSON.stringify({ group: did })
+        });
+
+        ok(method, {
+          status: response.status,
+          body: await response.json<Record<string, unknown>>()
+        });
+      };
+
+      /** Switches `did` on or off by its steward: with a session as the group here, signed in while it is on, as at a PDS; by service auth there, which has methods of its own for it. */
+      const switching = async (
+        did: string
+      ): Promise<(to: "activate" | "deactivate") => Promise<void>> => {
+        const app =
+          name === "guilds"
+            ? undefined
+            : await groupSession(host, alice, did, MOVING);
+        return async (to: "activate" | "deactivate"): Promise<void> => {
+          if (app === undefined) {
+            ok(
+              to,
+              await call(host, alice, `org.atgrp.internal.${to}Group`, {
+                body: { group: did }
+              })
+            );
+
+            return;
+          }
+
+          const { status } = await proven(
+            host,
+            app.key,
+            `/xrpc/com.atproto.server.${to}Account`,
+            {
+              token: app.token,
+              // Switching off takes an input, and switching on none.
+              ...(to === "deactivate" && {
+                headers: { "content-type": "application/json" },
+                body: "{}"
+              })
+            }
+          );
+
+          expect(status).toBe(200);
+        };
+      };
+
+      /** Asked of the group `did`'s recovery keys, by `who`: the status, and the error or what is answered. */
+      const recovery = async (
+        method: "listRecoveryKeys" | "addRecoveryKey" | "removeRecoveryKey",
+        did: string,
+        key?: string,
+        who: Account = alice
+      ): Promise<unknown[]> => {
+        const { status, body } = await call(
+          host,
+          who,
+          `org.atgrp.internal.${method}`,
+          key === undefined
+            ? { params: { group: did } }
+            : { body: { group: did, key } }
+        );
+
+        return [status, body["error"] ?? body];
+      };
+
+      /** Who holds each rotation key `did` lists, as the host says, the highest rank first: a steward's by the key. */
+      const holders = async (did: string): Promise<unknown> => {
+        const [, body] = await recovery("listRecoveryKeys", did);
+        const { keys, hostHolds } = body as {
+          keys: { key: string; holder: string }[];
+          hostHolds: boolean;
+        };
+
+        return {
+          hostHolds,
+          keys: keys.map(({ key, holder }) =>
+            holder === "host" ? holder : key
+          )
+        };
       };
 
       beforeAll(async () => {
@@ -533,6 +691,15 @@ describe("what the reference host does", () => {
           wrongly("org.atgrp.internal.createInviteCode", alice)
         ).resolves.toBe(403);
         await expect(
+          wrongly("org.atgrp.internal.addRecoveryKey")
+        ).resolves.toBe(401);
+        await expect(
+          wrongly("org.atgrp.internal.removeRecoveryKey")
+        ).resolves.toBe(401);
+        await expect(
+          statusOf(host, "org.atgrp.internal.listRecoveryKeys?group=no")
+        ).resolves.toBe(401);
+        await expect(
           statusOf(host, "org.atgrp.internal.listMembers?limit=many")
         ).resolves.toBe(401);
         await expect(
@@ -805,66 +972,15 @@ describe("what the reference host does", () => {
       it("says a group switched on, and one put back, is active on its firehose, which this host follows with who it is and its repo", async () => {
         const paused = await makeGroup(host, "alice", "paused");
         const { seen, close } = await firehoseAt(ports[name]!, paused.did);
-        const operates = async (method: string): Promise<void> => {
-          const lxm = `org.atgrp.internal.${method}`;
-          const response = await host.fetch(`/xrpc/${lxm}`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${await serviceJwt(operator.key, { iss: operator.did, aud: host.did, lxm })}`
-            },
-            body: JSON.stringify({ group: paused.did })
-          });
-
-          ok(method, {
-            status: response.status,
-            body: await response.json<Record<string, unknown>>()
-          });
-        };
-
-        // By its steward: with a session as the group here, signed in while it is on, as at a PDS; by service auth there, which has methods of its own for it.
-        const app =
-          name === "guilds"
-            ? undefined
-            : await groupSession(host, alice, paused.did, MOVING);
-        const switches = async (
-          to: "activate" | "deactivate"
-        ): Promise<void> => {
-          if (app === undefined) {
-            ok(
-              to,
-              await call(host, alice, `org.atgrp.internal.${to}Group`, {
-                body: { group: paused.did }
-              })
-            );
-
-            return;
-          }
-
-          const { status } = await proven(
-            host,
-            app.key,
-            `/xrpc/com.atproto.server.${to}Account`,
-            {
-              token: app.token,
-              // Switching off takes an input, and switching on none.
-              ...(to === "deactivate" && {
-                headers: { "content-type": "application/json" },
-                body: "{}"
-              })
-            }
-          );
-
-          expect(status).toBe(200);
-        };
+        const switches = await switching(paused.did);
 
         try {
           await switches("deactivate");
           await switches("activate");
-          await operates("takeDownGroup");
-          await operates("restoreGroup");
+          await operates("takeDownGroup", paused.did);
+          await operates("restoreGroup", paused.did);
           // Down again, so all that putting it back said has been read once this is.
-          await operates("takeDownGroup");
+          await operates("takeDownGroup", paused.did);
           await expect
             .poll(() => seen.filter(({ t }) => t === "#account").length, {
               timeout: 15_000
@@ -895,6 +1011,173 @@ describe("what the reference host does", () => {
         ]);
       });
 
+      it("keeps stewards' recovery keys above its own, in the order they were added, and refuses the rest by the same names (v0.16.0)", async () => {
+        const { did } = await makeGroup(host, "alice", "keyed");
+        const eve = await terrarium.createAccount({ name: `eve-${name}` });
+        const keys = await stewardsKeys(5);
+        const [first, second, third, fourth, fifth] = keys.map(
+          (key) => key.did
+        );
+        const own = (
+          (await recovery("listRecoveryKeys", did))[1] as {
+            keys: { key: string }[];
+          }
+        ).keys[0]!.key;
+
+        await expect(recovery("listRecoveryKeys", did)).resolves.toEqual([
+          200,
+          { keys: [{ key: own, holder: "host" }], hostHolds: true, max: 4 }
+        ]);
+
+        for (const [method, key, who, answer] of [
+          ["addRecoveryKey", first, eve, [403, "Forbidden"]],
+          ["removeRecoveryKey", first, eve, [403, "Forbidden"]],
+          ["listRecoveryKeys", undefined, eve, [403, "Forbidden"]],
+          // Who may comes before what they sent.
+          ["addRecoveryKey", "did:web:x.test", eve, [403, "Forbidden"]],
+          ["addRecoveryKey", "did:web:x.test", alice, [400, "InvalidKey"]],
+          ["addRecoveryKey", ED25519, alice, [400, "InvalidKey"]],
+          ["addRecoveryKey", "no key", alice, [400, "InvalidRequest"]],
+          ["addRecoveryKey", own, alice, [400, "AlreadyAdded"]],
+          ["removeRecoveryKey", own, alice, [400, "HostKey"]],
+          ["removeRecoveryKey", first, alice, [400, "UnknownKey"]],
+          ["addRecoveryKey", first, alice, [200, {}]],
+          ["addRecoveryKey", first, alice, [400, "AlreadyAdded"]],
+          ["addRecoveryKey", second, alice, [200, {}]],
+          ["addRecoveryKey", third, alice, [200, {}]],
+          ["addRecoveryKey", fourth, alice, [200, {}]],
+          // Too many, but for one there already, which is asked first.
+          ["addRecoveryKey", fifth, alice, [400, "TooManyKeys"]],
+          ["addRecoveryKey", fourth, alice, [400, "AlreadyAdded"]],
+          ["removeRecoveryKey", second, alice, [200, {}]]
+        ] as const) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+          await expect(recovery(method, did, key, who)).resolves.toEqual(
+            answer
+          );
+        }
+
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: true,
+          keys: [first, third, fourth, "host"]
+        });
+        await expect(recovery("listRecoveryKeys", did)).resolves.toMatchObject([
+          200,
+          {
+            keys: [
+              {
+                key: first,
+                addedBy: alice.did,
+                addedAt: expect.stringMatching(/^\d{4}-.*Z$/u) as unknown
+              },
+              {},
+              {},
+              {}
+            ]
+          }
+        ]);
+
+        // Logged as the member's own doing, with no app named.
+        const { body } = await call(
+          host,
+          alice,
+          "org.atgrp.internal.listGroupTokens",
+          { params: { group: did } }
+        );
+        const [latest, before] = body["activity"] as Record<string, unknown>[];
+
+        expect([latest, before]).toMatchObject([
+          { member: alice.did, action: "removed a recovery key" },
+          { member: alice.did, action: "added a recovery key" }
+        ]);
+        expect(latest).not.toHaveProperty("clientId");
+      });
+
+      it("moves a steward's key from below its own to above it at the next change, and lists them still, but changes none, once its own is gone (v0.16.0)", async () => {
+        const { did } = await makeGroup(host, "alice", "ranked");
+        const [first, second, third] = await stewardsKeys(3);
+
+        await expect(
+          recovery("addRecoveryKey", did, first!.did)
+        ).resolves.toEqual([200, {}]);
+        await reordered(did, first!.key, (keys) => [...keys, second!.did]);
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: true,
+          keys: [first!.did, "host", second!.did]
+        });
+        await expect(
+          recovery("addRecoveryKey", did, third!.did)
+        ).resolves.toEqual([200, {}]);
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: true,
+          keys: [first!.did, second!.did, third!.did, "host"]
+        });
+        await reordered(did, first!.key, (keys) => keys.slice(0, 2));
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: false,
+          keys: [first!.did, second!.did]
+        });
+        await expect(
+          recovery("addRecoveryKey", did, third!.did)
+        ).resolves.toEqual([400, "NotController"]);
+        await expect(
+          recovery("removeRecoveryKey", did, second!.did)
+        ).resolves.toEqual([400, "NotController"]);
+      });
+
+      it("changes a group's recovery keys while it is switched off, and lists them while it is taken down, when this host alone changes none (v0.16.0)", async () => {
+        const { did } = await makeGroup(host, "alice", "idle");
+        const [first, second] = await stewardsKeys(2);
+        const switches = await switching(did);
+
+        await switches("deactivate");
+        await expect(
+          recovery("addRecoveryKey", did, first!.did)
+        ).resolves.toEqual([200, {}]);
+        await switches("activate");
+        await operates("takeDownGroup", did);
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: true,
+          keys: [first!.did, "host"]
+        });
+
+        // The reference asks nothing of the group's status. A steward here waits for the operator who took it down.
+        const taken = name === "guilds" ? [200, {}] : [400, "RepoTakendown"];
+
+        await expect(
+          recovery("addRecoveryKey", did, second!.did)
+        ).resolves.toEqual(taken);
+        await expect(
+          recovery("removeRecoveryKey", did, first!.did)
+        ).resolves.toEqual(taken);
+        await expect(holders(did)).resolves.toEqual({
+          hostHolds: true,
+          keys: [name === "guilds" ? second!.did : first!.did, "host"]
+        });
+      });
+
+      it("changes a group's recovery keys as often as it is asked, but for this host, which stops at five times in an hour (v0.16.0)", async () => {
+        const { did } = await makeGroup(host, "alice", "restless");
+        const [steward] = await stewardsKeys(1);
+
+        for (let n = 0; n < 5; n++) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+          await expect(
+            recovery(
+              n % 2 === 0 ? "addRecoveryKey" : "removeRecoveryKey",
+              did,
+              steward!.did
+            )
+          ).resolves.toEqual([200, {}]);
+        }
+
+        await expect(
+          recovery("removeRecoveryKey", did, steward!.did)
+        ).resolves.toEqual(
+          name === "guilds" ? [200, {}] : [429, "RateLimitExceeded"]
+        );
+      });
+
       it("brings no group back by the operators' own methods but for one of them (v0.16.0)", async () => {
         const { status, body } = await call(
           host,
@@ -906,5 +1189,36 @@ describe("what the reference host does", () => {
         expect([status, body["error"]]).toEqual([403, "Forbidden"]);
       });
     }
+  );
+
+  it.each(hosts.slice(1))(
+    "passes on the directory's refusal of a change of recovery keys as this host does, at %s, and answers the directory's failure 500 InternalServerError, where this host answers 502 UpstreamFailure",
+    async (name) => {
+      const host = terrariumHost(terrarium, accounts, name);
+      const { did } = await makeGroup(host, "alice", "refused");
+      const [steward] = await stewardsKeys(1);
+      const adding = async (): Promise<Answer> =>
+        call(host, accounts["alice"]!, "org.atgrp.internal.addRecoveryKey", {
+          body: { group: did, key: steward!.did }
+        });
+
+      try {
+        failing = 400;
+        await expect(adding()).resolves.toMatchObject({
+          status: 400,
+          body: { error: "InvalidOperation" }
+        });
+        failing = 500;
+        await expect(adding()).resolves.toMatchObject({
+          status: 500,
+          body: { error: "InternalServerError" }
+        });
+      } finally {
+        failing = undefined;
+      }
+
+      await expect(adding()).resolves.toMatchObject({ status: 200 });
+    },
+    60_000
   );
 });

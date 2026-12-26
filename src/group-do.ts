@@ -6,7 +6,7 @@
  * Every commit is made one at a time here, so each builds on the one before. A commit and its event are kept in one transaction (`Repo.write`), the event in an outbox; the outbox is then handed to `HostDO.ingest`, which sequences each event once, by its id here, and answers the last it holds. Until it has answered, the events stay in the outbox. An alarm is set before each commit is made, so whatever happens to this object after the commit (a failed hand-over, an eviction, a crash), the alarm wakes it within seconds to hand the outbox over again: no event is lost. A second hand-over of an event the host holds already changes nothing: none is sent twice.
  */
 import { DurableObject } from "cloudflare:workers";
-import { decode, encode } from "@atcute/cbor";
+import { decode } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
 import { defs, type Operation } from "@atcute/did-plc";
 import { toBase64 } from "@atcute/multibase";
@@ -42,6 +42,8 @@ import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import type { Founding } from "./founders";
 import { Preferences } from "./preferences";
+import type { RecoveryKeysView } from "./recovery";
+import { RECOVERY_KEYS_AT_MOST, RecoveryKeys } from "./recovery-keys";
 import { listedKey, rotationKeysOf, type RotationKeys } from "./rotation-keys";
 import { integer, text } from "./sql";
 import {
@@ -49,10 +51,13 @@ import {
   nextOperation,
   offer,
   operationAfter,
+  operationCid,
   PLC_MS,
   submit,
+  taken,
   withdraw,
   type Change,
+  type Latest,
   type Outstanding
 } from "./plc";
 import { confirmRegistration, deliverNotice, serviceJwt } from "./notices";
@@ -234,6 +239,65 @@ interface NewTokens {
   readonly expiresAt: number;
 }
 
+/** `did`'s last operation, for a method that must say so where the directory can't be asked: `UpstreamFailure`. */
+const lastOf = async (plcUrl: string, did: string): Promise<Latest> => {
+  try {
+    return await latest(plcUrl, did);
+  } catch (cause) {
+    throw new XrpcError(
+      502,
+      "UpstreamFailure",
+      `the PLC directory: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
+  }
+};
+
+/** Refuses adding `key` to the recovery keys `stewards`, or taking it off them, where the reference does. */
+const mayChangeKey = (
+  how: "add" | "remove",
+  key: string,
+  stewards: readonly string[],
+  keys: RotationKeys
+): void => {
+  const hosts = listedKey(keys, [key]) !== undefined;
+
+  if (how === "remove") {
+    if (hosts) {
+      throw new XrpcError(
+        400,
+        "HostKey",
+        "this host's own key is not a recovery key"
+      );
+    }
+
+    if (!stewards.includes(key)) {
+      throw new XrpcError(
+        400,
+        "UnknownKey",
+        "that key is not one of the group's recovery keys"
+      );
+    }
+
+    return;
+  }
+
+  if (hosts || stewards.includes(key)) {
+    throw new XrpcError(
+      400,
+      "AlreadyAdded",
+      "that key is a rotation key already"
+    );
+  }
+
+  if (stewards.length >= RECOVERY_KEYS_AT_MOST) {
+    throw new XrpcError(
+      400,
+      "TooManyKeys",
+      `a group has ${String(RECOVERY_KEYS_AT_MOST)} recovery keys at most`
+    );
+  }
+};
+
 export class GroupDO extends DurableObject<Env> {
   readonly #repo: Repo;
   readonly #group: Group;
@@ -241,6 +305,7 @@ export class GroupDO extends DurableObject<Env> {
   readonly #blobs: Blobs;
   readonly #credentials: Credentials;
   readonly #activity: Activity;
+  readonly #recovery: RecoveryKeys;
   readonly #preferences: Preferences;
   /** The spaces whose writers' repos the index is reading, each with the writers still to read: those who have written since, or `everyone` it is behind, for a list. */
   readonly #indexing = new Map<
@@ -268,6 +333,7 @@ export class GroupDO extends DurableObject<Env> {
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
     this.#activity = new Activity(ctx.storage.sql);
+    this.#recovery = new RecoveryKeys(ctx.storage.sql);
     this.#preferences = new Preferences(ctx.storage.sql);
 
     const spaces = new Spaces(
@@ -914,6 +980,177 @@ export class GroupDO extends DurableObject<Env> {
     return stands("current", rotationKeys);
   }
 
+  /** The rotation keys the group's DID lists, to `member`, who configures it, as `org.atgrp.internal.listRecoveryKeys` answers: whatever the account's status here, and though this host's is no longer among them. `NotController` once the DID is ended. */
+  async recoveryKeys(member: string): Promise<Answer<RecoveryKeysView>> {
+    return answer(async () => {
+      this.#configures(member);
+
+      const { did } = this.#account();
+      const { says } = await lastOf(configFrom(this.env).plcUrl, did);
+
+      if (says === undefined) {
+        throw new XrpcError(400, "NotController", "the group's DID is ended");
+      }
+
+      const ours = await this.#rotationKeys();
+      const notes = this.#recovery.notes();
+
+      return {
+        keys: says.rotationKeys.map((key) => {
+          const note = notes.get(key);
+
+          return {
+            key,
+            holder:
+              listedKey(ours, [key]) === undefined
+                ? ("steward" as const)
+                : ("host" as const),
+            ...(note !== undefined && {
+              addedBy: note.by,
+              addedAt: new Date(note.at).toISOString()
+            })
+          };
+        }),
+        hostHolds: listedKey(ours, says.rotationKeys) !== undefined,
+        max: RECOVERY_KEYS_AT_MOST
+      };
+    });
+  }
+
+  /**
+   * Adds the recovery key `key` to the group's DID, or takes it off, for `member`, who configures the group, at `now`: one operation after the last, changing the rotation keys alone, signed by whichever of this host's keys the last lists. That one is written last, whatever rank it had, and every other key above it in the order it had, a key added after them, as the reference writes them. Refused by the reference's names, in the order it asks: `InvalidKey` for one the directory doesn't take; `NotController` once the DID is ended or lists no key of this host's; `AlreadyAdded`, `TooManyKeys`; `HostKey`, `UnknownKey`. Either of this host's keys is the host's, listed or not, while they are being changed: the one before, added as a recovery key, would rank above the one that replaced it because it got out.
+   *
+   * Refused besides, by this host alone: while the group is taken down (`RepoTakendown`), and past `CHANGES_AT_MOST` (`RateLimitExceeded`). The directory refusing it is `InvalidOperation`; its answer lost is settled by asking what it took, and `UpstreamFailure` if it can't say, or didn't take it. In the serial section, as every operation this host signs for the group is.
+   */
+  async changeRecoveryKeys(
+    member: string,
+    how: "add" | "remove",
+    key: string,
+    now: number
+  ): Promise<Answer<undefined>> {
+    return answer(async () =>
+      this.#serially(async () => {
+        this.#configures(member);
+
+        const { did, status } = this.#account();
+
+        if (status === "takendown") {
+          throw inactive(did, status);
+        }
+
+        if (how === "add" && !v.is(defs.didKeyString, key)) {
+          throw new XrpcError(
+            400,
+            "InvalidKey",
+            "not a did:key the PLC directory takes (secp256k1 or P-256)"
+          );
+        }
+
+        const { plcUrl } = configFrom(this.env);
+        const keys = await this.#rotationKeys();
+        const { cid, says } = await lastOf(plcUrl, did);
+
+        if (says === undefined) {
+          throw new XrpcError(400, "NotController", "the group's DID is ended");
+        }
+
+        const host = listedKey(keys, says.rotationKeys);
+
+        if (host === undefined) {
+          throw new XrpcError(
+            400,
+            "NotController",
+            "this host no longer holds a rotation key of the group's, so it can't change them"
+          );
+        }
+
+        const stewards = says.rotationKeys.filter(
+          (listed) => listedKey(keys, [listed]) === undefined
+        );
+
+        mayChangeKey(how, key, stewards, keys);
+        this.#recovery.mayChange(now);
+
+        const operation = await operationAfter(cid, says, keys, {
+          rotationKeys: [
+            ...(how === "add"
+              ? [...stewards, key]
+              : stewards.filter((listed) => listed !== key)),
+            host.did
+          ]
+        });
+
+        await this.#offerRecovery(plcUrl, did, operation, now);
+        this.ctx.storage.transactionSync(() => {
+          this.#outrun(cid);
+          this.#recovery.changed(now);
+          this.#recovery.note(
+            key,
+            how === "add" ? { by: member, at: now } : undefined
+          );
+          this.#activity.log(
+            member,
+            undefined,
+            how === "add" ? "added a recovery key" : "removed a recovery key",
+            now
+          );
+        });
+
+        return undefined;
+      })
+    );
+  }
+
+  /** Sends `operation`, a change of recovery keys, to the directory, and answers once it is known to be taken. One that may have been taken is counted, though nobody can say. */
+  async #offerRecovery(
+    plcUrl: string,
+    did: string,
+    operation: Operation,
+    now: number
+  ): Promise<void> {
+    let why: string;
+
+    try {
+      const refused = await offer(plcUrl, did, operation);
+
+      if (refused === undefined) {
+        return;
+      }
+
+      if (refused.status < 500) {
+        throw new XrpcError(400, "InvalidOperation", refused.message);
+      }
+
+      why = refused.message;
+    } catch (cause) {
+      if (cause instanceof XrpcError && cause.error === "InvalidOperation") {
+        throw cause;
+      }
+
+      why = cause instanceof Error ? cause.message : String(cause);
+    }
+
+    // A failure of the directory's own, or no answer, says nothing of whether it took it.
+    const cid = await operationCid(operation);
+
+    if (!(await taken(plcUrl, did, cid).catch(() => false))) {
+      this.#recovery.changed(now);
+
+      throw new XrpcError(502, "UpstreamFailure", why);
+    }
+  }
+
+  /** The group's account here, for a method already asked of a group that is. */
+  #account(): { did: string; status: string } {
+    const account = this.#repo.account();
+
+    if (account === undefined) {
+      throw new XrpcError(400, "RepoNotFound", "no such repo here");
+    }
+
+    return account;
+  }
+
   /** Makes `writes` to the group's repo as one commit: the write path the host's own methods use. */
   async write(writes: readonly Write[]): Promise<Committed> {
     return this.#committing(async () => this.#repo.write(writes));
@@ -939,6 +1176,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#blobs.forget();
       this.#credentials.forget();
       this.#activity.forget();
+      this.#recovery.forget();
       this.#preferences.forget();
     });
   }
@@ -1786,9 +2024,7 @@ export class GroupDO extends DurableObject<Env> {
 
         // One signed by a key the directory no longer lists can never be taken: nothing to withdraw, and nothing spent.
         if (applicable && operation.prev !== null) {
-          const cid = CID.toString(
-            await CID.create(CID.CODEC_DCBOR, encode(operation))
-          );
+          const cid = await operationCid(operation);
 
           this.ctx.storage.transactionSync(() => {
             this.ctx.storage.sql.exec(
@@ -2250,6 +2486,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#credentials.forget();
       this.#grants.forget();
       this.#activity.forget();
+      this.#recovery.forget();
       this.#preferences.forget();
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
