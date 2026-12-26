@@ -111,7 +111,7 @@ The variables are named as the reference host names them.
 
 **Host administrators.** `HOST_ADMINS` names who runs the host. They may take a group's account down and put it back (`com.atproto.admin.updateSubjectStatus`, or the reference's `takeDownGroup` and `restoreGroup`), as a PDS's operators take down an account: a group taken down answers `RepoTakendown`, says so on the firehose, and every session acting as it ends until it is put back. They act on the account alone: content in a group's spaces is the group's own moderation to take out.
 
-**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. Groups whose keys got out or were lost can be given new ones. [Keys](./docs/keys.md) says how to turn sealing on, change its key, check it and turn it off again, what to keep a copy of, and how to give groups new keys: read it before setting one.
+**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. Groups whose keys got out or were lost can be given new ones. [Keys](./docs/keys.md) says how to turn sealing on, change its key, check it and turn it off again, what to keep a copy of, and how to give groups new keys: read it before setting one. An operator does each with `yarn cumulus`, whose `--help` lists its commands.
 
 **The host's rotation key.** `PLC_ROTATION_KEY` signs every change to a group's identity, and the console's sessions rest on it, so whoever else has it can take the groups and sign in as anyone. Where it may have got out, another can be put in its place in every group: [Changing the host's rotation key](./docs/keys.md#changing-the-hosts-rotation-key).
 
@@ -127,7 +127,7 @@ The variables are named as the reference host names them.
 
 What a group on this host can do today, with what it can't yet beside each. Every route, with who may call it, is in [What the host answers](./docs/api.md).
 
-- **An account of its own**: its identity, its handle under `HANDLE_DOMAIN` (or the host's own name, on a host that holds one group), its public repo, and the firehose. _Not yet_: a handle on a domain of the group's own, or a new handle at all, and recovery keys on its `did:plc`.
+- **An account of its own**: its identity, its handle under `HANDLE_DOMAIN` (or the host's own name, on a host that holds one group), its public repo, and the firehose; and recovery keys on its `did:plc`, which its stewards hold and rank above the host's, so they can [take the group back](./docs/keys.md#recovery-keys) from a host that fails or turns on them. _Not yet_: a handle on a domain of the group's own, or a new handle at all.
 - **Spaces**: its `meta` and `members` spaces and any others it makes, with their policies, roles and memberships; and spaces under atproto's own policies beside the group's, which is how a group keeps an inbox. _Not yet_: atproto's `managedspace` policy.
 - **Members and roles**: joining (at once, by a request a member admits, or by invite, as the group's join policy says) and leaving; roles read from the group's own records, so what someone may do changes the moment their roles do.
 - **Invites**, which the group writes in each invitee's own inbox, at their PDS, which it tells, and which admit them whatever the join policy.
@@ -148,7 +148,7 @@ Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the re
 
 - [What the host answers](./docs/api.md): every route and method, who may call it, and what it does.
 - [Architecture](./docs/architecture.md): the Worker, its Durable Objects, the firehose's hand-over and roles, for anyone reading or changing the code.
-- [Keys](./docs/keys.md): sealing groups' keys, changing the key they are sealed under, turning it off again, giving groups new keys, and changing the host's own.
+- [Keys](./docs/keys.md): the `cumulus` command, sealing groups' keys, changing the key they are sealed under, turning it off again, giving groups new keys, and changing the host's own.
 - [Conformance](./docs/conformance.md): where it stands against the spec and the reference host, how that is checked, and the known gaps.
 - [Contributing](./CONTRIBUTING.md): the toolchain, the tests and what they need, and keeping the vendored spec and examples in step.
 

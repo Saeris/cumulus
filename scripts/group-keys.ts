@@ -1,9 +1,7 @@
 /**
- * Stores every group's private keys on a host as its settings say now, or only says how they are stored (`--check`), page by page until there are no more (`test.cumulus.resealGroupKeys`), and says whether the previous key-encryption key is still needed. docs/keys.md says when it is run.
+ * What `cumulus group-keys store` does (`cumulus.ts`): stores every group's private keys on a host as its settings say now, or only says how they are stored, page by page until there are no more (`test.cumulus.resealGroupKeys`), and says whether the previous key-encryption key is still needed.
  *
- *     OPERATOR_PDS=https://pds.example OPERATOR=me.example OPERATOR_PASSWORD=… node scripts/group-keys.ts https://groups.example [--check]
- *
- * Run by one of the host's operators (`HOST_ADMINS`), who signs in at their own PDS (an app password will do), which signs them service auth for this one method. It may be stopped and run again: what is done stays done. It exits 1 unless every group's keys were read and are stored as the host's settings say.
+ * The operator signs in at their own PDS, which signs them service auth for this one method. It may be stopped and run again: what is done stays done.
  */
 const RESEAL = "test.cumulus.resealGroupKeys";
 
@@ -118,7 +116,7 @@ const operatorAuth = async (
 };
 
 /** Asks the method of every group on `host`, signed in as `operator`. */
-export const run = async (
+export const storeKeys = async (
   host: string,
   check: boolean,
   operator: Operator,
@@ -141,29 +139,3 @@ export const run = async (
     check
   );
 };
-
-if (import.meta.main) {
-  const [host = "", flag] = process.argv.slice(2);
-  const {
-    OPERATOR_PDS: pds = "",
-    OPERATOR: identifier = "",
-    OPERATOR_PASSWORD: password = ""
-  } = process.env;
-
-  if (!URL.canParse(host) || (flag !== undefined && flag !== "--check")) {
-    throw new Error("usage: node scripts/group-keys.ts <host> [--check]");
-  }
-
-  if (pds === "" || identifier === "" || password === "") {
-    throw new Error("OPERATOR_PDS, OPERATOR and OPERATOR_PASSWORD are needed");
-  }
-
-  const report = await run(host, flag === "--check", {
-    pds,
-    identifier,
-    password
-  });
-
-  process.stdout.write(`${JSON.stringify(report, undefined, 2)}\n`);
-  process.exitCode = report.done ? 0 : 1;
-}

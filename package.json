@@ -6,6 +6,7 @@
   "license": "MIT",
   "author": "Drake Costa <drake@saeris.io> (https://saeris.gg)",
   "type": "module",
+  "bin": "./scripts/cumulus.ts",
   "engines": {
     "node": ">=24.0.0"
   },
@@ -27,6 +28,7 @@
     "@atcute/tid": "^1.1.4",
     "@atcute/uint8array": "^1.2.1",
     "@atproto/oauth-scopes": "^0.6.0",
+    "@bomb.sh/router": "0.8.0",
     "@getcirrus/oauth-provider": "0.8.0",
     "@saeris/valicon": "^0.5.0",
     "hono": "^5.0.0",
