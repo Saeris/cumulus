@@ -110,7 +110,7 @@ The variables are named as the reference host names them.
 
 **Host administrators.** `HOST_ADMINS` names who runs the host. They may take a group's account down and put it back (`com.atproto.admin.updateSubjectStatus`, or the reference's `takeDownGroup` and `restoreGroup`), as a PDS's operators take down an account: a group taken down answers `RepoTakendown`, says so on the firehose, and every session acting as it ends until it is put back. They act on the account alone: content in a group's spaces is the group's own moderation to take out.
 
-**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. [Groups' keys](./docs/keys.md) says how to turn it on, change it, check it and turn it off again, and what to keep a copy of: read it before setting one.
+**Groups' keys.** Each group's signing key and KEM key are made by the host and stored in the group's Durable Object, as they are unless `KEY_ENCRYPTION_KEY` is set. With it they are stored sealed under it, so whoever reads the stored data alone can't sign as a group; and a host that loses it loses its groups' keys. Groups whose keys got out or were lost can be given new ones. [Groups' keys](./docs/keys.md) says how to turn sealing on, change its key, check it and turn it off again, what to keep a copy of, and how to give groups new keys: read it before setting one.
 
 **Moderation** is each group's own: its labels, which it writes beside what they label, and reports and appeals, which open subjects in a queue the host keeps privately, read and resolved by members whose roles hold `mod.read` and `mod.resolve`. See [Features](#-features) for what is missing.
 
@@ -145,7 +145,7 @@ Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the re
 
 - [What the host answers](./docs/api.md): every route and method, who may call it, and what it does.
 - [Architecture](./docs/architecture.md): the Worker, its Durable Objects, the firehose's hand-over and roles, for anyone reading or changing the code.
-- [Groups' keys](./docs/keys.md): sealing them, changing the key they are sealed under, and turning it off again.
+- [Groups' keys](./docs/keys.md): sealing them, changing the key they are sealed under, turning it off again, and giving groups new keys.
 - [Conformance](./docs/conformance.md): where it stands against the spec and the reference host, how that is checked, and the known gaps.
 - [Contributing](./CONTRIBUTING.md): the toolchain, the tests and what they need, and keeping the vendored spec and examples in step.
 

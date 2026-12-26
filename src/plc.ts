@@ -100,6 +100,7 @@ interface Audited {
   readonly operation: {
     readonly type: string;
     readonly rotationKeys?: readonly string[];
+    readonly prev?: string | null;
   };
 }
 
@@ -134,6 +135,28 @@ const lastEntry = async (plcUrl: string, did: string): Promise<Audited> => {
   return last;
 };
 
+/** A DID's last operation, as another is built on it: its CID, the operation it was built on, and what it says, unless it ended the DID. */
+export interface Latest {
+  readonly cid: string;
+  readonly prev: string | null;
+  readonly says: ReturnType<typeof normalizeOp> | undefined;
+}
+
+/** `did`'s last operation the directory holds. The directory unreachable or refusing is thrown. */
+export const latest = async (plcUrl: string, did: string): Promise<Latest> => {
+  const { cid, operation } = await lastEntry(plcUrl, did);
+
+  return {
+    cid,
+    prev: operation.prev ?? null,
+    says:
+      operation.type === "plc_tombstone"
+        ? undefined
+        : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an operation the directory holds, not a tombstone
+          normalizeOp(operation as unknown as CompatibleOperation)
+  };
+};
+
 /** What an update operation changes of the DID's document, as `com.atproto.identity.signPlcOperation` asks it: each part named, the rest as the last operation has it. */
 export interface Change {
   readonly rotationKeys?: readonly string[] | undefined;
@@ -142,26 +165,16 @@ export interface Change {
   readonly services?: unknown;
 }
 
-/**
- * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with this host's rotation key, which must be one the last operation lists for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
- */
-export const nextOperation = async (
-  plcUrl: string,
-  did: string,
+/** The operation after the one at `cid`, which says `was`: `nextOperation`'s, where the caller has read the last one already and must build on that one and no other. */
+export const operationAfter = async (
+  cid: string,
+  was: NonNullable<Latest["says"]>,
   rotationKey: PrivateKey,
   change: Change
-): Promise<{ operation: Operation; applicable: boolean }> => {
-  const last = await lastEntry(plcUrl, did);
-
-  if (last.operation.type === "plc_tombstone") {
-    throw invalid(`${did} is tombstoned`);
-  }
-
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an operation the directory holds, not a tombstone
-  const was = normalizeOp(last.operation as unknown as CompatibleOperation);
+): Promise<Operation> => {
   const asked = v.safeParse(defs.unsignedOperation, {
     type: "plc_operation",
-    prev: last.cid,
+    prev: cid,
     rotationKeys: change.rotationKeys ?? was.rotationKeys,
     alsoKnownAs: change.alsoKnownAs ?? was.alsoKnownAs,
     verificationMethods: change.verificationMethods ?? was.verificationMethods,
@@ -182,8 +195,27 @@ export const nextOperation = async (
     );
   }
 
+  return operation;
+};
+
+/**
+ * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with this host's rotation key, which must be one the last operation lists for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
+ */
+export const nextOperation = async (
+  plcUrl: string,
+  did: string,
+  rotationKey: PrivateKey,
+  change: Change
+): Promise<{ operation: Operation; applicable: boolean }> => {
+  const last = await latest(plcUrl, did);
+  const was = last.says;
+
+  if (was === undefined) {
+    throw invalid(`${did} is tombstoned`);
+  }
+
   return {
-    operation,
+    operation: await operationAfter(last.cid, was, rotationKey, change),
     applicable: was.rotationKeys.includes(
       await rotationKey.exportPublicKey("did")
     )
@@ -274,14 +306,12 @@ export const withdraw = async (
   return "withdrawn";
 };
 
-/**
- * Sends `operation`, signed already, to the directory as `did`'s next: what a PDS's `com.atproto.identity.submitPlcOperation` does with the operation its account's old host signed. The directory refusing it is `InvalidRequest`, saying what the directory said; not answering, `UpstreamFailure`.
- */
-export const submit = async (
+/** Sends `operation` to the directory as `did`'s next: none once it is taken, or the status and words it was refused with. The directory not answering is `UpstreamFailure`, thrown. */
+export const offer = async (
   plcUrl: string,
   did: string,
   operation: Operation
-): Promise<void> => {
+): Promise<{ status: number; message: string } | undefined> => {
   let response: Response;
 
   try {
@@ -299,10 +329,26 @@ export const submit = async (
     );
   }
 
-  if (!response.ok) {
-    throw invalid(
-      `the PLC directory refused ${did}'s operation (${String(response.status)}): ${await response.text().catch(() => "")}`
-    );
+  return response.ok
+    ? undefined
+    : {
+        status: response.status,
+        message: `the PLC directory refused ${did}'s operation (${String(response.status)}): ${await response.text().catch(() => "")}`
+      };
+};
+
+/**
+ * Sends `operation`, signed already, to the directory as `did`'s next (`offer`): what a PDS's `com.atproto.identity.submitPlcOperation` does with the operation its account's old host signed. The directory refusing it is `InvalidRequest`, saying what the directory said; not answering, `UpstreamFailure`.
+ */
+export const submit = async (
+  plcUrl: string,
+  did: string,
+  operation: Operation
+): Promise<void> => {
+  const refused = await offer(plcUrl, did, operation);
+
+  if (refused !== undefined) {
+    throw invalid(refused.message);
   }
 };
 

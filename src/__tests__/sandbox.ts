@@ -117,7 +117,7 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
-  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys (its key-encryption keys), none unless given; its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
+  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys (its key-encryption keys), none unless given; its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` is then where Miniflare listens now. */
   restart(
     singleGroup: boolean,
     secrets?: Readonly<Record<string, string>>
@@ -256,14 +256,16 @@ export const startSandbox = async ({
     });
   const miniflare = new Miniflare(options(singleGroup));
   let rpc = await miniflare.getWorker("rpc");
-  const local = await miniflare.ready;
+  let local = await miniflare.ready;
   const unmount = mount(terrarium, HOST, miniflare);
   const unmountConsole = mount(terrarium, CONSOLE_HOST, miniflare);
 
   return {
     terrarium,
     miniflare,
-    local,
+    get local() {
+      return local;
+    },
     accounts,
     url: HOST_URL,
     did: SERVICE_DID,
@@ -302,6 +304,7 @@ export const startSandbox = async ({
       // Miniflare keeps its objects' storage across new options, as a deploy keeps a Durable Object's.
       await miniflare.setOptions(options(single, secrets));
       rpc = await miniflare.getWorker("rpc");
+      local = await miniflare.ready;
     },
     async dispose() {
       unmount();

@@ -14,7 +14,13 @@ import {
   type CidLink
 } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
-import { Secp256k1PrivateKey, verifySigWithDidKey } from "@atcute/crypto";
+import {
+  P256PrivateKey,
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKey,
+  Secp256k1PrivateKeyExportable,
+  verifySigWithDidKey
+} from "@atcute/crypto";
 import {
   MemoryBlockStore,
   MSTNode,
@@ -42,6 +48,7 @@ import { checkRecord } from "../lexicons";
 import { open, seal, storing, under } from "../sealed-keys";
 import { invalid, XrpcError } from "../core/xrpc-error";
 import { writeCar } from "./car";
+import { KeyChanges, type KeyChange, type PublicKeys } from "./key-change";
 import {
   blobRefs,
   checkPath,
@@ -225,8 +232,11 @@ export class Repo {
   readonly #transaction: <T>(run: () => T) => T;
   readonly #blobs: BlobKeeper;
   readonly #keyEncryption: () => KeyEncryption;
+  readonly #keyChanges: KeyChanges;
+  /** The account's keys as they were last imported, and how many times the account's keys have been others since this object started: one imported while they changed is never remembered (`#rekeyed`). */
   #key: Secp256k1PrivateKey | undefined;
   #kem: Kem | undefined;
+  #rekeyings = 0;
 
   /** `keyEncryption` answers the host's key-encryption keys, if it has any, which the account's keys are stored sealed under. */
   constructor(
@@ -240,6 +250,14 @@ export class Repo {
     this.#blobs = blobs;
     this.#keyEncryption = keyEncryption;
     sql.exec(SCHEMA);
+    this.#keyChanges = new KeyChanges(sql);
+  }
+
+  /** Forgets the keys remembered, as the account's are others now, or none: `key` is its signing key, if it is at hand. */
+  #rekeyed(key?: Secp256k1PrivateKey): void {
+    this.#key = key;
+    this.#kem = undefined;
+    this.#rekeyings += 1;
   }
 
   /** The account, if it has been made here and not deleted since. */
@@ -283,8 +301,8 @@ export class Repo {
     this.queue([
       accountEvent(account.did, new Date().toISOString(), "deleted")
     ]);
-    this.#key = undefined;
-    this.#kem = undefined;
+    this.#keyChanges.forget();
+    this.#rekeyed();
   }
 
   /** The account's takedown, as an operator applied it: its reference, if it is taken down. */
@@ -397,13 +415,16 @@ export class Repo {
   }
 
   /**
-   * The account's keys, raw. Stored otherwise than the host's settings say now (sealed under the key-encryption key before, or not at all, or sealed where sealing is off), they are stored again as they say, unless `change` is false: both in one statement, and only in place of what was read, so stopped at any point they are stored one way or the other, never half, and are read the same either way.
+   * The account's keys, raw, or with `of` those its change made (`KeyChanges`). Stored otherwise than the host's settings say now (sealed under the key-encryption key before, or not at all, or sealed where sealing is off), they are stored again as they say, unless `change` is false: both in one statement, and only in place of what was read, so stopped at any point they are stored one way or the other, never half, and are read the same either way.
    */
-  async #keys(change = true): Promise<Omit<NewAccount, "handle">> {
+  async #keys(
+    change = true,
+    of: "account" | "key_change" = "account"
+  ): Promise<Omit<NewAccount, "handle">> {
+    const did = text(this.owner());
     const [row] = this.#sql
-      .exec("SELECT did, signing_key, kem_key FROM account")
+      .exec(`SELECT signing_key, kem_key FROM ${of}`)
       .toArray();
-    const did = text(row?.["did"]);
     const signing = blob(row?.["signing_key"]);
     const kem = blob(row?.["kem_key"]);
     const keys = this.#keyEncryption();
@@ -418,7 +439,7 @@ export class Repo {
       const stored = await this.sealed(account);
 
       this.#sql.exec(
-        "UPDATE account SET signing_key = ?, kem_key = ? WHERE signing_key = ? AND kem_key = ?",
+        `UPDATE ${of} SET signing_key = ?, kem_key = ? WHERE signing_key = ? AND kem_key = ?`,
         stored.signing,
         stored.kem,
         signing,
@@ -429,7 +450,7 @@ export class Repo {
     return account;
   }
 
-  /** Reads the account's keys from what is stored, whatever this object remembers of them, and stores them again as the host's settings say now, if `change`: what each is under then (`src/sealed-keys.ts`), or why one can't be read, with nothing changed. None of an account deleted, or never made. */
+  /** Reads the account's keys, and those a change of them made (`KeyChanges`), from what is stored, whatever this object remembers of them, and stores them again as the host's settings say now, if `change`: what each is under then (`src/sealed-keys.ts`), or why one can't be read, with nothing changed. None of an account deleted, or never made. */
   async storeKeys(
     change: boolean
   ): Promise<{ under: string[] } | { message: string }> {
@@ -440,14 +461,20 @@ export class Repo {
     try {
       await this.#keys(change);
 
+      if (this.#keyChanges.stored() !== undefined) {
+        await this.#keys(change, "key_change");
+      }
+
       const [row] = this.#sql
         .exec("SELECT signing_key, kem_key FROM account")
         .toArray();
+      const made = this.#keyChanges.stored();
 
       return {
         under: [
           under(blob(row?.["signing_key"])),
-          under(blob(row?.["kem_key"]))
+          under(blob(row?.["kem_key"])),
+          ...(made === undefined ? [] : [under(made.signing), under(made.kem)])
         ]
       };
     } catch (cause) {
@@ -459,9 +486,19 @@ export class Repo {
 
   /** The account's KEM key, imported once for as long as the account keeps it, to agree a MAC's secret with a syncer's key share (`src/kem.ts`). */
   async kem(): Promise<Kem> {
-    this.#kem ??= await importKem((await this.#keys()).kemKey);
+    for (;;) {
+      if (this.#kem !== undefined) {
+        return this.#kem;
+      }
 
-    return this.#kem;
+      const from = this.#rekeyings;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- read again only where the keys changed as they were read
+      const kem = await importKem((await this.#keys()).kemKey);
+
+      if (from === this.#rekeyings) {
+        this.#kem = kem;
+      }
+    }
   }
 
   /** The account's signing key: what signs its commits, and its space credentials and delegation tokens. */
@@ -470,11 +507,138 @@ export class Repo {
   }
 
   async #signingKey(): Promise<Secp256k1PrivateKey> {
-    this.#key ??= await Secp256k1PrivateKey.importRaw(
-      (await this.#keys()).signingKey
-    );
+    for (;;) {
+      if (this.#key !== undefined) {
+        return this.#key;
+      }
 
-    return this.#key;
+      const from = this.#rekeyings;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- read again only where the keys changed as they were read
+      const key = await Secp256k1PrivateKey.importRaw(
+        // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+        (await this.#keys()).signingKey
+      );
+
+      if (from === this.#rekeyings) {
+        this.#key = key;
+      }
+    }
+  }
+
+  // ── Changing the account's keys (`KeyChangeState`) ─────────────────
+
+  /** The last change of the account's keys, if they ever were changed. */
+  keyChange(): KeyChange | undefined {
+    return this.#keyChanges.last();
+  }
+
+  /** When the keys the account has were made: with it, unless they were changed since. Asked while no change is under way. */
+  keysMadeAt(): string {
+    const [row] = this.#sql.exec("SELECT created_at FROM account").toArray();
+
+    return this.keyChange()?.madeAt ?? text(row?.["created_at"]);
+  }
+
+  /** The account's keys, or with `of` those its change made, as a DID document names them, read from what is stored: thrown where they don't open. */
+  async publicKeys(
+    of: "account" | "key_change" = "account"
+  ): Promise<PublicKeys> {
+    const { signingKey, kemKey } = await this.#keys(false, of);
+
+    return {
+      signing: await (
+        await Secp256k1PrivateKey.importRaw(signingKey)
+      ).exportPublicKey("did"),
+      kem: await (await P256PrivateKey.importRaw(kemKey)).exportPublicKey("did")
+    };
+  }
+
+  /** Makes new keys for the account and keeps them, in place of any a change under way had made. The account's own stay as they are, and in use, until `takeKeys`. */
+  async makeKeys(): Promise<void> {
+    const did = text(this.owner());
+    const signing = await Secp256k1PrivateKeyExportable.createKeypair();
+    const kem = await P256PrivateKeyExportable.createKeypair();
+    const stored = await this.sealed({
+      did,
+      signingKey: await signing.exportPrivateKey("raw"),
+      kemKey: await kem.exportPrivateKey("raw")
+    });
+    const named = {
+      signing: await signing.exportPublicKey("did"),
+      kem: await kem.exportPublicKey("did")
+    };
+
+    this.#keyChanges.move(this.keyChange()?.state ?? "none", "made", {
+      stored,
+      named
+    });
+  }
+
+  /** Keeps that the operation naming the new keys goes to the directory: before it does. */
+  sendingKeys(): void {
+    this.#keyChanges.move("made", "sent");
+  }
+
+  /** Keeps that the directory did not take the operation naming the new keys, and will not. */
+  keysRefused(): void {
+    this.#keyChanges.move("sent", "made");
+  }
+
+  /**
+   * Makes the new keys the account's, once the directory names them: in one transaction, with `also`, so nothing ever signs with one key what is checked against the other. The latest commit is signed again, its tree the same and its revision later, as whoever reads the repo checks the commit it is at against the key its DID document names now; and its `#identity` and `#sync` events queued in that order, for the network to read the document again before it checks that commit. The keys before are not opened, so one lost stops nothing. While the account is `arriving` from another host there is no `#sync`, as its repo is for its switching on to declare.
+   */
+  async takeKeys(arriving: boolean, also: () => void): Promise<void> {
+    const account = this.#here();
+    const { state } = this.keyChange() ?? { state: "none" as const };
+    const head = this.head();
+    const key = await Secp256k1PrivateKey.importRaw(
+      (await this.#keys(true, "key_change")).signingKey
+    );
+    const time = new Date().toISOString();
+    const events = [identityEvent(account.did, account.handle, time)];
+    let signed: { cid: string; rev: string; block: Uint8Array } | undefined;
+
+    if (head !== undefined) {
+      const rev = nextRev(head.rev);
+      const { cid, block } = await signCommit(key, {
+        did: account.did,
+        data: head.data,
+        rev
+      });
+
+      signed = { cid, rev, block };
+
+      if (!arriving) {
+        events.push(
+          syncEvent({
+            did: account.did,
+            rev,
+            blocks: toBytes(await writeCar(cid, [[cid, block]])),
+            time
+          })
+        );
+      }
+    }
+
+    this.#transaction(() => {
+      this.#sql.exec(
+        "UPDATE account SET (signing_key, kem_key) = (SELECT signing_key, kem_key FROM key_change)"
+      );
+      this.#keyChanges.move(state, "done");
+
+      if (signed !== undefined) {
+        this.#sql.exec(
+          "UPDATE head SET cid = ?, rev = ?, block = ?",
+          signed.cid,
+          signed.rev,
+          signed.block
+        );
+      }
+
+      this.queue(events);
+      also();
+    });
+    this.#rekeyed(key);
   }
 
   /**
@@ -538,8 +702,7 @@ export class Repo {
       );
       this.queue(events);
     });
-    this.#key = key;
-    this.#kem = undefined;
+    this.#rekeyed(key);
 
     return { cid: commit.cid, rev, data, block: commit.block };
   }
@@ -571,8 +734,8 @@ export class Repo {
       this.#sql.exec(`DELETE FROM ${table}`);
     }
 
-    this.#key = undefined;
-    this.#kem = undefined;
+    this.#keyChanges.forget();
+    this.#rekeyed();
   }
 
   /**
