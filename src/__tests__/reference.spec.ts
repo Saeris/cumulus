@@ -1,4 +1,7 @@
-import { P256PrivateKeyExportable } from "@atcute/crypto";
+import {
+  P256PrivateKeyExportable,
+  Secp256k1PrivateKeyExportable
+} from "@atcute/crypto";
 import { createClientAttestation } from "@atcute/space/token";
 import * as TID from "@atcute/tid";
 import {
@@ -7,10 +10,15 @@ import {
   type Terrarium
 } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { asGroup, groupToken } from "./as-group";
+import { serviceJwt } from "../notices";
+import { genesis } from "../plc";
+import { asGroup, groupToken, proven } from "./as-group";
+import { MOVING, ok } from "./moving";
 import { groupSession, push } from "./oauth-app";
 import {
   createGroup,
+  firehoseAt,
+  freePort,
   serviceAuth,
   terrariumHost,
   type HostReach
@@ -49,13 +57,14 @@ const RAW = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 const DAG = "bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
 /** The reference's command with this file's settings, which reach a process in WSL only as `env` gives them. */
-const command = (asked: string): string[] => {
+const command = (asked: string, operator: string): string[] => {
   const words = JSON.parse(asked) as string[];
 
   return [
     ...words.slice(0, -1),
     "env",
     `RESERVED_ADDRESSES=${RESERVED}`,
+    `HOST_ADMINS=${operator}`,
     ...words.slice(-1)
   ];
 };
@@ -73,6 +82,10 @@ const hosts = ["groups", ...(REFERENCE === undefined ? [] : ["guilds"])];
 
 let terrarium: Terrarium;
 const accounts: Record<string, Account> = {};
+/** Each host's own port, where its firehose is read. */
+const ports: Record<string, number> = {};
+/** Who runs both hosts: an account whose key this file holds, as its DID is a setting of theirs before the sandbox has any account. */
+let operator: { did: string; key: Secp256k1PrivateKeyExportable };
 
 /** What `host` answers a query sent with no credential at all. */
 const statusOf = async (host: HostReach, path: string): Promise<number> =>
@@ -80,14 +93,51 @@ const statusOf = async (host: HostReach, path: string): Promise<number> =>
 
 describe("what the reference host does", () => {
   beforeAll(async () => {
+    const key = await Secp256k1PrivateKeyExportable.createKeypair();
+    const { did, operation } = await genesis({
+      signingKey: await key.exportPublicKey("did"),
+      kemKey: await (
+        await P256PrivateKeyExportable.createKeypair()
+      ).exportPublicKey("did"),
+      handle: "operator.test",
+      pds: "https://operator.test",
+      rotationKey: key
+    });
+
+    operator = { did, key };
+
+    for (const name of hosts) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+      ports[name] = await freePort();
+    }
+
     terrarium = await createTerrarium({
       groupHost: [
-        { worker: { ...WORKER, vars: { RESERVED_ADDRESSES: RESERVED } } },
+        {
+          worker: {
+            ...WORKER,
+            vars: { RESERVED_ADDRESSES: RESERVED, HOST_ADMINS: did }
+          },
+          port: ports["groups"]
+        },
         ...(REFERENCE === undefined
           ? []
-          : [{ name: "guilds", command: command(REFERENCE) }])
+          : [
+              {
+                name: "guilds",
+                command: command(REFERENCE, did),
+                port: ports["guilds"]
+              }
+            ])
       ]
     });
+    await terrarium.fetch(
+      new Request(`https://plc.directory/${did}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(operation)
+      })
+    );
     accounts["alice"] = await terrarium.createAccount({ name: "alice" });
     accounts["bob"] = await terrarium.createAccount({
       name: "bob",
@@ -750,6 +800,99 @@ describe("what the reference host does", () => {
         await expect(elsewhere.json()).resolves.toMatchObject({
           error: "Forbidden"
         });
+      });
+
+      it("says a group switched on, and one put back, is active on its firehose, which this host follows with who it is and its repo", async () => {
+        const paused = await makeGroup(host, "alice", "paused");
+        const { seen, close } = await firehoseAt(ports[name]!, paused.did);
+        const operates = async (method: string): Promise<void> => {
+          const lxm = `org.atgrp.internal.${method}`;
+          const response = await host.fetch(`/xrpc/${lxm}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: `Bearer ${await serviceJwt(operator.key, { iss: operator.did, aud: host.did, lxm })}`
+            },
+            body: JSON.stringify({ group: paused.did })
+          });
+
+          ok(method, {
+            status: response.status,
+            body: await response.json<Record<string, unknown>>()
+          });
+        };
+
+        // By its steward: with a session as the group here, signed in while it is on, as at a PDS; by service auth there, which has methods of its own for it.
+        const app =
+          name === "guilds"
+            ? undefined
+            : await groupSession(host, alice, paused.did, MOVING);
+        const switches = async (
+          to: "activate" | "deactivate"
+        ): Promise<void> => {
+          if (app === undefined) {
+            ok(
+              to,
+              await call(host, alice, `org.atgrp.internal.${to}Group`, {
+                body: { group: paused.did }
+              })
+            );
+
+            return;
+          }
+
+          const { status } = await proven(
+            host,
+            app.key,
+            `/xrpc/com.atproto.server.${to}Account`,
+            {
+              token: app.token,
+              // Switching off takes an input, and switching on none.
+              ...(to === "deactivate" && {
+                headers: { "content-type": "application/json" },
+                body: "{}"
+              })
+            }
+          );
+
+          expect(status).toBe(200);
+        };
+
+        try {
+          await switches("deactivate");
+          await switches("activate");
+          await operates("takeDownGroup");
+          await operates("restoreGroup");
+          // Down again, so all that putting it back said has been read once this is.
+          await operates("takeDownGroup");
+          await expect
+            .poll(() => seen.filter(({ t }) => t === "#account").length, {
+              timeout: 15_000
+            })
+            .toBe(5);
+        } finally {
+          close();
+        }
+
+        // The reference says that it is on, and no more. A relay that dropped what it knew of a group while it was off has nothing there to begin again from, so this host adds what atproto's PDS adds.
+        const active =
+          name === "guilds"
+            ? ["#account active"]
+            : ["#account active", "#identity", "#sync"];
+
+        expect(
+          seen.map(({ t, body }) =>
+            t === "#account"
+              ? `${t} ${body["active"] === true ? "active" : String(body["status"])}`
+              : t
+          )
+        ).toEqual([
+          "#account deactivated",
+          ...active,
+          "#account takendown",
+          ...active,
+          "#account takendown"
+        ]);
       });
 
       it("brings no group back by the operators' own methods but for one of them (v0.16.0)", async () => {
