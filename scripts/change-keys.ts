@@ -54,17 +54,20 @@ export interface Report extends Every<string> {
   readonly before: string;
 }
 
-/** The host's two rotation keys, as `did:key`s, and which each group's DID document lists. */
+/** The host's two rotation keys, as `did:key`s, and which each group's DID document lists. `others` are the groups that list one of the two and a key that is neither. Whose it is only their stewards know, so it says nothing of `done`. */
 interface Rotation {
   readonly current: string;
   readonly previous?: string;
 }
-interface Unlisted {
+interface Listing {
   readonly did: string;
   readonly rotationKeys: readonly string[];
 }
-export type RotationPage = Page<Unlisted> & Rotation;
-export type RotationReport = Rotation & Every<Unlisted>;
+interface Others {
+  readonly others: readonly Listing[];
+}
+export type RotationPage = Page<Listing> & Rotation & Others;
+export type RotationReport = Rotation & Every<Listing> & Others;
 
 /** Every page `ask` answers, each asked by the cursor of the one before. */
 const everyPage = async <P extends { readonly cursor?: string }>(
@@ -129,11 +132,14 @@ export const everyRotation = async (
     ask({ check, ...(cursor !== undefined && { cursor }) })
   );
   const { current = "", previous } = pages.at(-1) ?? {};
+  const { done, ...every } = together(pages);
 
   return {
     current,
     ...(previous !== undefined && { previous }),
-    ...together(pages)
+    ...every,
+    others: pages.flatMap((page) => page.others),
+    done
   };
 };
 

@@ -39,6 +39,7 @@
             "arriving",
             "elsewhere",
             "uncontrolled",
+            "others",
             "failed"
           ],
           "properties": {
@@ -72,7 +73,12 @@
             "uncontrolled": {
               "type": "array",
               "description": "The groups whose DID documents name this host as their PDS and list neither of its keys, so it can't change them.",
-              "items": { "type": "ref", "ref": "#uncontrolled" }
+              "items": { "type": "ref", "ref": "#listing" }
+            },
+            "others": {
+              "type": "array",
+              "description": "The groups whose DID documents list one of this host's keys and another that is neither: a steward's or a stranger's, which is its stewards' to say.",
+              "items": { "type": "ref", "ref": "#listing" }
             },
             "failed": {
               "type": "array",
@@ -120,7 +126,7 @@
         }
       }
     },
-    "uncontrolled": {
+    "listing": {
       "type": "object",
       "required": ["did", "rotationKeys"],
       "properties": {
