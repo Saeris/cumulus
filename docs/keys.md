@@ -1,6 +1,6 @@
 # Keys
 
-How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; how to give groups new keys, where the ones they have got out or were lost; and how to change the host's own rotation key. For whoever runs a host.
+How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; how to give groups new keys, where the ones they have got out or were lost; and how to change the host's own keys, the one it changes groups' identities with and the one its DID document names. For whoever runs a host.
 
 Each group has two private keys, made by the host: the K256 key it signs its repo, its space credentials and its service auth with, and the P-256 key others agree secrets with. They are stored in the group's Durable Object: as they are, unless the host has a **key-encryption key**, and then sealed under it.
 
@@ -12,6 +12,7 @@ Each group has two private keys, made by the host: the K256 key it signs its rep
 | `KEY_ENCRYPTION_KEY_PREVIOUS` | the key they were sealed under before, still read while any are                                            |
 | `PLC_ROTATION_KEY`            | the host's rotation key, which signs every group's operations in the PLC directory: a K256 key, as hex     |
 | `PLC_ROTATION_KEY_PREVIOUS`   | the one before it, only while it is [being changed](#changing-the-hosts-rotation-key)                      |
+| `SIGNING_KEY`                 | the key the host's own DID document names: a K256 key, as hex                                              |
 
 With neither key-encryption key, keys are stored unsealed. The host refuses to start on a value that is no key, on one key given as both the one in use and the previous one, and on a previous key-encryption key with no `KEY_ENCRYPTION_KEY` beside it, as a secret deleted by mistake would leave it.
 
@@ -29,10 +30,11 @@ It doesn't protect against anyone who can run or change the Worker, which holds 
 
 ## What to keep a copy of, and when
 
-Keep each key-encryption key somewhere that isn't Cloudflare, such as a password manager, with its id (below) and the dates it was used:
+Keep `PLC_ROTATION_KEY` and each key-encryption key somewhere that isn't Cloudflare, such as a password manager, a key-encryption key with its id (below) and the dates it was used. Losing the rotation key is [final for every group](#changing-the-hosts-rotation-key). Keep each:
 
 - **before** it is set, never after;
-- until **30 days after** the last group was stored under another, as an object recovered to a time before is sealed under it again.
+- a key-encryption key until **30 days after** the last group was stored under another, as an object recovered to a time before is sealed under it again;
+- a rotation key until no group lists it and [the previous secret is deleted](#changing-the-hosts-rotation-key).
 
 ## Asking it of every group
 
@@ -282,6 +284,22 @@ Whoever holds one, whatever its rank, can take the group at any time, by an oper
 3. The host signs the operation and doesn't send it. They post it to `https://plc.directory/<did>` within a day, after which the host withdraws it.
 
 If the stranger's key ranks below the host's, that is the end of it. **If it ranks above, the host can't take it out against its holder's will**: they can undo the removal for 72 hours after it, and only once those have passed is the key gone. Someone with a key that ranks above the stranger's can take it out by an operation of their own, which the stranger can't undo.
+
+## Changing the host's signing key
+
+`SIGNING_KEY` is the key the host's own DID document names, at `/.well-known/did.json`, where the host is a `did:web`. The host signs nothing with it, and makes nothing else from it: groups sign with their own keys. So changing it touches no group, ends nobody's session and no token, and there is nothing to run and no previous one to keep.
+
+**When.** When it may have got out: whoever has it could sign something as the host, though nothing of this host's or its groups' asks for such a signature. Or when it was lost.
+
+**Doing it.**
+
+1. Note the key the document names now, the `publicKeyMultibase` in `https://groups.example.com/.well-known/did.json`.
+2. Make a new one, `openssl rand -hex 32`, and keep a copy of it.
+3. Set it: `npx wrangler secret put SIGNING_KEY`, which deploys the Worker again with it.
+
+**How to know it is finished.** The document names another `publicKeyMultibase`, and is otherwise as it was. If it names the one noted, the version with the new secret isn't the one answering yet. If the host answers every request with an error, what was set is no key: the log says so.
+
+**Going back.** Set the one before again, if there is a copy of it. Nothing is final here: without one, any new key does as well.
 
 ## Going back to an earlier version
 
