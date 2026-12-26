@@ -104,6 +104,15 @@ const consolePost = async (
   };
 };
 
+/** A request to start signing in to the console. */
+const start = async (init: RequestInit, query = ""): Promise<Response> =>
+  sandbox.terrarium.fetch(
+    new Request(`${CONSOLE_URL}/console/login${query}`, {
+      redirect: "manual",
+      ...init
+    })
+  );
+
 const outputIssues = (nsid: string, body: unknown): string[] => {
   const def = lexicons[nsid]?.["main"];
   const schema =
@@ -148,11 +157,11 @@ describe("signing a person in to the console", () => {
 
   it("serves its client metadata at its client id, a confidential web client's", async () => {
     const response = await sandbox.terrarium.fetch(
-      new Request(`${CONSOLE_URL}/console/client-metadata.json`)
+      new Request(`${CONSOLE_URL}/oauth-client-metadata.json`)
     );
 
     await expect(response.json()).resolves.toMatchObject({
-      client_id: `${CONSOLE_URL}/console/client-metadata.json`,
+      client_id: `${CONSOLE_URL}/oauth-client-metadata.json`,
       redirect_uris: [`${CONSOLE_URL}/console/callback`],
       scope: "atproto",
       token_endpoint_auth_method: "private_key_jwt",
@@ -444,6 +453,65 @@ describe("signing a person in to the console", () => {
     ).resolves.toMatchObject({ status: 200 });
   }, 60_000);
 
+  it("starts a sign-in for its own pages alone, by a form or JSON, however the handle was typed", async () => {
+    const typed = ` @${alice.handle.toUpperCase()} `;
+    const asked = `?${new URLSearchParams({ handle: typed }).toString()}`;
+
+    // A link on a page elsewhere, or beside the console, would sign whoever follows it in as an account of that page's choosing: a navigation names no Origin, so the browser's own word for where it came from decides.
+    for (const site of ["cross-site", "same-site"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+      const refused = await start(
+        { headers: { "sec-fetch-site": site } },
+        asked
+      );
+
+      expect(refused.status).toBe(403);
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(refused.json()).resolves.toEqual({
+        error: "Forbidden",
+        message: "That came from another site."
+      });
+    }
+
+    expect(
+      (await start({ headers: { "sec-fetch-site": "none" } }, asked)).status
+    ).toBe(303);
+
+    const json = {
+      method: "POST",
+      headers: { origin: CONSOLE_URL, "content-type": "application/json" },
+      body: JSON.stringify({ handle: typed, back: "/somewhere" })
+    };
+    const started = await start(json);
+
+    expect(started.status).toBe(200);
+    expect(started.headers.getSetCookie().join(",")).toContain(
+      "group_host_login="
+    );
+    expect(started.headers.get("cache-control")).toBe("no-store");
+    await expect(started.json()).resolves.toMatchObject({
+      url: expect.stringContaining("request_uri=")
+    });
+    expect(
+      (
+        await start({
+          method: "POST",
+          headers: { origin: CONSOLE_URL },
+          body: new URLSearchParams({ handle: typed })
+        })
+      ).status
+    ).toBe(303);
+    expect(
+      (
+        await start({
+          ...json,
+          headers: { ...json.headers, origin: "https://elsewhere.test" }
+        })
+      ).status
+    ).toBe(403);
+    expect((await start({ ...json, body: "[" })).status).toBe(400);
+  }, 60_000);
+
   it("answers a sign-in's return only in the browser that started it", async () => {
     const response = await sandbox.terrarium.fetch(
       new Request(
@@ -508,11 +576,30 @@ describe("signing a person in to the console", () => {
       );
 
       expect({ status: switched.status, to: switched.location }).toEqual({
-        status: 302,
+        status: 303,
         to: "/somewhere"
       });
 
       const asAlice = switched.cookie;
+
+      // An account this browser isn't signed in to, asked for in JSON, is refused as a method refuses.
+      const unknown = await sandbox.terrarium.fetch(
+        new Request(`${CONSOLE_URL}/console/switch`, {
+          method: "POST",
+          headers: {
+            cookie: asAlice,
+            origin: CONSOLE_URL,
+            "content-type": "application/json"
+          },
+          body: JSON.stringify({ did: "did:web:nobody.test" })
+        })
+      );
+
+      expect(unknown.status).toBe(400);
+      await expect(unknown.json()).resolves.toEqual({
+        error: "InvalidRequest",
+        message: "That account isn't signed in here."
+      });
 
       await expect(
         withCookie("org.atgrp.internal.getViewer", asAlice)
@@ -527,7 +614,7 @@ describe("signing a person in to the console", () => {
 
       const out = await consolePost("/console/logout", asAlice, CONSOLE_URL);
 
-      expect(out.status).toBe(302);
+      expect(out.status).toBe(303);
       // The browser goes on as carol, and alice's cookie, kept anywhere, names no one.
       await expect(
         withCookie("org.atgrp.internal.getViewer", out.cookie)

@@ -2,7 +2,7 @@
  * The `org.atgrp.mod.*` methods, as the reference group host answers them (`moderation.rs`): a person's own (reporting, appealing and reading what the group did to them), by their service auth or the console's cookie, and a moderator's (reading the queue and a subject's history, and changing a subject), by a group account session whose scope holds the method's `rpc:` permission, as the spec has it, or, as the reference adds, a member's own service auth naming the group. Either way the member must hold the action the method asks (`mod.read`, `mod.resolve`), or their roles the method's `rpc:` permission, at that call. The queue itself is the group's object's (`src/moderation.ts`).
  */
 import { actorView } from "./did-resolver";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { doing, groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
 import { answered } from "./xrpc";
@@ -81,13 +81,12 @@ const accountIn = (subject: string): string =>
 
 export const submitReport = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<unknown> => {
   const lxm = `${NS}.submitReport`;
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, text(body, "group") ?? "");
 
   return answered(
@@ -103,13 +102,12 @@ export const submitReport = async (
 
 export const submitAppeal = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<unknown> => {
   const lxm = `${NS}.submitAppeal`;
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, text(body, "group") ?? "");
 
   return answered(
@@ -122,9 +120,10 @@ export const submitAppeal = async (
 
 export const querySelfHistory = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const me = await signedIn(asking, `${NS}.querySelfHistory`);
+  const params = sent();
   const { did } = await groupAt(asking.env, textParam(params, "group") ?? "");
 
   return answered(
@@ -139,15 +138,10 @@ export const querySelfHistory = async (
 
 export const querySubjects = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const lxm = `${NS}.querySubjects`;
-  const { did, me } = await doing(
-    asking,
-    "GET",
-    lxm,
-    textParam(params, "group")
-  );
+  const { did, me, sent: params } = await doing(asking, "GET", lxm, sent);
   const sort = sortOf(params, ["oldest", "newest", "updated"] as const);
   const cursor = textParam(params, "cursor");
   let after: { at: number; subject: string } | undefined;
@@ -197,15 +191,10 @@ export const querySubjects = async (
 
 export const querySubjectHistory = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const lxm = `${NS}.querySubjectHistory`;
-  const { did, me } = await doing(
-    asking,
-    "GET",
-    lxm,
-    textParam(params, "group")
-  );
+  const { did, me, sent: params } = await doing(asking, "GET", lxm, sent);
   // RPC types the page's open records as unknown: it is the page the object answered.
   const page = await answered<{
     events: Array<Record<string, unknown>>;
@@ -241,13 +230,15 @@ export const querySubjectHistory = async (
 
 export const updateSubject = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<unknown> => {
   const lxm = `${NS}.updateSubject`;
 
-  checkInput(lxm, body);
-
-  const { did, me } = await doing(asking, "POST", lxm, text(body, "group"));
+  const {
+    did,
+    me,
+    sent: body
+  } = await doing(asking, "POST", lxm, () => checked(lxm, sent));
   const status = text(body, "status");
   // RPC types the view's open record as unknown: it is the view the object answered.
   const subject = await answered<Record<string, unknown>>(

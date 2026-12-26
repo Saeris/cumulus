@@ -13,6 +13,7 @@ import {
   blobPermission,
   concrete,
   covers,
+  coversIn,
   expanded,
   identityPermission,
   includeScope,
@@ -22,6 +23,7 @@ import {
   repoPermission,
   rpcPermission,
   scopesOf,
+  separated,
   setOf,
   spacePermission,
   type SpaceAt
@@ -161,6 +163,66 @@ describe("whether roles hold a scope", () => {
     ).toBe(false);
   });
 
+  // Asked of its type alone, a role that ends one calendar could have given another role the ending of them all.
+  it("asks a scope that manages spaces of the same spaces, not others of their type", () => {
+    const one = ["space:com.example.calendar?skey=rides&manage=delete"];
+
+    expect(covers(one, one[0]!, GROUP)).toBe(true);
+    for (const wider of [
+      "space:com.example.calendar?manage=delete",
+      "space:com.example.calendar?skey=laps&manage=delete",
+      "space:com.example.calendar?authority=*&skey=rides&manage=delete",
+      "space:com.example.calendar?skey=rides&manage=update&manage=delete",
+      // Naming records besides, it is made into two before it is asked.
+      "space:com.example.calendar?skey=rides&collection=com.example.event&manage=delete"
+    ]) {
+      expect([wider, covers(one, wider, GROUP)]).toEqual([wider, false]);
+    }
+  });
+
+  it("is asked of a policy's permission in its own space alone", () => {
+    const rides = {
+      authority: GROUP,
+      spaceType: "com.example.calendar",
+      skey: "rides"
+    };
+    const mine = ["space:com.example.calendar?skey=rides&collection=*"];
+
+    // Whatever else it names, it gives nothing outside the space whose policy it is in.
+    expect(coversIn(mine, "space:*?collection=com.example.event", rides)).toBe(
+      true
+    );
+    expect(
+      coversIn(mine, "space:*?collection=com.example.event", {
+        ...rides,
+        skey: "laps"
+      })
+    ).toBe(false);
+    expect(coversIn(mine, "space:*?manage=update", rides)).toBe(false);
+    // One of another space gives nothing here, so nobody holds it to give.
+    expect(
+      coversIn(["space:*?collection=*"], "space:com.example.forum", rides)
+    ).toBe(false);
+  });
+
+  it("reads a scope naming records and managing as the two it is", () => {
+    expect(
+      separated(
+        "space:com.example.calendar?skey=rides&collection=com.example.event&action=create&manage=update"
+      )
+    ).toEqual([
+      "space:com.example.calendar?skey=rides&collection=com.example.event&action=create",
+      "space:com.example.calendar?skey=rides&action=create&manage=update"
+    ]);
+    for (const whole of [
+      "space:*?manage=update",
+      "space:*?collection=*",
+      "repo:*"
+    ]) {
+      expect(separated(whole)).toEqual([whole]);
+    }
+  });
+
   it("is so for repo and blob scopes a wider one holds", () => {
     expect(
       covers(["repo:*"], "repo:com.example.post?action=create", GROUP)
@@ -296,7 +358,7 @@ describe("a scope string read once", () => {
       const action = pick(actions);
       const collection = pick(collections);
       const op = pick(ops);
-      // The answers as `@atproto/oauth-scopes` gives them, each scope read afresh, its target as the host made one before.
+      // The answers as `@atproto/oauth-scopes` gives them, each scope read afresh, its target as the host made one before; but a scope that manages spaces writes nothing in them.
       const afresh = held.flatMap(
         (one) =>
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a group is a DID
@@ -306,18 +368,20 @@ describe("a scope string read once", () => {
       );
       const permissions = new Permissions(held, group);
 
+      const reads = action === "read" || action === "read_self";
+
       expect(permissions.space(space, collection, action)).toBe(
-        afresh.some((one) =>
-          one.matches(
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as the host asked it
-            {
-              ...space,
-              action,
-              ...(action === "read" || action === "read_self"
-                ? {}
-                : { collection })
-            } as never
-          )
+        afresh.some(
+          (one) =>
+            (reads || one.manage === undefined) &&
+            one.matches(
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as the host asked it
+              {
+                ...space,
+                action,
+                ...(reads ? {} : { collection })
+              } as never
+            )
         )
       );
       expect(permissions.manages(space, op)).toBe(

@@ -20,7 +20,8 @@ import {
   membersWrites,
   rkeyDid,
   canAssign,
-  held as heldBy
+  held as heldBy,
+  uploads
 } from "./core/member-writes";
 import {
   ACTIONS,
@@ -42,6 +43,7 @@ import {
   metaSpace,
   metaWrites,
   repoCollectionsFor,
+  repoWritesFor,
   rolesOf,
   scopeOf,
   spaceAt,
@@ -54,12 +56,21 @@ import type { Found, Indexed, IndexHead } from "./space-index";
 import type { Committed, Repo } from "./repo/engine";
 import { recordJson, type Write } from "./repo/records";
 import type { JsonValue } from "./core/json";
-import { manageScope, ownScopes, scopesFor } from "./core/group-tokens";
-import { ASKS, managing, narrow, type Holding, type Room } from "./core/narrow";
+import {
+  fileScopes,
+  manageScope,
+  publishedOf,
+  repoScopes,
+  spaceScopes
+} from "./core/group-tokens";
+import { ASKS, narrow, type Holding, type Room } from "./core/narrow";
 import {
   covers,
+  coversIn,
   expanded,
   Permissions,
+  separated,
+  separatedGrant,
   type OtherSets,
   type SpaceAt
 } from "./core/scopes";
@@ -536,14 +547,32 @@ const grantIn = (
 };
 
 /**
- * Refuses a policy `next`, in place of `now`, by a holder of `roles` under `granted`, that changes the grant of a role they may not assign, adds a permission they do not hold, or grants reading or writing the space (to a role, or reading to anyone) that they do not have there: as the spec has it, nobody grants more than they hold.
+ * Refuses permissions `after`, a role's in the policy of `space`, that a writer holding `mine` adds to those it had `before` without holding them there: a policy's permissions count in its space alone, so what they hold is asked there alone.
+ */
+const holdsAdded = (
+  mine: readonly string[],
+  space: SpaceAt,
+  before: readonly string[],
+  after: readonly string[]
+): void => {
+  const unheld = after.find(
+    (scope) => !before.includes(scope) && !coversIn(mine, scope, space)
+  );
+
+  if (unheld !== undefined) {
+    throw notAuthorized(`your roles do not hold ${unheld}, to give it`);
+  }
+};
+
+/**
+ * Refuses a policy `next`, in place of `now`, by a holder of `roles` under `granted`, that changes the grant of a role they may not assign, adds a permission they do not hold, or grants reading or writing the space (to a role, or reading to anyone) that they do not have there: as the spec has it, nobody grants more than they hold. A policy of atproto's grants roles nothing of its own, so what its view says they hold there (`Group.policy`) is neither given nor taken by a change to or from one: `was` and `is` say which of the two is the host's own.
  */
 const escalates = (
-  group: string,
   roles: readonly string[],
   granted: readonly Grant[],
   now: Policy,
-  next: Policy
+  next: Policy,
+  { was, is }: { readonly was: boolean; readonly is: boolean }
 ): void => {
   const union = canAssign(granted, roles);
   const mine = [...heldBy(granted, roles), ...now.permissions(roles)];
@@ -557,8 +586,11 @@ const escalates = (
   );
 
   for (const role of named) {
-    const before = grantIn(now, role);
-    const after = grantIn(next, role);
+    const before = {
+      ...grantIn(now, role),
+      ...(!was && { permissions: [] })
+    };
+    const after = { ...grantIn(next, role), ...(!is && { permissions: [] }) };
 
     if (JSON.stringify(before) === JSON.stringify(after)) {
       continue;
@@ -576,13 +608,7 @@ const escalates = (
       throw notAuthorized("you do not write in this space, to let others");
     }
 
-    for (const scope of after.permissions.filter(
-      (one) => !before.permissions.includes(one)
-    )) {
-      if (!covers(mine, scope, group)) {
-        throw notAuthorized(`your roles do not hold ${scope}, to give it`);
-      }
-    }
+    holdsAdded(mine, next.space, before.permissions, after.permissions);
   }
 };
 
@@ -865,14 +891,12 @@ export class Group {
     );
   }
 
-  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes a record of `did`'s in `space`, at `path` and the version `cid`, out there, as the reference's `takedown.rs` has it: a label beside it on that record (on that version, if the label names one), or one on the account in its members space, which reaches every space. The labels are read once, for however many records are asked. */
-  #takedowns(
-    group: string,
-    space: string
-  ): (did: string, path: string, cid: string | undefined) => boolean {
+  /** The `!takedown` labels of the group's written in `space`, or on an account in its members space, which reaches every space, not past their `exp`. */
+  #inForce(group: string, space: string): JsonValue[] {
     const members = membersSpace(group);
     const now = Date.now();
-    const labels = [space, ...(space === members ? [] : [members])]
+
+    return [space, ...(space === members ? [] : [members])]
       .flatMap((at) => this.records(at, LABEL))
       .map(([, label]) => label)
       .filter((label) => {
@@ -883,6 +907,49 @@ export class Group {
           !(typeof exp === "string" && Date.parse(exp) <= now)
         );
       });
+  }
+
+  /** Whether the group has taken `did` down in `space`, so holds them out of its writer set, as the reference's `takedown.rs` has it (from v0.16.0): an app reads a space from its writers' own hosts, and may not read the members space, where the label is. Never the group itself, whose repo holds the labels; nor anyone in the members space, where who reads it reads the label, and a member's confirmation says they are one. */
+  #keptOut(group: string, space: string): (did: string) => boolean {
+    if (space === membersSpace(group)) {
+      return () => false;
+    }
+
+    const down = new Set(
+      this.#inForce(group, space).map((label) => field(label, "uri"))
+    );
+
+    return (did) => did !== group && down.has(did);
+  }
+
+  /** Brings who is held out of the writer sets of `spaces` to the labels in force: each account taken down there held out, and each no longer let back in, their syncers told. Run in the transaction that changes the labels. */
+  #hold(group: string, spaces: readonly string[]): void {
+    for (const space of spaces) {
+      const out = this.#keptOut(group, space);
+
+      for (const { did } of this.#spaces.writers(space)) {
+        this.#spaces.holdWriter(space, did, out(did));
+      }
+    }
+  }
+
+  /** Brings who is held out of every space's writer set to the labels in force now, as `#hold` does: what lapsed, what came with a group arriving, and what a host from before it held anyone out left. One whose group is off waits until it is on again. */
+  holdTakenDown(): void {
+    const account = this.#repo.account();
+
+    if (account?.status === "active") {
+      this.#transaction(() => {
+        this.#hold(account.did, this.#spaces.uris());
+      });
+    }
+  }
+
+  /** Whether a `!takedown` of the group's in force (not past its `exp`) takes a record of `did`'s in `space`, at `path` and the version `cid`, out there, as the reference's `takedown.rs` has it: a label beside it on that record (on that version, if the label names one), or one on the account in its members space, which reaches every space. The labels are read once, for however many records are asked. */
+  #takedowns(
+    group: string,
+    space: string
+  ): (did: string, path: string, cid: string | undefined) => boolean {
+    const labels = this.#inForce(group, space);
 
     return (did, path, cid) =>
       labels.some((label) => {
@@ -1074,13 +1141,10 @@ export class Group {
     }
 
     const roles = this.roles(account.did, member);
-    const granted = this.grants(account.did);
-    const action = op === "update" ? "space.configure" : "space.delete";
 
     return (
-      actionsFor(granted, roles).includes(action) ||
       policy.manages(roles, op) ||
-      managesIn(granted, roles, account.did, policy.space, op)
+      managesIn(this.grants(account.did), roles, account.did, policy.space, op)
     );
   }
 
@@ -1181,9 +1245,11 @@ export class Group {
 
   /** Whether `did`'s roles carry `action`. */
   #may(group: string, did: string, action: Action): boolean {
-    return actionsFor(this.grants(group), this.roles(group, did)).includes(
-      action
-    );
+    return actionsFor(
+      this.grants(group),
+      this.roles(group, did),
+      group
+    ).includes(action);
   }
 
   /** Whether `did` may call `lxm`, one of the spec's methods a group session calls: by the action it asks of them, or by an `rpc:` permission for it that their roles grant, for this host (`ours`) or any audience. */
@@ -1246,7 +1312,13 @@ export class Group {
       if (elsewhere) {
         this.#owe(commit);
       } else {
-        this.#spaces.recordWriter(space, group, commit.rev, commit.data);
+        this.#spaces.recordWriter(
+          space,
+          group,
+          commit.rev,
+          commit.data,
+          () => false
+        );
       }
 
       if (space === membersSpace(group)) {
@@ -1527,10 +1599,19 @@ export class Group {
       return [];
     }
 
+    // A role's permission that names records and manages the space too is kept as two.
+    const kept = members
+      ? asked.map((write) =>
+          write.collection === collection("role") && write.action !== "delete"
+            ? { ...write, value: separatedGrant(write.value) }
+            : write
+        )
+      : asked;
+
     // The labels a write deletes, as they were: what the history says was taken back.
     const going = new Map<string, JsonValue>();
 
-    return this.#write(group, space, asked, {
+    return this.#write(group, space, kept, {
       fresh: token?.fresh === true,
       allow: (made) => {
         for (const write of made) {
@@ -1641,6 +1722,11 @@ export class Group {
           }
         }
 
+        // An account taken down, or put back, in the members space is in every space.
+        if (made.some((one) => one.collection === LABEL)) {
+          this.#hold(group, members ? this.#spaces.uris() : [space]);
+        }
+
         if (!members) {
           return;
         }
@@ -1674,35 +1760,24 @@ export class Group {
 
   // ── Acting as the group with a token ───────────────────────────────
 
-  /** What `member`, holding `roles`, may do to the space under `policy` itself, or, if it is not yet made, make it: by their roles across the group, or the policy's grants. */
+  /** What `member`, holding `roles`, may do to the space at `at` itself, under `policy`, or, if it is not yet made, make it: by their roles across the group, or the policy's grants. */
   #manageOps(
     group: string,
     roles: readonly string[],
+    at: SpaceAt,
     policy: Policy | undefined
   ): string[] {
-    const actions: readonly string[] = actionsFor(this.grants(group), roles);
+    const ops = policy === undefined ? ["create"] : ["update", "delete"];
 
-    if (policy === undefined) {
-      return actions.includes("space.create") ? ["create"] : [];
-    }
-
-    return (
-      [
-        ["update", "space.configure"],
-        ["delete", "space.delete"]
-      ] as const
-    )
-      .filter(
-        ([op, action]) =>
-          actions.includes(action) ||
-          policy.manages(roles, op) ||
-          managesIn(this.grants(group), roles, group, policy.space, op)
-      )
-      .map(([op]) => op);
+    return ops.filter(
+      (op) =>
+        policy?.manages(roles, op) === true ||
+        managesIn(this.grants(group), roles, group, at, op)
+    );
   }
 
   /**
-   * What a group token for `space` (one of the group's, made or not) carries for `member`, as the reference's `group_scope` has it: its scope, of what their roles may write there as the group (by the space's policy, and in the meta and members spaces the group's own records there by their roles across the group, labels besides) and do to the space itself; the collections they write there; and those of them they may publish in the group's repo. `Forbidden` if that is nothing.
+   * What a group token for `space` (one of the group's, made or not) carries for `member`, as the reference's `group_scope` has it: its scope, of what their roles may write there as the group (by the space's policy, and in the meta and members spaces the group's own records there by their roles across the group, labels besides) and do to the space itself; the collections they write there; and those they may publish in the group's repo, which their roles' own records let them write there too. `Forbidden` if that is nothing.
    */
   groupScope(
     member: string,
@@ -1748,46 +1823,41 @@ export class Group {
       }
     }
 
-    const manage = this.#manageOps(group, roles, policy);
+    const manage = this.#manageOps(group, roles, at, policy);
 
     if (writes.size === 0 && own.size === 0 && manage.length === 0) {
       throw forbidden("no role of yours may act as the group in this space");
     }
 
-    const published = [...writes.keys()].toSorted();
+    const published = publishedOf(writes, repoWritesFor(granted, roles));
 
     return {
       scope: [
-        ...scopesFor(at, writes),
-        ...ownScopes(at, own),
+        "atproto",
+        ...spaceScopes(at, writes),
+        ...repoScopes(published),
+        ...spaceScopes(at, own),
+        ...(writes.size > 0 || own.size > 0
+          ? fileScopes(writes, uploads(granted, roles), group)
+          : []),
         ...(manage.length > 0 ? [manageScope(at, manage)] : [])
       ].join(" "),
-      collections: [...published, ...[...own.keys()].toSorted()],
-      repoCollections: published
+      collections: [
+        ...[...writes.keys()].toSorted(),
+        ...[...own.keys()].toSorted()
+      ],
+      repoCollections: [...published.keys()]
     };
   }
 
-  /** The kinds of record a holder of `roles` may write as the group in any of its spaces, by their policies, and so publish in its repo, each with the writes they may make of it: `*` for any kind. */
-  #publishable(roles: readonly string[]): Writes {
-    const out: Writes = new Map();
-
-    for (const uri of this.#spaces.uris()) {
-      for (const [name, actions] of this.policy(uri)?.writes(roles) ?? []) {
-        out.set(name, new Set([...(out.get(name) ?? []), ...actions]));
-      }
-    }
-
-    return out;
-  }
-
   /**
-   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/core/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, the public-repo collections they write, the permissions their roles grant across the group, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
+   * What `member` holds in the group now, as narrowing an app's scope at approval reads it (`src/core/narrow.ts`, the reference's `rooms`): the actions their roles carry, the spec's methods their roles' own `rpc:` permissions let them call, what their roles' own records let them write in the public repo and upload, the permissions their roles grant across the group, and each of the group's spaces with what they may read and write there as the group (by its policy, the group's own records of the meta and members spaces by their roles across the group, and labels) and do to it. `forHost` says whether an audience is this host's.
    */
   holding(member: string, forHost: (aud: string) => boolean): Holding {
     const group = this.#active();
     const roles = this.roles(group, member);
     const granted = this.grants(group);
-    const actions = new Set(actionsFor(granted, roles));
+    const actions = new Set(actionsFor(granted, roles, group));
     const rooms = this.#spaces.uris().flatMap((uri): Room[] => {
       const policy = this.policy(uri);
 
@@ -1819,16 +1889,8 @@ export class Group {
         add(new Map([[LABEL, labels]]));
       }
 
-      const manages = managing(actions);
-
-      for (const op of ["update", "delete"]) {
-        if (
-          policy.manages(roles, op) ||
-          managesIn(granted, roles, group, policy.space, op)
-        ) {
-          manages.add(op);
-        }
-      }
+      const across = (op: string): boolean =>
+        managesIn(granted, roles, group, policy.space, op);
 
       return [
         {
@@ -1836,7 +1898,12 @@ export class Group {
           skey: policy.space.skey,
           readable: policy.canRead(roles),
           writable,
-          manages
+          manages: new Set([
+            ...(across("create") ? ["create"] : []),
+            ...["update", "delete"].filter(
+              (op) => policy.manages(roles, op) || across(op)
+            )
+          ])
         }
       ];
     });
@@ -1849,9 +1916,10 @@ export class Group {
           callsFor(granted, roles, group, lxm, forHost)
         )
       ),
-      repo: repoCollectionsFor(granted, roles),
+      repo: repoWritesFor(granted, roles),
       rooms,
       permissions: heldBy(granted, roles),
+      uploads: uploads(granted, roles),
       forHost
     };
   }
@@ -1884,29 +1952,25 @@ export class Group {
       roles: roles.map((role) => ({ role })),
       granted: granted.map((scope) => ({ scope })),
       withheld: requested
+        .flatMap(separated)
         .filter((scope) => !granted.includes(scope))
         .map((scope) => ({ scope })),
       ...(typeof name === "string" && { displayName: name })
     };
   }
 
-  /** Whether `member`'s roles still let them write anything as the group: what an upload for its records needs. */
-  writesAnything(member: string): boolean {
+  /** Whether `member`'s roles let them upload a file of type `mimeType` for the group's records, as their own records have it (`uploads`). */
+  mayUpload(member: string, mimeType: string): boolean {
     const group = this.#active();
-    const roles = this.roles(group, member);
-    const granted = this.grants(group);
 
-    return (
-      repoCollectionsFor(granted, roles).length > 0 ||
-      actionsFor(granted, roles).includes("group.configure") ||
-      this.#publishable(roles).size > 0 ||
-      membersWrites(granted, roles, group).size > 0 ||
-      metaWrites(granted, roles, group).size > 0
-    );
+    return new Permissions(
+      uploads(this.grants(group), this.roles(group, member)),
+      group
+    ).blob(mimeType);
   }
 
   /**
-   * Makes `writes` to the group's public repo as one commit, with a token `member` approved, as the reference's token writes do: each as far as the token's scope reaches (`repo:`), and as the member's roles now let them publish it, by their roles' `repo:` permissions or what they may write as the group in any of its spaces. The group's declaration is kept at `self`, and only while anyone may read its meta space.
+   * Makes `writes` to the group's public repo as one commit, with a token `member` approved, as the reference's token writes do: each as far as the token's scope reaches (`repo:`), and as the member's roles' own `repo:` permissions now let them make it: a space's policy grants nothing beyond its space. The group's declaration is kept at `self`, and only while anyone may read its meta space.
    */
   async writePublic(
     member: string,
@@ -1927,10 +1991,10 @@ export class Group {
         this.#wrote(member, token, undefined, made);
       },
       allow: (made) => {
-        const roles = this.roles(group, member);
-        const granted = this.grants(group);
-        const repo = repoCollectionsFor(granted, roles);
-        const publishable = this.#publishable(roles);
+        const repo = repoWritesFor(
+          this.grants(group),
+          this.roles(group, member)
+        );
 
         for (const write of made) {
           if (!permissions.repo(write.collection, write.action)) {
@@ -1939,11 +2003,7 @@ export class Group {
             );
           }
 
-          if (
-            !repo.includes("*") &&
-            !repo.includes(write.collection) &&
-            !mayWrite(publishable, write.collection, write.action)
-          ) {
+          if (!mayWrite(repo, write.collection, write.action)) {
             throw noLonger(write.collection);
           }
 
@@ -2039,13 +2099,22 @@ export class Group {
     }
   }
 
-  /** `policy`, as kept: one of atproto's as `normalized` keeps it (`UnsupportedPolicy` for one this host keeps no space under); or this host's own, as its lexicon describes it, one grant a role, each of a role the group has, and each permission a space permission. */
-  #checkedPolicy(group: string, policy: unknown): SpacePolicy {
-    if (field(policy, "$type") !== POLICY) {
-      return normalized(policy);
+  /** `policy`, as kept: one of atproto's as `normalized` keeps it (`UnsupportedPolicy` for one this host keeps no space under); or this host's own, as its lexicon describes it, one grant a role, each of a role the group has, and each permission a space permission, one that names records and manages the space too as two (`separated`). */
+  #checkedPolicy(group: string, given: unknown): SpacePolicy {
+    if (field(given, "$type") !== POLICY) {
+      return normalized(given);
     }
 
-    checkRecord(POLICY, policy);
+    checkRecord(POLICY, given);
+
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is a record
+    const kept = given as Record<string, JsonValue>;
+    const policy = {
+      ...kept,
+      ...(Array.isArray(kept["grants"]) && {
+        grants: kept["grants"].map(separatedGrant)
+      })
+    };
 
     const roles = new Set(
       this.records(membersSpace(group), collection("role")).map(([key]) => key)
@@ -2075,12 +2144,11 @@ export class Group {
       }
     }
 
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it is a record
-    return { kind: "group", policy: policy as Record<string, JsonValue> };
+    return { kind: "group", policy };
   }
 
   /**
-   * Makes a space of `spaceType` at `skey` (a new TID unless named) under `policy`, this host's own or one of atproto's (`#checkedPolicy`), as `member` with a token whose `scope` holds `manage=create` there and roles that hold `space.create`: kept, its policy published in it as it says, and listed in the group's index unless it is unlisted or under one of atproto's. Made whole or not at all. Its URI.
+   * Makes a space of `spaceType` at `skey` (a new TID unless named) under `policy`, this host's own or one of atproto's (`#checkedPolicy`), as `member` with a token whose `scope` holds `manage=create` there and roles that make that space, granting in it no permission they do not hold there, nor any to a role they may not assign: kept, its policy published in it as it says, and listed in the group's index unless it is unlisted or under one of atproto's. Made whole or not at all. Its URI.
    */
   async createSpace(
     member: string,
@@ -2108,11 +2176,10 @@ export class Group {
       throw scopeMissing(`space:${at.spaceType}?manage=create`);
     }
 
-    if (
-      !actionsFor(this.grants(group), this.roles(group, member)).includes(
-        "space.create"
-      )
-    ) {
+    const roles = this.roles(group, member);
+    const granted = this.grants(group);
+
+    if (!managesIn(granted, roles, group, at, "create")) {
       throw new XrpcError(
         403,
         "NotAuthorized",
@@ -2121,6 +2188,19 @@ export class Group {
     }
 
     const policy = this.#checkedPolicy(group, asked.policy);
+
+    if (policy.kind === "group") {
+      const union = canAssign(granted, roles);
+      const mine = heldBy(granted, roles);
+
+      for (const { role, permissions } of this.#view(policy, at).grants) {
+        if (permissions.length > 0 && !assigns(union, role)) {
+          throw notAuthorized(`not yours to grant: ${role}`);
+        }
+
+        holdsAdded(mine, at, [], permissions);
+      }
+    }
 
     const logged = this.#transaction(() => {
       this.#spaces.create(uri, asJson(policy));
@@ -2204,9 +2284,13 @@ export class Group {
       );
     }
 
-    escalates(group, this.roles(group, member), this.grants(group), now, next);
-
     const before = this.spacePolicy(uri);
+
+    escalates(this.roles(group, member), this.grants(group), now, next, {
+      was: before?.kind === "group",
+      is: policy.kind === "group"
+    });
+
     const changed = before?.kind !== policy.kind;
     const publish = publishesMembers(policy) && !changed;
     const members =
@@ -2749,7 +2833,7 @@ export class Group {
           : [],
       writers: this.#spaces
         .writers(uri)
-        .filter((writer) => !writer.removed)
+        .filter((writer) => !writer.removed && !writer.held)
         .map(({ did, repoRev, data, spaceRev }) => ({
           did,
           repoRev,
@@ -3072,7 +3156,8 @@ export class Group {
         this.records(space, collection("role")),
         this.records(space, collection("membership"))
       ),
-      me
+      me,
+      group
     );
     await this.#write(
       group,
@@ -3328,9 +3413,23 @@ export class Group {
     return swept;
   }
 
-  /** When the next invite lapses, if one does: the alarm takes it back then. */
+  /** When the next invite lapses, or the next label that holds someone out of a writer set, if one does: the alarm takes the one back, and lets in who the other held (`holdTakenDown`), then. */
   nextLapse(): number | undefined {
-    return this.#invites.nextLapse();
+    const account = this.#repo.account();
+    const labels =
+      account?.status === "active" && this.#spaces.holding()
+        ? this.#spaces
+            .uris()
+            .flatMap((space) => this.#inForce(account.did, space))
+            .map((label) => field(label, "exp"))
+            .filter((exp) => typeof exp === "string")
+            .map((exp) => Date.parse(exp))
+            .filter((exp) => !Number.isNaN(exp))
+        : [];
+    const lapses = [this.#invites.nextLapse() ?? Infinity, ...labels];
+    const next = Math.min(...lapses);
+
+    return next === Infinity ? undefined : next;
   }
 
   /** The group's invites waiting, newest first, those before the cursor `before`, for `by` holding `invite` or their roles' `rpc:` permission for the method, for this host (`ours`). */
@@ -3456,7 +3555,9 @@ export class Group {
         );
       }
 
-      this.#spaces.recordWriter(space, repo, rev, data);
+      this.#spaces.recordWriter(space, repo, rev, data, () =>
+        this.#keptOut(account.did, space)(repo)
+      );
     });
   }
 
@@ -3781,18 +3882,31 @@ export class Group {
   }
 
   /**
-   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Nothing of it while it is not active, when none of its spaces is read.
+   * The group in full, as `viewer` may see it: what its meta space holds for whoever may read it, its rules and labels for whoever may read its members space, the viewer's own standing, and for whoever reads its members space how many are in it, its roles and spaces, and the requests waiting for one who may admit them. Of one not active, none of whose spaces is read, only that it is taken down, or switched off, or both, as the reference has it.
    */
   view(viewer: string): GroupView {
-    const group = this.#active();
-    const { handle } = this.#group();
+    const { did: group, handle, status } = this.#group();
+
+    if (status !== "active") {
+      return {
+        group: {
+          ...base(group, handle),
+          ...(this.#repo.takedownRef() !== undefined && { takenDown: true }),
+          ...(this.#repo.deactivatedAt() !== undefined && {
+            deactivated: true
+          }),
+          viewer: { member: false, roles: [], actions: [] }
+        }
+      };
+    }
+
     const meta = metaSpace(group);
     const members = membersSpace(group);
     const roles = this.roles(group, viewer);
     const readsMeta = this.#reads(meta, roles);
     const readsMembers = this.#reads(members, roles);
     const granted = this.grants(group);
-    const actions = actionsFor(granted, roles);
+    const actions = actionsFor(granted, roles, group);
     const view = base(group, handle);
 
     if (readsMeta) {
@@ -3888,7 +4002,7 @@ export class Group {
 
         return {
           role: grant.role,
-          actions: actionsFor(granted, one),
+          actions: actionsFor(granted, one, group),
           canAssign: objects("role", grant.canAssign),
           repoCollections: objects(
             "collection",
@@ -3896,7 +4010,7 @@ export class Group {
           ),
           permissions: grant.permissions.map((scope) => ({
             scope,
-            actions: actionsOf([scope])
+            actions: actionsOf([scope], group)
           }))
         };
       }),
@@ -3980,7 +4094,7 @@ export class Group {
       throw forbidden("only those who may read its members space see them");
     }
 
-    const actions = actionsFor(this.grants(group), roles);
+    const actions = actionsFor(this.grants(group), roles, group);
     const manages =
       actions.includes("role.assign") || actions.includes("eject");
     const confirmed = this.#confirmed(group);

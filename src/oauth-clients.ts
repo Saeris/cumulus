@@ -9,6 +9,7 @@ import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
 import type { ClientAuth } from "./grants";
 import { DpopError, keyOf } from "./dpop";
 import type { Spend } from "./requests";
+import { isLocalName, isRedirect } from "./core/redirects";
 import { XrpcError } from "./core/xrpc-error";
 
 /** The atproto loopback client's id, before its query. */
@@ -54,6 +55,10 @@ const strings = (value: unknown): string[] =>
     ? value.filter((item): item is string => typeof item === "string")
     : [];
 
+/** The redirects `metadata` registers. */
+export const redirectsOf = (metadata: Client["metadata"]): string[] =>
+  strings(metadata["redirect_uris"]);
+
 /** Whether `id` is the loopback client's: `http://localhost`, with nothing but its query. One with a port or a path is a document's, as an app run on this machine serves one. */
 export const isLoopback = (id: string): boolean => {
   if (!id.startsWith(LOOPBACK)) {
@@ -67,20 +72,6 @@ export const isLoopback = (id: string): boolean => {
   );
 };
 
-/** Whether `uri` is a loopback redirect atproto takes: plain http, to 127.0.0.1 or [::1]. */
-const loopbackRedirect = (uri: string): boolean => {
-  try {
-    const url = new URL(uri);
-
-    return (
-      url.protocol === "http:" &&
-      (url.hostname === "127.0.0.1" || url.hostname === "[::1]")
-    );
-  } catch {
-    return false;
-  }
-};
-
 /** What atproto takes the loopback client `id` to have registered: the redirects and scope its query names, or `http://127.0.0.1/` and `http://[::1]/` and `atproto`; a public native client. Named as the host names it to the person letting it in. */
 export const loopbackMetadata = (id: string): Record<string, unknown> => {
   const query = new URLSearchParams(id.split("?")[1] ?? "");
@@ -91,7 +82,11 @@ export const loopbackMetadata = (id: string): Record<string, unknown> => {
     throw invalidMetadata("a loopback client names one scope");
   }
 
-  if (!redirects.every(loopbackRedirect)) {
+  if (
+    !redirects.every(
+      (uri) => uri.startsWith("http:") && isRedirect(id, true, uri, false)
+    )
+  ) {
     throw invalidMetadata(
       "a loopback client redirects to 127.0.0.1 or [::1], over http"
     );
@@ -111,10 +106,11 @@ export const loopbackMetadata = (id: string): Record<string, unknown> => {
   };
 };
 
-/** `metadata`, once it is what an atproto client registers, at `id`. */
-export const validate = (
+/** `metadata`, once it is what an atproto client registers, at `id`; its redirects at a local name only with `local`. */
+const validate = (
   id: string,
-  metadata: Record<string, unknown>
+  metadata: Record<string, unknown>,
+  local: boolean | undefined
 ): Record<string, unknown> => {
   const m = metadata;
 
@@ -152,8 +148,28 @@ export const validate = (
     throw invalidMetadata("dpop_bound_access_tokens is true");
   }
 
-  if (strings(m["redirect_uris"]).length === 0) {
+  const kind = m["application_type"];
+
+  if (kind !== undefined && kind !== "web" && kind !== "native") {
+    throw invalidMetadata("application_type is web or native");
+  }
+
+  const redirects: unknown[] = Array.isArray(m["redirect_uris"])
+    ? m["redirect_uris"]
+    : [];
+
+  if (redirects.length === 0) {
     throw invalidMetadata("a client has a redirect_uri");
+  }
+
+  if (
+    local !== undefined &&
+    !redirects.every(
+      (uri) =>
+        typeof uri === "string" && isRedirect(id, kind === "native", uri, local)
+    )
+  ) {
+    throw invalidMetadata("every redirect_uri is one the client may have");
   }
 
   const signing = m["token_endpoint_auth_signing_alg"];
@@ -180,7 +196,7 @@ export const validate = (
       );
     }
 
-    if (m["application_type"] === "native") {
+    if (kind === "native") {
       throw invalidMetadata("a native client is a public one");
     }
 
@@ -240,21 +256,33 @@ const fetchJson = async (
   throw unreadable("not a JSON object");
 };
 
-/** The client `id` names, its metadata fetched and checked, or derived from the id for the loopback client. */
-export const clientOf = async (id: string): Promise<Client> => ({
+/** The client `id` names, its metadata fetched and checked, or derived from the id for the loopback client. `issuer` is this host's own URL: only one at a local name itself, as in a sandbox, sends a code to another. With none, the app asks for no code, only to be known (`attestedClient`), and where one would be sent is not judged. */
+export const clientOf = async (
+  id: string,
+  issuer?: string
+): Promise<Client> => ({
   id,
   metadata: isLoopback(id)
     ? loopbackMetadata(id)
-    : validate(id, await fetchJson(id, "client metadata"))
+    : validate(
+        id,
+        await fetchJson(id, "client metadata"),
+        issuer === undefined ? undefined : isLocalName(new URL(issuer).hostname)
+      )
 });
 
-/** Whether a client registered the redirect `uri`: exactly, or at a loopback address on whatever port the app listens on now (RFC 8252 § 7.3), as a native app registers it without one. */
-export const registered = (uris: readonly string[], uri: string): boolean => {
+/** Whether `client` registered the redirect `uri`: exactly, or at a loopback address on whatever port the app listens on now (RFC 8252 § 7.3), as a native app registers it without one. */
+export const registered = ({ id, metadata }: Client, uri: string): boolean => {
+  const uris = redirectsOf(metadata);
+
   if (uris.includes(uri)) {
     return true;
   }
 
-  if (!loopbackRedirect(uri)) {
+  if (
+    !uri.startsWith("http:") ||
+    !isRedirect(id, metadata["application_type"] === "native", uri, false)
+  ) {
     return false;
   }
 

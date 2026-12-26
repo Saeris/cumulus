@@ -26,7 +26,7 @@ import {
   type HostReach,
   type Sandbox
 } from "./sandbox";
-import { eventually, makeGroup, query } from "./spec/groups";
+import { call, eventually, makeGroup, query } from "./spec/groups";
 import { WORKER } from "./worker-host";
 
 /**
@@ -54,6 +54,7 @@ describe("a group arriving here from another host", () => {
     sandbox = await startSandbox({
       accounts: ["alice", "bob"],
       founders: ["alice"],
+      admins: ["alice"],
       entry: "src/__tests__/alarm-host.ts",
       groupHost: { worker: WORKER }
     });
@@ -543,22 +544,55 @@ describe("a group arriving here from another host", () => {
       body: { error: "BadJwtAudience" }
     });
 
-    // A group here already is not taken in again.
+    // A group here already is not taken in again: its word signed by its own object, as this host gives no session any for itself.
     const home = await makeGroup(sandbox, "alice", "home");
-    const own = await groupSession(sandbox, alice, home.did, MOVING);
-    const auth = await sessionGet(
-      sandbox,
-      own,
-      "com.atproto.server.getServiceAuth",
-      { aud: sandbox.did, lxm: CREATE_ACCOUNT }
+    const auth = await sandbox.call<{ value: string }>(
+      "GROUP",
+      home.did,
+      "serviceAuth",
+      { member: alice.did, aud: sandbox.did, lxm: CREATE_ACCOUNT }
     );
 
     await expect(
-      creating((await auth.json<{ token: string }>()).token, {
+      creating(auth.value, {
         handle: "home2.cumulus.test",
         did: home.did
       })
     ).resolves.toMatchObject({ status: 400, body: { error: "AlreadyExists" } });
+  });
+
+  it("is no group here for an operator to take down until it is switched on, so none is taken down as it arrives and then told to be active", async () => {
+    const alice = sandbox.accounts["alice"]!;
+    const caught = await makeGroup(source, "alice", "caught");
+    const { token } = await move(
+      hosts,
+      caught,
+      await groupSession(source, alice, caught.did, MOVING),
+      "caught.cumulus.test",
+      "submitted"
+    );
+    const takeDown = async (): Promise<unknown> =>
+      call(sandbox, alice, "org.atgrp.internal.takeDownGroup", {
+        body: { group: caught.did }
+      });
+
+    await expect(takeDown()).resolves.toMatchObject({
+      status: 400,
+      body: { error: "GroupNotFound" }
+    });
+    await expect(
+      answerOf(
+        await arriving(sandbox, token, "com.atproto.server.activateAccount", {
+          json: {}
+        })
+      )
+    ).resolves.toMatchObject({ status: 200 });
+    await expect(takeDown()).resolves.toMatchObject({ status: 200 });
+    await expect(
+      query(sandbox, "com.atproto.sync.getRepoStatus", {
+        did: caught.did
+      }).then(async (answer) => answer.json())
+    ).resolves.toMatchObject({ active: false, status: "takendown" });
   });
 
   it("takes in a public repo holding nothing, as a group whose face is private has, the same tree and commit", async () => {

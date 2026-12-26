@@ -185,7 +185,12 @@ export class Policy {
     for (const scope of this.permissions(roles)) {
       const held = new Permissions([scope], this.space.authority);
 
-      for (const collection of spacePermission(scope)?.collection ?? []) {
+      const parsed = spacePermission(scope);
+
+      // One that manages the space writes nothing in it.
+      for (const collection of parsed?.manage === undefined
+        ? (parsed?.collection ?? [])
+        : []) {
         for (const action of WRITES) {
           if (held.space(this.space, collection, action)) {
             add(out, collection, action);
@@ -266,7 +271,7 @@ const membershipActions = (scope: SpacePermission, out: Set<Action>): void => {
       (collection) => collection === "*" || collection === `${NS}.membership`
     );
 
-  if (!members || scope.manage !== undefined || !named) {
+  if (!members || !named) {
     return;
   }
 
@@ -281,8 +286,34 @@ const membershipActions = (scope: SpacePermission, out: Set<Action>): void => {
   }
 };
 
-/** What a space scope lets its holder do: write memberships, invites in people's inboxes, labels in every space, and make, change and end spaces of every type. */
-const spaceActions = (scope: SpacePermission, out: Set<Action>): void => {
+/** What a space scope lets its holder do: write memberships, invites in people's inboxes, labels in every space, and make, change and end any space of `group`'s. One that manages spaces does nothing else. */
+const spaceActions = (
+  scope: SpacePermission,
+  group: string,
+  out: Set<Action>
+): void => {
+  if (scope.manage !== undefined) {
+    if (
+      scope.spaceType === "*" &&
+      scope.skey === "*" &&
+      ["*", "self", group].includes(scope.authority)
+    ) {
+      const manage: readonly string[] = scope.manage;
+
+      for (const [op, action] of [
+        ["create", "space.create"],
+        ["update", "space.configure"],
+        ["delete", "space.delete"]
+      ] as const) {
+        if (manage.includes(op)) {
+          out.add(action);
+        }
+      }
+    }
+
+    return;
+  }
+
   membershipActions(scope, out);
 
   const collections: readonly string[] = scope.collection ?? [];
@@ -291,28 +322,14 @@ const spaceActions = (scope: SpacePermission, out: Set<Action>): void => {
     if (collections.includes(`${NS}.invite`)) {
       out.add("invite");
     }
-  } else if (scope.spaceType === "*") {
-    const manage: readonly string[] = scope.manage ?? [];
-
-    for (const [op, action] of [
-      ["create", "space.create"],
-      ["update", "space.configure"],
-      ["delete", "space.delete"]
-    ] as const) {
-      if (manage.includes(op)) {
-        out.add(action);
-      }
-    }
-
-    if (
-      scope.manage === undefined &&
-      (collections.length === 0 ||
-        collections.some(
-          (collection) => collection === "*" || collection === LABEL
-        ))
-    ) {
-      out.add("label");
-    }
+  } else if (
+    scope.spaceType === "*" &&
+    (collections.length === 0 ||
+      collections.some(
+        (collection) => collection === "*" || collection === LABEL
+      ))
+  ) {
+    out.add("label");
   }
 };
 
@@ -320,16 +337,19 @@ const spaceActions = (scope: SpacePermission, out: Set<Action>): void => {
 const sorted = (actions: Set<Action>): Action[] => [...actions].toSorted();
 
 /**
- * What these permissions let their holder do: each of the group's permission sets as the permissions its lexicon lists, and `authManageAdmin` `group.configure` beside. A permission that is none of the host's grants nothing. By name, each once.
+ * What these permissions let their holder do in `group`: each of the group's permission sets as the permissions its lexicon lists, and `authManageAdmin` `group.configure` beside. A permission that is none of the host's grants nothing. By name, each once.
  */
-export const actionsOf = (scopes: readonly string[]): Action[] => {
+export const actionsOf = (
+  scopes: readonly string[],
+  group: string
+): Action[] => {
   const out = new Set<Action>();
 
   for (const scope of scopes) {
     const set = setOf(scope);
 
     if (set !== undefined) {
-      for (const action of actionsOf(scopesOf(set))) {
+      for (const action of actionsOf(scopesOf(set), group)) {
         out.add(action);
       }
 
@@ -355,7 +375,7 @@ export const actionsOf = (scopes: readonly string[]): Action[] => {
     const space = spacePermission(scope);
 
     if (space !== null) {
-      spaceActions(space, out);
+      spaceActions(space, group, out);
     }
   }
 
@@ -396,24 +416,38 @@ const theirs = (
     .filter((grant) => roles.includes(grant.role))
     .flatMap((grant) => grant.permissions);
 
-/** Every action a holder of `roles` has, by union. */
+/** Every action a holder of `roles` has in `group`, by union. */
 export const actionsFor = (
   granted: readonly Grant[],
+  roles: readonly string[],
+  group: string
+): Action[] => actionsOf(theirs(granted, roles), group);
+
+/** The writes to the group's public repo a holder of `roles` may make as it, by collection (`*` for every one), as their own records' `repo:` permissions name them. A space's policy grants none: its grants count in that space alone. */
+export const repoWritesFor = (
+  granted: readonly Grant[],
   roles: readonly string[]
-): Action[] => actionsOf(theirs(granted, roles));
+): Writes => {
+  const out: Writes = new Map();
+
+  for (const scope of theirs(granted, roles)) {
+    const repo = repoPermission(scope);
+
+    for (const collection of repo?.collection ?? []) {
+      for (const action of repo?.action ?? []) {
+        add(out, collection, action);
+      }
+    }
+  }
+
+  return out;
+};
 
 /** The public-repo collections a holder of `roles` may write as the group. */
 export const repoCollectionsFor = (
   granted: readonly Grant[],
   roles: readonly string[]
-): string[] =>
-  [
-    ...new Set(
-      theirs(granted, roles).flatMap(
-        (scope) => repoPermission(scope)?.collection ?? []
-      )
-    )
-  ].toSorted();
+): string[] => [...repoWritesFor(granted, roles).keys()].toSorted();
 
 /** Whether a holder of `roles` may call `lxm`, one of the host's own methods, by an `rpc:` permission their roles grant across the group, for this host (`ours`) or any audience: as the spec has each role record grant "`rpc:` permissions for the group methods". */
 export const callsFor = (
@@ -445,7 +479,7 @@ export const writesIn = (
   );
 };
 
-/** Whether a holder of `roles` may `op` (`update`, `delete`) `space` itself by their roles' permissions across the group, each of the group's permission sets as the permissions it lists: `authManageAdmin` updates the meta and members spaces. A space's policy may grant more there. */
+/** Whether a holder of `roles` may `op` (`create`, `update`, `delete`) `space` itself by their roles' permissions across the group, each of the group's permission sets as the permissions it lists: `authManageAdmin` updates the meta and members spaces. A space's policy may grant more there. */
 export const managesIn = (
   granted: readonly Grant[],
   roles: readonly string[],

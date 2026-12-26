@@ -3,10 +3,10 @@
  *
  * The standard's permission sets (`org.atgrp.authManageBasic`, `authManageMembers`, `authModerate`, `authManageAdmin`, and `authParticipate`) are read from the spec's own lexicons, each an upper bound, of which the parts the roles grant are kept, under a set's name when they make up a whole one. Other apps' sets are read as they publish them (`src/permission-sets.ts`), each part kept as the same scope asked for alone would be: a collection as `repo:` is, a method as `rpc:` is, a space permission as `space:` is (the reference's from v0.14.0).
  */
+import { SpacePermission } from "@atproto/oauth-scopes";
 import {
   NS,
   Permissions,
-  WRITES,
   accountPermission,
   blobPermission,
   covers,
@@ -17,7 +17,9 @@ import {
   repoPermission,
   rpcPermission,
   scopesOf,
+  separated,
   spacePermission,
+  WRITES,
   type OtherSets,
   type PermissionSet
 } from "./scopes";
@@ -48,7 +50,7 @@ export interface Room {
   readonly readable: boolean;
   /** What they may write there as the group, by collection (`*` for every one). */
   readonly writable: Writes;
-  /** What they may do to the space itself (`update`, `delete`), by their roles across the group or its policy's grants. */
+  /** What they may do to the space itself (`create`, `update`, `delete`), by their roles across the group or its policy's grants. */
   readonly manages: ReadonlySet<string>;
 }
 
@@ -59,11 +61,13 @@ export interface Holding {
   readonly actions: ReadonlySet<Action>;
   /** The spec's methods a group session calls ({@link ASKS}) that their roles' own `rpc:` permissions let them call at this host. */
   readonly calls: ReadonlySet<string>;
-  /** The public-repo collections their roles let them write (`*` for every one). */
-  readonly repo: readonly string[];
+  /** What their roles' own records let them write in the public repo, by collection (`*` for every one). */
+  readonly repo: Writes;
   readonly rooms: readonly Room[];
   /** The permissions their roles grant across the group: among them the `identity:` and `account:` ones moving the group asks, and the `space:` ones that reach spaces the group has none of yet. */
   readonly permissions: readonly string[];
+  /** The files their roles let them upload, as `blob:` scopes. */
+  readonly uploads: readonly string[];
   /** Whether an audience is this host's: its DID, or one of its services. */
   readonly forHost: (aud: string) => boolean;
 }
@@ -116,47 +120,25 @@ const tierOf = (scope: string): PermissionSet | undefined =>
     ? permissionSetOf(scope)
     : undefined;
 
-/** What `actions` let their holder do to any of the group's spaces itself. */
-export const managing = (actions: ReadonlySet<Action>): Set<string> =>
-  new Set(
-    (
-      [
-        ["space.create", "create"],
-        ["space.configure", "update"],
-        ["space.delete", "delete"]
-      ] as const
-    )
-      .filter(([action]) => actions.has(action))
-      .map(([, op]) => op)
-  );
-
-/** Whether a holder of `actions`, with `rooms`, may have `want`, which manages spaces: each thing it asks to do to spaces of its type they may do to any of the group's spaces, or, to one of a type named, by the policy of one of that type it names. */
-const manages = (
-  want: SpaceScope,
-  actions: ReadonlySet<Action>,
-  rooms: readonly Room[]
-): boolean => {
-  const across = managing(actions);
-  const named = rooms.filter(
-    (room) =>
-      room.kind === want.kind && (want.skey === "*" || room.skey === want.skey)
-  );
-
-  return want.manage.every(
-    (op) => across.has(op) || named.some((room) => room.manages.has(op))
-  );
-};
+/** Whether `held` may give `scope` (`want`), which manages spaces: their roles' own permissions cover all it names, or it names one of the group's spaces, whose policy or whose management by their roles gives each thing it asks. One space managed is never every space of its type, nor one of any authority. */
+const manages = (scope: string, want: SpaceScope, held: Holding): boolean =>
+  forGroup(want, held.group) &&
+  want.collections.length === 0 &&
+  (covers(held.permissions, scope, held.group) ||
+    (want.authority !== "*" &&
+      held.rooms.some(
+        (room) =>
+          room.kind === want.kind &&
+          room.skey === want.skey &&
+          want.manage.every((op) => room.manages.has(op))
+      )));
 
 /** Whether `room` is a space `want` names. */
 const isOf = (want: SpaceScope, room: Room): boolean =>
   room.kind === want.kind && (want.skey === "*" || room.skey === want.skey);
 
-/** Whether `room` lets the roles have `want`. */
+/** Whether `room`, a space `want` names, lets the roles have `want`. */
 const allows = (want: SpaceScope, room: Room): boolean => {
-  if (!isOf(want, room)) {
-    return false;
-  }
-
   if (want.readOnly) {
     return room.readable;
   }
@@ -166,6 +148,52 @@ const allows = (want: SpaceScope, room: Room): boolean => {
   return wanted.every((collection) =>
     want.writes.every((write) => mayWrite(room.writable, collection, write))
   );
+};
+
+/**
+ * What `scope` (`want`), for the group's spaces of one type, gives `held`: itself, where it only reads, names one space, or their roles' own permissions hold it in every one; else a scope for each space they may write what it asks in, so an app's token names the spaces its member writes in and no other, and, if it asks to read, reading the type, which is not cut to the spaces read now, as each credential asks whether the member reads the space then. Where the group has no such space yet, one that only reads, or that their roles hold, so an app may write in a space it is about to make.
+ */
+const anyOf = (scope: string, want: SpaceScope, held: Holding): string[] => {
+  const asked = spacePermission(scope);
+  const there = held.rooms.filter((room) => isOf(want, room));
+  const allowed = there.filter((room) => allows(want, room));
+  const whole =
+    there.length === 0
+      ? want.readOnly || covers(held.permissions, scope, held.group)
+      : allowed.length > 0 &&
+        (want.readOnly ||
+          (want.skey !== "*" && want.authority !== "*") ||
+          covers(held.permissions, scope, held.group));
+
+  if (whole || asked === null) {
+    return whole ? [scope] : [];
+  }
+
+  const at = (
+    skey: string,
+    collection: SpacePermission["collection"],
+    action: SpacePermission["action"]
+  ): string =>
+    new SpacePermission(
+      // oxlint-disable typescript/no-unsafe-type-assertion -- a group is a DID, and a space's key is as its URI has it
+      held.group as SpacePermission["authority"],
+      asked.spaceType,
+      skey,
+      // oxlint-enable typescript/no-unsafe-type-assertion
+      collection,
+      action,
+      undefined
+    ).toString();
+  const reads =
+    want.skey === "*" &&
+    allowed.length > 0 &&
+    asked.action.some((action) => action === "read") &&
+    there.some((room) => room.readable);
+
+  return [
+    ...allowed.map((room) => at(room.skey, asked.collection, asked.action)),
+    ...(reads ? [at("*", undefined, ["read"])] : [])
+  ];
 };
 
 /** Whether a kind of record and a kind of space are one app's: the same first two segments, as `org.atgrp`. */
@@ -261,13 +289,9 @@ const mayGive = (
   return calls.has(lxm) || (action !== undefined && actions.has(action));
 };
 
-/** Of `set`, one of {@link TIERS}, what holders of `actions`, whose roles' `rpc:` permissions let them call `calls`, with `rooms`, grant: each of its methods they may give ({@link mayGive}); of its space permissions, what they may write of each collection it names, and do to the space itself. All they grant of a set is that set, and all they grant of another within it, as a moderator's of the admin set, is that other. */
-const parts = (
-  set: PermissionSet,
-  actions: ReadonlySet<Action>,
-  calls: ReadonlySet<string>,
-  rooms: readonly Room[]
-): string[] => {
+/** Of `set`, one of {@link TIERS}, what `held` grants: each of its methods they may give ({@link mayGive}); of its space permissions, what they may write of each collection it names, and do to the space itself. All they grant of a set is that set, and all they grant of another within it, as a moderator's of the admin set, is that other. */
+const parts = (set: PermissionSet, held: Holding): string[] => {
+  const { actions, calls, rooms } = held;
   const out: string[] = [];
 
   for (const scope of scopesOf(set.permissions)) {
@@ -290,7 +314,7 @@ const parts = (
     let whole = false;
 
     if (want.manage.length > 0) {
-      whole = manages(want, actions, rooms);
+      whole = manages(scope, want, held);
     } else if (want.kind === `${NS}.inbox`) {
       whole = actions.has("invite");
     } else {
@@ -317,13 +341,15 @@ const parts = (
   return tier === undefined ? out : [tier];
 };
 
-/** The collections `scope` names, if it is a repo scope. */
-const repoCollections = (scope: string): readonly string[] | undefined =>
-  repoPermission(scope)?.collection;
-
 /** Whether `scope` writes: in the group's repo, or in a space. */
-const writing = (scope: string): boolean =>
-  repoCollections(scope) !== undefined || spaceScope(scope)?.readOnly === false;
+const writing = (scope: string): boolean => {
+  const space = spaceScope(scope);
+
+  return (
+    repoPermission(scope) !== null ||
+    (space?.manage.length === 0 && !space.readOnly)
+  );
+};
 
 /**
  * The scopes of `requested` a member holding `held` may give an app acting as the group, in the order asked, each once:
@@ -331,16 +357,17 @@ const writing = (scope: string): boolean =>
  * - `atproto`, always;
  * - one of the standard's permission sets ({@link TIERS}), as far as the roles grant it ({@link parts});
  * - another app's permission set, read as `sets` holds it, as far as the roles grant its parts, each judged as the same scope asked for alone is below (a collection as `repo:C`, a method as `rpc:M`, a space permission as `space:`): the whole set when they grant every part, else the parts they grant;
- * - `repo:C`, for roles whose grants hold `repo:C` or `repo:*`;
+ * - `repo:C`, for roles whose own records' grants hold each write it asks of `C`, by `repo:C` or `repo:*`: a space's policy grants nothing beyond its space;
  * - `transition:generic` and `transition:chat.bsky`, for roles with `repo:*`;
  * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks or an `rpc:` permission for it, checked again at each call;
- * - `space:T?…&manage=…`, managing spaces of type `T`, for roles that may do each to the group's spaces across it, or by a space's own policy, one of type `T`;
+ * - `rpc:*`, every method of one service named by its DID and `#fragment`, neither this host nor the group itself, for roles with `repo:*` (from the reference's v0.16.0);
+ * - `space:T?…&manage=…`, managing spaces, for roles whose own permissions cover all it names, or, naming one space, by that space's own policy ({@link manages}). One that names records too is decided as two, the records and the managing;
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
  * - `space:T?authority=…`, of another authority than the group, or any (`*`): the group's own repo in others' spaces, for roles with `repo:*`, who may act as the group anywhere, as an account on a PDS does (from the reference's v0.14.0);
  * - `space:*?…`, made into one scope for each of the group's spaces the roles read;
- * - `space:T?…`, where some space of the group's of type `T` lets the roles write each collection asked for, as asked; or read it, if reading is all it asks; and, where the group has no such space yet, a scope that only reads, as each credential asks again, or one the roles' own permissions across the group hold (the admin role's `space:*?collection=*`), so an app may write in a space it is about to make (the reference's from v0.14.0);
+ * - `space:T?…`, for the group's spaces of type `T` ({@link anyOf}): made into one scope for each that lets the roles write what it asks, unless it names one space or the roles' own permissions hold it in every one (the reference's from v0.16.0); or as asked, if reading is all it asks and some such space is read;
  * - `identity:` and `account:`, for roles whose own permissions grant all each asks (the admin role every group starts with grants `identity:*` and `account:status?action=manage`, what the standard migration flow asks of the account it moves);
- * - `blob:`, beside anything above that writes.
+ * - `blob:`, beside anything above that writes, of the types the roles' own records let them upload.
  *
  * Everything else is withheld: `identity:` and `account:` beyond what the roles grant, and a space scope for another authority to roles without `repo:*`.
  */
@@ -350,7 +377,7 @@ export const narrow = (
   sets: OtherSets
 ): string[] => {
   const { group, actions, calls, repo, rooms } = held;
-  const everything = repo.includes("*");
+  const everything = repo.has("*");
   const mine = new Permissions(held.permissions, group);
   /** What `scope`, neither one of the standard's sets nor another app's, gives. */
   const gives = (scope: string): string[] => {
@@ -362,7 +389,7 @@ export const narrow = (
       space.authority !== "self" &&
       space.authority !== group;
     const rpc = rpcPermission(scope);
-    const repoAsked = repoCollections(scope);
+    const repoAsked = repoPermission(scope);
     const identity = identityPermission(scope);
     const account = accountPermission(scope);
 
@@ -373,6 +400,16 @@ export const narrow = (
       !(beyond && everything)
     ) {
       return anyKind(group, space, rooms);
+    }
+
+    // The group's own spaces of one type, neither managed nor a person's inbox.
+    if (
+      ours &&
+      space.manage.length === 0 &&
+      space.kind !== `${NS}.inbox` &&
+      !(beyond && everything)
+    ) {
+      return anyOf(scope, space, held);
     }
 
     let keep: boolean;
@@ -390,10 +427,10 @@ export const narrow = (
       keep = account.action.every((action) =>
         mine.account(account.attr, action)
       );
-    } else if (repoAsked !== undefined) {
-      keep =
-        everything ||
-        repoAsked.every((collection) => repo.includes(collection));
+    } else if (repoAsked !== null) {
+      keep = repoAsked.collection.every((collection) =>
+        repoAsked.action.every((action) => mayWrite(repo, collection, action))
+      );
     } else if (rpc !== null) {
       keep = rpc.lxm.every((lxm) => {
         if (lxm.startsWith(`${NS}.`)) {
@@ -403,22 +440,28 @@ export const narrow = (
           );
         }
 
-        return everything && lxm !== "*";
+        // Every method, only of one service, and none that is this host or the group itself, whose own methods ask each its own permission.
+        if (lxm === "*") {
+          const [did = "", service] = rpc.aud.split("#");
+
+          return (
+            everything &&
+            service !== undefined &&
+            did !== group &&
+            !held.forHost(did)
+          );
+        }
+
+        return everything;
       });
-    } else if (ours && space.manage.length > 0) {
-      keep = manages(space, actions, rooms);
+    } else if (space !== undefined && space.manage.length > 0) {
+      keep = manages(scope, space, held);
     } else if (space?.kind === `${NS}.inbox`) {
       keep =
         actions.has("invite") &&
         space.collections.every((collection) => collection === `${NS}.invite`);
-    } else if (beyond && everything) {
-      keep = true;
-    } else if (ours) {
-      keep = rooms.some((room) => isOf(space, room))
-        ? rooms.some((room) => allows(space, room))
-        : space.readOnly || covers(held.permissions, scope, group);
     } else {
-      keep = false;
+      keep = beyond && everything;
     }
 
     return keep ? [scope] : [];
@@ -430,10 +473,10 @@ export const narrow = (
     const theirs = sets.get(scope);
 
     if (tier !== undefined) {
-      each.push(parts(tier, actions, calls, rooms));
+      each.push(parts(tier, held));
     } else if (theirs !== undefined && otherInclude(scope) !== undefined) {
       const all = included(scope, theirs);
-      const kept = all.flatMap(gives);
+      const kept = all.flatMap(separated).flatMap(gives);
 
       each.push(
         all.length > 0 &&
@@ -443,7 +486,7 @@ export const narrow = (
           : kept
       );
     } else {
-      each.push(gives(scope));
+      each.push(separated(scope).flatMap(gives));
     }
   }
 
@@ -463,7 +506,11 @@ export const narrow = (
   requested.forEach((scope, index) => {
     const given = [...(each[index] ?? [])];
 
-    if (anyWrite && blobPermission(scope) !== null) {
+    if (
+      anyWrite &&
+      blobPermission(scope) !== null &&
+      covers(held.uploads, scope, group)
+    ) {
       given.push(scope);
     }
 

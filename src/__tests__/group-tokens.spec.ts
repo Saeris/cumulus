@@ -97,15 +97,15 @@ describe("a group token", () => {
 
     const scope = String(body["scope"]);
 
-    // Exactly as the reference (0.8.0) scopes a founder's token for the members space: the group's own records there, by their roles across the group, each read and written; and what their roles may do to the space itself (`deleteSpace` refuses the members space whatever a scope says).
+    // Exactly as the reference (0.16.0) scopes a founder's token for the members space: the group's own records there, by their roles across the group, each read and written; images, as their roles upload any file; and what their roles may do to the space itself (`deleteSpace` refuses the members space whatever a scope says).
     expect(scope.split(" ")).toEqual([
       "atproto",
-      "blob:image/*",
       `space:org.atgrp.members?authority=${group}&skey=self&collection=com.atproto.label.record&action=read&action=create&action=delete&action=update`,
       `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.labeler&action=read&action=create&action=delete&action=update`,
       `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.membership&action=read&action=create&action=delete&action=update`,
       `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.role&action=read&action=create&action=delete&action=update`,
       `space:org.atgrp.members?authority=${group}&skey=self&collection=org.atgrp.rule&action=read&action=create&action=delete&action=update`,
+      "blob:image/*",
       `space:org.atgrp.members?authority=${group}&skey=self&action=read&manage=update&manage=delete`
     ]);
     expect(new Date(String(body["expiresAt"])).getTime()).toBeGreaterThan(

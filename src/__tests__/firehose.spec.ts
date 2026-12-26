@@ -259,11 +259,36 @@ describe("the host's commits", () => {
       const subscription = await subscribe(sandbox, "?cursor=999999");
       const [refused] = await frames(subscription, 1);
 
-      subscription.close();
       expect(refused).toEqual({
         header: { op: -1 },
         body: { error: "FutureCursor", message: "Cursor in the future." }
       });
+      await expect(subscription.closed).resolves.toEqual({
+        code: 1008,
+        reason: "FutureCursor"
+      });
+    });
+
+    it("refuses a cursor that is no number as it refuses any, in a frame a reader of frames can read", async () => {
+      const subscription = await subscribe(sandbox, "?cursor=x");
+
+      await expect(subscription.next()).resolves.toMatchObject({
+        header: { op: -1 },
+        body: { error: "InvalidRequest" }
+      });
+      await expect(subscription.closed).resolves.toEqual({
+        code: 1008,
+        reason: "InvalidRequest"
+      });
+    });
+
+    it("lets go a reader who sends more than a reader has to say", async () => {
+      const subscription = await subscribe(sandbox);
+
+      subscription.send("x".repeat(64 * 1024));
+      await expect(subscription.quiet(200)).resolves.toBe(true);
+      subscription.send("x".repeat(64 * 1024 + 1));
+      await expect(subscription.closed).resolves.toMatchObject({ code: 1009 });
     });
 
     it("sends a reader with no cursor each event from now as it is made, and nothing before", async () => {

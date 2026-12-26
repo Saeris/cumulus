@@ -27,14 +27,16 @@ const holding = (
   rooms: readonly Room[],
   repo: readonly string[] = [],
   calls: readonly string[] = [],
-  permissions: readonly string[] = []
+  permissions: readonly string[] = [],
+  uploads: readonly string[] = ["blob:*/*"]
 ): Holding => ({
   group: GROUP,
   actions: new Set(actions),
   calls: new Set(calls),
-  repo,
+  repo: new Map(repo.map((collection) => [collection, crud()])),
   rooms,
   permissions,
+  uploads,
   forHost: (aud) =>
     aud === "did:web:cumulus.test" || aud.startsWith("did:web:cumulus.test#")
 });
@@ -78,7 +80,14 @@ const admin = holding(
       ["update", "delete"]
     )
   ],
-  ["*"]
+  ["*"],
+  [],
+  [
+    "repo:*",
+    "space:*?collection=*",
+    "space:*?manage=update",
+    "space:*?manage=create&manage=delete"
+  ]
 );
 
 /** A moderator: labels in both spaces, ejecting members, and the moderation queue. */
@@ -167,6 +176,22 @@ describe("narrowing what an app asks for to what the approving member holds", ()
     expect(narrow(poster, asked, none)).toEqual([
       "atproto",
       "repo:com.example.post"
+    ]);
+  });
+
+  it("gives every method of a service only for one named outside the host and the group, to roles that write all of the repo", () => {
+    const external = "rpc:*?aud=did:web:example.com%23app";
+    const asked = [
+      "atproto",
+      external,
+      // This host's and the group's own methods each ask a permission of their own, and an audience with no service, or any, is no one service.
+      "rpc:*?aud=did:web:cumulus.test%23atgrp",
+      `rpc:*?aud=${GROUP}%23atproto_pds`
+    ];
+
+    expect(narrow(admin, asked, none)).toEqual(["atproto", external]);
+    expect(narrow(holding([], [], ["com.example.post"]), asked, none)).toEqual([
+      "atproto"
     ]);
   });
 

@@ -306,7 +306,7 @@ describe("the group's last configurer", () => {
   it("may not leave the group either, though anyone else may", () => {
     const leave = (who: string, before = book()): string | undefined => {
       try {
-        keepsAConfigurer(before, who);
+        keepsAConfigurer(before, who, GROUP);
 
         return undefined;
       } catch (cause) {

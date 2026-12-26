@@ -10,7 +10,7 @@ import { consoleCaller } from "./console";
 import { actorView, resolveHandle } from "./did-resolver";
 import type { GroupView, Joined } from "./group";
 import { groupNotFound } from "./group";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { didRkey } from "./core/member-writes";
 import { groupObject, hostObject } from "./objects";
 import { spaceAt } from "./core/rbac";
@@ -91,13 +91,12 @@ const named = (group: string | undefined): string => {
 
 export const requestJoin = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Joined> => {
   const lxm = "org.atgrp.requestJoin";
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, named(text(body, "group")));
 
   return answered(
@@ -110,13 +109,12 @@ export const requestJoin = async (
 
 export const cancelJoinRequest = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.cancelJoinRequest";
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, named(text(body, "group")));
 
   await answered(groupObject(asking.env, did).cancelJoinRequest(me));
@@ -126,13 +124,12 @@ export const cancelJoinRequest = async (
 
 export const leaveGroup = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.leaveGroup";
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, named(text(body, "group")));
 
   await answered(groupObject(asking.env, did).leave(me));
@@ -141,14 +138,14 @@ export const leaveGroup = async (
 };
 
 /**
- * Who calls `lxm`, one of the spec's methods for running a group, sent with HTTP `verb`, and for which group, as the reference's `doing` has it: an app signed in as the group (a DPoP token), whose scope holds `rpc:lxm` for this host or any, in its session's group, which `group`, if named, must be; or a member, by their own service auth or the console's cookie, naming `group`. The spec's way is the first; the second is the reference host's addition. Whether the member holds the action the method asks is the group's object's to ask, at this call.
+ * Who calls `lxm`, one of the spec's methods for running a group, sent with HTTP `verb`, and for which group, as the reference's `doing` has it: an app signed in as the group (a DPoP token), whose scope holds `rpc:lxm` for this host or any, in its session's group, which the `group` sent, if one is, must be; or a member, by their own service auth or the console's cookie, naming `group`. The spec's way is the first; the second is the reference host's addition. Whether the member holds the action the method asks is the group's object's to ask, at this call.
  */
-export const doing = async (
+export const doing = async <T>(
   asking: Asking,
   verb: string,
   lxm: string,
-  group: string | undefined
-): Promise<{ did: string; me: string }> => {
+  sent: Sent<T>
+): Promise<{ did: string; me: string; sent: T }> => {
   if (/^dpop /iu.test(asking.authorization ?? "")) {
     const token = await acting(
       asking.env,
@@ -157,6 +154,8 @@ export const doing = async (
       verb,
       `/xrpc/${lxm}`
     );
+    const read = sent();
+    const group = text(read, "group");
 
     if (group !== undefined && group !== token.group) {
       throw new XrpcError(403, "Forbidden", "a session for another group");
@@ -176,24 +175,27 @@ export const doing = async (
 
     const { did } = await groupAt(asking.env, token.group);
 
-    return { did, me: token.grant.member };
+    return { did, me: token.grant.member, sent: read };
   }
 
   const me = await signedIn(asking, lxm);
-  const { did } = await groupAt(asking.env, named(group));
+  const read = sent();
+  const { did } = await groupAt(asking.env, named(text(read, "group")));
 
-  return { did, me };
+  return { did, me, sent: read };
 };
 
 export const denyJoinRequest = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.denyJoinRequest";
 
-  checkInput(lxm, body);
-
-  const { did, me } = await doing(asking, "POST", lxm, text(body, "group"));
+  const {
+    did,
+    me,
+    sent: body
+  } = await doing(asking, "POST", lxm, () => checked(lxm, sent));
 
   await answered(
     groupObject(asking.env, did).denyJoinRequest(
@@ -208,12 +210,10 @@ export const denyJoinRequest = async (
 
 export const listJoinRequests = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const lxm = "org.atgrp.listJoinRequests";
-  const group =
-    typeof params["group"] === "string" ? params["group"] : undefined;
-  const { did, me } = await doing(asking, "GET", lxm, group);
+  const { did, me, sent: params } = await doing(asking, "GET", lxm, sent);
   const cursor =
     typeof params["cursor"] === "string" ? params["cursor"] : undefined;
   const before = cursor === undefined ? undefined : Number.parseInt(cursor, 10);
@@ -238,12 +238,10 @@ export const listJoinRequests = async (
 /** The group's invites waiting, newest first, each naming whom it invites: to an app signed in as the group whose scope holds the method's `rpc:` permission, or a member by their service auth or the console's cookie naming the group; either way for a member holding `invite`, or whose roles grant the method's `rpc:` permission. */
 export const listInvites = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const lxm = "org.atgrp.internal.listInvites";
-  const group =
-    typeof params["group"] === "string" ? params["group"] : undefined;
-  const { did, me } = await doing(asking, "GET", lxm, group);
+  const { did, me, sent: params } = await doing(asking, "GET", lxm, sent);
   const cursor =
     typeof params["cursor"] === "string" ? params["cursor"] : undefined;
   const before = cursor === undefined ? undefined : Number.parseInt(cursor, 10);
@@ -282,9 +280,10 @@ export const listInvites = async (
 /** The caller's own invites waiting, from the groups here, newest first; with `group`, that group's only. */
 export const getActorInvites = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const me = await signedIn(asking, "org.atgrp.internal.getActorInvites");
+  const params = sent();
   const only =
     typeof params["group"] === "string" ? params["group"] : undefined;
   const groups = (await hostObject(asking.env).invitersOf(me)).filter(
@@ -310,13 +309,12 @@ export const getActorInvites = async (
 /** The caller turns down a group's invite: it goes from the group's list and their inbox. */
 export const declineInvite = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "org.atgrp.internal.declineInvite";
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, named(text(body, "group")));
 
   await answered(groupObject(asking.env, did).declineInvite(me));
@@ -326,9 +324,10 @@ export const declineInvite = async (
 
 export const getJoinRequest = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const me = await signedIn(asking, "org.atgrp.internal.getJoinRequest");
+  const params = sent();
   const { did } = await groupAt(asking.env, String(params["group"]));
 
   return answered(groupObject(asking.env, did).getJoinRequest(me));
@@ -339,10 +338,10 @@ export const getJoinRequest = async (
  */
 export const getGroup = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<GroupView> => {
-  const { did, handle } = await groupAt(asking.env, String(params["group"]));
   const me = await caller(asking, "org.atgrp.internal.getGroup");
+  const { did, handle } = await groupAt(asking.env, String(sent()["group"]));
 
   if (me === undefined) {
     return { group: { did, handle } };
@@ -371,14 +370,15 @@ export const getGroup = async (
  */
 export const listMembers = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
+  const me = await signedIn(asking, "org.atgrp.internal.listMembers");
+  const params = sent();
   const { did } = await groupAt(asking.env, String(params["group"]));
   const group = groupObject(asking.env, did);
 
   await answered(group.ensure());
 
-  const me = await signedIn(asking, "org.atgrp.internal.listMembers");
   const limit = typeof params["limit"] === "number" ? params["limit"] : 50;
   const after = typeof params["cursor"] === "string" ? params["cursor"] : "";
   const q =
@@ -429,9 +429,10 @@ export const listMembers = async (
  */
 export const getActorGroups = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const me = await signedIn(asking, "org.atgrp.internal.getActorGroups");
+  const params = sent();
   const asked = String(params["actor"]).replace(/^@/u, "").toLowerCase();
   const actor = asked.startsWith("did:") ? asked : await resolveHandle(asked);
 
@@ -484,7 +485,7 @@ const bytesOf = (value: unknown): Uint8Array | undefined => {
  */
 export const notifyRepoUpdate = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "com.atproto.space.notifyRepoUpdate";
   // The audience is the space's authority, known only from the input, so it is asked after the input and the issuer, as the reference PDS asks it.
@@ -500,6 +501,7 @@ export const notifyRepoUpdate = async (
       return undefined;
     }
   });
+  const body = sent();
   const uri = text(body, "space");
 
   if (uri === undefined) {

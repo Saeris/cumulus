@@ -61,21 +61,25 @@ describe("the actions", () => {
   it("are each granted by the one permission the host names for it, and that permission grants no other", () => {
     // A role's editor offers each action as its permission: what it offers must be what the host then allows, nothing more.
     for (const action of ACTIONS) {
-      expect(actionsOf([scopeOf(action)!])).toContain(action);
+      expect(actionsOf([scopeOf(action)!], GROUP)).toContain(action);
     }
 
-    expect(actionsOf([scopeOf("admit")!])).toEqual(["admit"]);
-    expect(actionsOf([scopeOf("role.assign")!])).toEqual(["role.assign"]);
-    expect(actionsOf([scopeOf("eject")!])).toEqual(["eject"]);
-    expect(actionsOf([scopeOf("label")!])).toEqual(["label"]);
-    expect(actionsOf([scopeOf("space.create")!])).toEqual(["space.create"]);
+    expect(actionsOf([scopeOf("admit")!], GROUP)).toEqual(["admit"]);
+    expect(actionsOf([scopeOf("role.assign")!], GROUP)).toEqual([
+      "role.assign"
+    ]);
+    expect(actionsOf([scopeOf("eject")!], GROUP)).toEqual(["eject"]);
+    expect(actionsOf([scopeOf("label")!], GROUP)).toEqual(["label"]);
+    expect(actionsOf([scopeOf("space.create")!], GROUP)).toEqual([
+      "space.create"
+    ]);
     expect(scopeOf("fly")).toBeUndefined();
   });
 
   it("are read from each of the admin role's permissions as the reference reads them", () => {
     // As the reference's getGroup lists them for a group's starting admin role.
     expect(
-      ADMIN_PERMISSIONS.map((scope) => [scope, actionsOf([scope])])
+      ADMIN_PERMISSIONS.map((scope) => [scope, actionsOf([scope], GROUP)])
     ).toEqual([
       [
         "include:org.atgrp.authManageAdmin",
@@ -96,78 +100,104 @@ describe("the actions", () => {
       ["repo:*", []]
     ]);
     // So a group's founders may do everything.
-    expect(actionsFor(granted, ["admin"])).toEqual([...ACTIONS].toSorted());
+    expect(actionsFor(granted, ["admin"], GROUP)).toEqual(
+      [...ACTIONS].toSorted()
+    );
   });
 
   it("are given by the group's permission sets as the permissions they list", () => {
-    expect(actionsOf(["include:org.atgrp.authManageMembers"])).toEqual([
+    expect(actionsOf(["include:org.atgrp.authManageMembers"], GROUP)).toEqual([
       "admit",
       "eject",
       "invite",
       "role.assign"
     ]);
     // Moderators label in the meta and members spaces alone, so they hold no `label`, which is labelling in every space.
-    expect(actionsOf(["include:org.atgrp.authModerate"])).toEqual([
+    expect(actionsOf(["include:org.atgrp.authModerate"], GROUP)).toEqual([
       "eject",
       "mod.read",
       "mod.resolve"
     ]);
     // Editing the group's face is no action the host's methods ask about.
-    expect(actionsOf(["include:org.atgrp.authManageBasic"])).toEqual([]);
+    expect(actionsOf(["include:org.atgrp.authManageBasic"], GROUP)).toEqual([]);
     // Only the admin set configures the group.
-    expect(actionsOf(["include:org.atgrp.authManageAdmin"])).toContain(
+    expect(actionsOf(["include:org.atgrp.authManageAdmin"], GROUP)).toContain(
       "group.configure"
     );
     expect(
-      actionsOf([
-        "include:org.atgrp.authManageMembers",
-        "include:org.atgrp.authModerate"
-      ])
+      actionsOf(
+        [
+          "include:org.atgrp.authManageMembers",
+          "include:org.atgrp.authModerate"
+        ],
+        GROUP
+      )
     ).not.toContain("group.configure");
   });
 
   it("are granted by a permission that reaches them, and by nothing else", () => {
     // Writing memberships in every space of every type writes them in the members space.
     expect(
-      actionsOf(["space:*?collection=org.atgrp.membership&action=delete"])
+      actionsOf(
+        ["space:*?collection=org.atgrp.membership&action=delete"],
+        GROUP
+      )
     ).toEqual(["eject"]);
     // A members-space scope naming no collection writes every one there.
-    expect(actionsOf(["space:org.atgrp.members"])).toEqual([
+    expect(actionsOf(["space:org.atgrp.members"], GROUP)).toEqual([
       "admit",
       "eject",
       "role.assign"
     ]);
     // Reading memberships, or writing another collection, puts nobody in or out.
     expect(
-      actionsOf([
-        "space:org.atgrp.members?collection=org.atgrp.membership&action=read",
-        "space:org.atgrp.members?collection=org.atgrp.rule"
-      ])
+      actionsOf(
+        [
+          "space:org.atgrp.members?collection=org.atgrp.membership&action=read",
+          "space:org.atgrp.members?collection=org.atgrp.rule"
+        ],
+        GROUP
+      )
     ).toEqual([]);
     // A scope that manages spaces writes no records.
     expect(
-      actionsOf(["space:org.atgrp.members?collection=*&manage=update"])
+      actionsOf(["space:org.atgrp.members?collection=*&manage=update"], GROUP)
     ).toEqual([]);
-    expect(actionsOf(["rpc:org.atgrp.mod.querySubjectHistory?aud=*"])).toEqual([
-      "mod.read"
-    ]);
+    // One that makes, changes or ends some spaces doesn't do so to every one: what it does do is asked of the space itself.
+    for (const some of [
+      "space:*?skey=mine&manage=create",
+      `space:*?authority=${OTHER}&manage=delete`,
+      "space:com.example.calendar?manage=update"
+    ]) {
+      expect([some, actionsOf([some], GROUP)]).toEqual([some, []]);
+    }
+
+    expect(
+      actionsOf([`space:*?authority=${GROUP}&manage=delete`], GROUP)
+    ).toEqual(["space.delete"]);
+    expect(
+      actionsOf(["rpc:org.atgrp.mod.querySubjectHistory?aud=*"], GROUP)
+    ).toEqual(["mod.read"]);
     // What isn't a permission, or is one of the host's methods no action asks about, grants nothing.
     expect(
-      actionsOf([
-        "repo:*",
-        "rpc:org.atgrp.requestJoin?aud=*",
-        "include:com.example.authFull",
-        "space:not a type",
-        "admin please"
-      ])
+      actionsOf(
+        [
+          "repo:*",
+          "rpc:org.atgrp.requestJoin?aud=*",
+          "include:com.example.authFull",
+          "space:not a type",
+          "admin please"
+        ],
+        GROUP
+      )
     ).toEqual([]);
   });
 });
 
 describe("roles", () => {
   it("add up, and none takes away what another gives", () => {
-    expect(actionsFor(granted, ["member"])).toEqual([]);
-    expect(actionsFor(granted, ["member", "mod", "moderator"])).toEqual([
+    expect(actionsFor(granted, ["member"], GROUP)).toEqual([]);
+    expect(actionsFor(granted, ["member", "mod", "moderator"], GROUP)).toEqual([
       "admit",
       "eject",
       "invite",
@@ -176,7 +206,7 @@ describe("roles", () => {
       "role.assign"
     ]);
     // A role the group doesn't define grants nothing.
-    expect(actionsFor(granted, ["root"])).toEqual([]);
+    expect(actionsFor(granted, ["root"], GROUP)).toEqual([]);
   });
 
   it("are read from a membership's list of names", () => {

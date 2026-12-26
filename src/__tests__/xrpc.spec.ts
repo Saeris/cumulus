@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
+import { servedAs } from "../blobs";
 import { checkInput } from "../lexicons";
 import { failure, page, param } from "../xrpc";
 import { XrpcError } from "../core/xrpc-error";
@@ -74,6 +75,18 @@ describe("a method's parameters", () => {
         })
       );
     }
+  });
+});
+
+describe("a file's type, as it is served", () => {
+  it.each([
+    ["image/png", "image/png"],
+    ["text/plain; charset=utf-8", "text/plain; charset=utf-8"],
+    // Kept as another server named it, or not named: no type a browser reads, and none it should guess.
+    ["png", "application/octet-stream"],
+    ["", "application/octet-stream"]
+  ])("%s is %s", (kept, served) => {
+    expect(servedAs(kept)).toBe(served);
   });
 });
 

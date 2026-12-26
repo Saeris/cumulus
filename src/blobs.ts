@@ -40,6 +40,10 @@ export const PUBLIC = "";
 /** Where a group's blob is kept in R2. */
 export const blobKey = (did: string, cid: string): string => `${did}/${cid}`;
 
+/** The type a file kept as `mimeType` is served as: itself, or as no more than bytes where it is no media type, as one another server named `png` or left unnamed, which a browser would refuse or guess at. */
+export const servedAs = (mimeType: string): string =>
+  /^[^\s/]+\/[^\s/]/u.test(mimeType) ? mimeType : "application/octet-stream";
+
 /** A blob as kept. */
 export interface BlobRow {
   readonly cid: string;

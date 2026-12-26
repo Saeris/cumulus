@@ -259,15 +259,25 @@ export class GroupDO extends DurableObject<Env> {
     this.#credentials = new Credentials(ctx.storage.sql);
     this.#activity = new Activity(ctx.storage.sql);
     this.#preferences = new Preferences(ctx.storage.sql);
+
+    const spaces = new Spaces(
+      ctx.storage.sql,
+      this.#blobs,
+      (space, did, update) => {
+        if (update !== undefined) {
+          this.#credentials.changed(space, update, update.spaceRev, Date.now());
+        }
+
+        // A write of one held out of the set, told to nobody, is still the index's to read, for the group's moderators.
+        if (update?.$type !== "com.atproto.space.defs#repoRemoved") {
+          ctx.waitUntil(this.#index(space, did));
+        }
+      }
+    );
+
     this.#group = new Group(
       this.#repo,
-      new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
-        this.#credentials.changed(space, update, update.spaceRev, Date.now());
-
-        if (update.$type === "com.atproto.space.defs#repoWrite") {
-          ctx.waitUntil(this.#index(space, update.repo));
-        }
-      }),
+      spaces,
       (run) => ctx.storage.transactionSync(run),
       (member) => {
         this.#putOut(member);
@@ -293,10 +303,10 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     ctx.storage.sql.exec(SIGNED_SCHEMA);
-    // Events kept before this object last stopped, still to hand over.
+    // Events kept before this object last stopped, still to hand over; and whoever the group had taken down before its writer sets said so, still to hold out of them.
     void ctx.blockConcurrencyWhile(async () => {
       if (
-        this.#repo.pending(1).length > 0 &&
+        (this.#repo.pending(1).length > 0 || spaces.broughtUp) &&
         (await ctx.storage.getAlarm()) === null
       ) {
         await ctx.storage.setAlarm(Date.now());
@@ -372,9 +382,12 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Takes back the invites lapsed by now, one write at a time with the rest, and sets the alarm for the next to lapse. */
-  async #sweepInvites(): Promise<void> {
-    await this.#serially(async () => this.#group.sweepInvites(Date.now()));
+  /** Takes back the invites lapsed by now, and lets back into the writer sets whoever a label lapsed by now held out of them, one write at a time with the rest, and sets the alarm for the next to lapse. */
+  async #sweepLapsed(): Promise<void> {
+    await this.#serially(async () => {
+      await this.#group.sweepInvites(Date.now());
+      this.#group.holdTakenDown();
+    });
 
     const next = this.#group.nextLapse();
 
@@ -563,11 +576,11 @@ export class GroupDO extends DurableObject<Env> {
     return done;
   }
 
-  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
+  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite or takedown to lapse. */
   override async alarm(): Promise<void> {
     await this.#lapseArrival(Date.now());
     await this.#withdrawDue(Date.now());
-    await this.#sweepInvites();
+    await this.#sweepLapsed();
     await this.#deliver();
     await this.#dropFiles();
     await this.#sendNotices();
@@ -627,6 +640,9 @@ export class GroupDO extends DurableObject<Env> {
           this.#grants.revokeAll();
           this.#endGrantReads();
         }
+
+        // Put back, whoever's label lapsed while it was off is back in its spaces.
+        this.#group.holdTakenDown();
       });
 
       return this.#takedownNow();
@@ -1123,14 +1139,14 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Refuses an upload for a member whose roles no longer let them write anything as the group. */
-  mayUpload(member: string): Answer<undefined> {
+  /** Refuses an upload of type `mimeType` for a member whose roles do not let them upload one for the group's records now. */
+  mayUpload(member: string, mimeType: string): Answer<undefined> {
     return answerNow(() => {
-      if (!this.#group.writesAnything(member)) {
+      if (!this.#group.mayUpload(member, mimeType)) {
         throw new XrpcError(
           403,
           "Forbidden",
-          "the member who signed this app in may no longer write anything as the group"
+          "the member's roles do not let this app upload that file type"
         );
       }
 
@@ -1541,6 +1557,7 @@ export class GroupDO extends DurableObject<Env> {
 
       this.ctx.storage.transactionSync(() => {
         this.#repo.deactivate(undefined);
+        this.#group.holdTakenDown();
       });
       // Switched on here again, the move is over: what was signed for it is withdrawn.
       await this.#withdrawNow();
@@ -2268,6 +2285,7 @@ export class GroupDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.#repo.activateArrived(blocks);
         this.#group.settleArrival();
+        this.#group.holdTakenDown();
         this.ctx.storage.sql.exec("DELETE FROM arrival");
       });
 

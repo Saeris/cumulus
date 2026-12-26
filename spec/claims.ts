@@ -1068,7 +1068,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("moderation.spec.ts"),
     differs:
-      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus does so in listSpaceRecords and /img, and answers no getSpaceBlob; beside that it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out."
+      "The reference host also stops serving what a !takedown takes down from its own index of the group's spaces (org.atgrp.internal.listSpaceRecords, getSpaceBlob and /img), serving it only to a moderator reviewing it. cumulus does so in listSpaceRecords and /img, and answers no getSpaceBlob; beside that it publishes the label in the subject's space, in the group's own repo there, where every syncer and app reading the space finds it and, by the spaces convention, takes the content out. An account taken down in the members space, which many of those can't read, is held out of the writer set of every other space of the group too, in both hosts, until the label goes or lapses: listWriters and its syncers have it as taken out, while its writes are still kept for the group's moderators."
   },
   {
     id: "moderation.history",
@@ -1135,7 +1135,7 @@ export const claims: readonly Claim[] = [
     binds: "host",
     status: verified("moderation.spec.ts"),
     differs:
-      "The reference host gives the network no way to take a group's account down: its operators (HOST_ADMINS) read its logs and stats, and a group is switched off only by its own stewards (org.atgrp.internal.deactivateGroup). cumulus takes com.atproto.admin.updateSubjectStatus from the operators HOST_ADMINS names, by their service auth, as a PDS takes it from its own: the group's status takendown, said on the firehose, its repo, spaces and handle served to nobody and its sessions ended, until they put it back. Labels from the wider network ask nothing of the host: they are the labelers', about a DID like any other."
+      "The reference host's operators (HOST_ADMINS) take a group's account down by its own methods alone (org.atgrp.internal.takeDownGroup and restoreGroup, from v0.16.0), and its stewards may still move it to another host or delete it. cumulus takes those, and com.atproto.admin.updateSubjectStatus, from the operators HOST_ADMINS names, by their service auth, as a PDS takes it from its own, and lets nobody move it until it is put back: the group's status takendown, said on the firehose, its repo, spaces and handle served to nobody and its sessions ended, until they put it back. Labels from the wider network ask nothing of the host: they are the labelers', about a DID like any other."
   },
 
   // ── Invites ─────────────────────────────────────────────────────────

@@ -427,12 +427,16 @@ describe("the host", () => {
       });
     });
 
-    it("refuses an input its lexicon doesn't describe, before asking who calls", async () => {
+    it("refuses an input its lexicon doesn't describe, once it knows who calls", async () => {
+      const alice = sandbox.accounts["alice"]!;
       const response = await sandbox.fetch(
         "/xrpc/org.atgrp.internal.createGroup",
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            authorization: `Bearer ${await serviceAuth(sandbox, alice, "org.atgrp.internal.createGroup")}`,
+            "content-type": "application/json"
+          },
           body: JSON.stringify({ handle: `x${HANDLE_DOMAIN}` })
         }
       );

@@ -121,6 +121,16 @@ export class GroupDO extends Base {
       .toArray();
   }
 
+  /** The table of writer sets made again as an object kept it before any writer was held out of one, every writer in it listed: what this object finds when it next starts. */
+  writersBefore(): void {
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE before (space TEXT NOT NULL, did TEXT NOT NULL, repo_rev TEXT NOT NULL, data BLOB NOT NULL, space_rev TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (space, did));
+      INSERT INTO before SELECT space, did, repo_rev, data, space_rev, state = 'removed' FROM space_writer;
+      DROP TABLE space_writer;
+      ALTER TABLE before RENAME TO space_writer;
+    `);
+  }
+
   /** When the group's alarm is set for, if it is. */
   async alarmAt(): Promise<number | null> {
     return this.ctx.storage.getAlarm();

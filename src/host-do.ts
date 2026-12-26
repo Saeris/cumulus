@@ -6,6 +6,7 @@
  * Its firehose follows Cirrus's `packages/pds/src/repo/firehose.ts` (https://github.com/ascorbic/cirrus, MIT, © Matt Kane): a backfill from the socket's cursor, then each event as it is sequenced, to every socket the object holds. Changed here: events arrive from the groups' objects (`ingest`), each held once by its group and its id there; a backfill and a broadcast are each one synchronous run, so no event falls between them or is sent twice; and a cursor past the last event is refused as the reference group host refuses it.
  */
 import { DurableObject } from "cloudflare:workers";
+import { encodeUtf8 } from "@atcute/uint8array";
 import { configFrom, type Env } from "./config";
 import {
   accountStatus,
@@ -25,7 +26,8 @@ import {
   type Redeemed
 } from "./founders";
 import { Requests, type Pushed, type Spend } from "./requests";
-import { invalid } from "./core/xrpc-error";
+import { checkParams } from "./lexicons";
+import { XrpcError } from "./core/xrpc-error";
 
 /** How long a handle is held for a group being made, before it is free again. */
 const RESERVED_MS = 10 * 60 * 1000;
@@ -35,6 +37,9 @@ const CRAWL_EVERY_MS = 20 * 60 * 1000;
 
 /** How many events a backfill reads at a time. */
 const PAGE = 500;
+
+/** The most a reader of the firehose may send at once, in bytes. */
+const READER_AT_MOST = 64 * 1024;
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS reservation (
@@ -568,17 +573,6 @@ export class HostDO extends DurableObject<Env> {
 
   /** `com.atproto.sync.subscribeRepos`: every event after `cursor`, or from now with none, then each as it is sequenced. */
   override fetch(request: Request): Response {
-    const asked = new URL(request.url).searchParams.get("cursor");
-
-    if (asked !== null && !/^\d+$/u.test(asked)) {
-      const refusal = invalid("cursor is a sequence number");
-
-      return Response.json(
-        { error: refusal.error, message: refusal.message },
-        { status: 400 }
-      );
-    }
-
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
       return Response.json(
         {
@@ -591,17 +585,38 @@ export class HostDO extends DurableObject<Env> {
 
     const { 0: client, 1: server } = new WebSocketPair();
     const last = this.#lastSeq();
-
-    this.ctx.acceptWebSocket(server);
-
-    if (asked !== null && Number(asked) > last) {
-      server.send(errorFrame("FutureCursor", "Cursor in the future."));
-      server.close(1008, "FutureCursor");
+    // Said once the socket is open, in a frame, as atproto's PDS says it: a reader of frames sees no answer to its upgrade but that it failed.
+    const refuse = (error: string, message: string): Response => {
+      // Not one the object hibernates with (`acceptWebSocket`), whose close, asked before the answer is sent, never reaches the reader.
+      server.accept();
+      server.send(errorFrame(error, message));
+      server.close(1008, error);
 
       return new Response(null, { status: 101, webSocket: client });
+    };
+
+    let asked: unknown;
+
+    try {
+      asked = checkParams(
+        "com.atproto.sync.subscribeRepos",
+        new URL(request.url).searchParams
+      )["cursor"];
+    } catch (cause) {
+      if (!(cause instanceof XrpcError)) {
+        throw cause;
+      }
+
+      return refuse(cause.error, cause.message);
     }
 
-    let cursor = asked === null ? last : Number(asked);
+    let cursor = typeof asked === "number" ? asked : last;
+
+    if (cursor > last) {
+      return refuse("FutureCursor", "Cursor in the future.");
+    }
+
+    this.ctx.acceptWebSocket(server);
 
     for (;;) {
       const rows = this.#sql
@@ -623,6 +638,21 @@ export class HostDO extends DurableObject<Env> {
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A reader has nothing to say: what it sends is let go, and one that sends more than 64 KiB at once is closed, as the reference group host closes it. */
+  override webSocketMessage(
+    socket: WebSocket,
+    message: string | ArrayBuffer
+  ): void {
+    const size =
+      typeof message === "string"
+        ? encodeUtf8(message).length
+        : message.byteLength;
+
+    if (size > READER_AT_MOST) {
+      socket.close(1009, "message too big");
+    }
   }
 
   override webSocketClose(

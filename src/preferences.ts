@@ -1,8 +1,10 @@
 /**
  * A group's preferences in Bluesky's apps (`app.bsky.actor.getPreferences` and `putPreferences`), kept here as an account's PDS keeps them and as the reference group host keeps them from v0.12.0 (`preferences.rs`): saved feeds, muted words, what to show. Without them, a Bluesky client signed in as a group can't load its feeds. An app signed in as the group reads them and replaces them whole, as far as its token's scope holds calling them at Bluesky's AppView and its member still acts as the group anywhere (`repo:*`), as a call to another service asks.
  *
- * As the reference PDS keeps them for a session without full access, which none acting as a group is: each names its `$type`, in `app.bsky`; a birth date (`personalDetailsPref`) is never set; and an age the PDS would work out from one (`declaredAgePref`) is never kept. A call `atproto-proxy` names another service for is sent on by the reference; this host sends nothing on, so it is not answered.
+ * As the reference PDS keeps them for a session with full access, which one acting as the group anywhere is (from v0.16.0): each names its `$type`, in `app.bsky`; a birth date (`personalDetailsPref`) is kept, and read back with the age the PDS works out from it (`declaredAgePref`), which is never kept itself. A call `atproto-proxy` names another service for is sent on by the reference; this host sends nothing on, so it is not answered.
  */
+import { isDatetime } from "@atcute/lexicons/syntax";
+import type { Sent } from "./lexicons";
 import type { Config, Env } from "./config";
 import { groupObject } from "./objects";
 import { acting, type Acting } from "./resource";
@@ -16,7 +18,7 @@ const PUT_PREFERENCES = "app.bsky.actor.putPreferences";
 /** The AppView a call naming none is for. */
 const BSKY_APPVIEW = "did:web:api.bsky.app#bsky_appview";
 
-/** A birth date, which only a session with full access sets. */
+/** A birth date. */
 const PERSONAL_DETAILS = "app.bsky.actor.defs#personalDetailsPref";
 
 /** An age, which a PDS works out from a birth date. */
@@ -62,22 +64,21 @@ export class Preferences {
   }
 }
 
-/** The preferences a body lists, to keep: each named by its `$type` in `app.bsky`, none a session without full access may set, and an age, which is not kept, left out. */
+const field = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null
+    ? Reflect.get(value, key)
+    : undefined;
+
+/** The preferences a body lists, to keep: each named by its `$type` in `app.bsky`, a birth date a datetime as its lexicon has it, and an age, which is not kept, left out. */
 export const kept = (body: unknown): unknown[] => {
-  const listed: unknown =
-    typeof body === "object" && body !== null
-      ? Reflect.get(body, "preferences")
-      : undefined;
+  const listed = field(body, "preferences");
 
   if (!Array.isArray(listed)) {
     throw invalid("preferences is required");
   }
 
   return listed.filter((preference: unknown) => {
-    const name: unknown =
-      typeof preference === "object" && preference !== null
-        ? Reflect.get(preference, "$type")
-        : undefined;
+    const name = field(preference, "$type");
 
     if (typeof name !== "string") {
       throw invalid("Preference is missing a $type");
@@ -87,12 +88,48 @@ export const kept = (body: unknown): unknown[] => {
       throw invalid("Some preferences are not in the app.bsky namespace");
     }
 
-    if (name === PERSONAL_DETAILS) {
-      throw invalid(`Do not have authorization to set preferences: ${name}`);
+    const birth: unknown =
+      name === PERSONAL_DETAILS ? field(preference, "birthDate") : undefined;
+
+    if (birth !== undefined && !isDatetime(birth)) {
+      throw invalid("birthDate is a datetime");
     }
 
     return name !== DECLARED_AGE;
   });
+};
+
+/** Whether someone born at `birth` is `years` old at `now`, by the calendar in UTC: one born on the 29th of February, from the 1st of March of a year without one. */
+export const isOver = (birth: Date, years: number, now: Date): boolean =>
+  Date.UTC(
+    birth.getUTCFullYear() + years,
+    birth.getUTCMonth(),
+    birth.getUTCDate()
+  ) <= now.getTime();
+
+/** `preferences` as an app reads them: with the age worked out from the birth date among them, if there is one. */
+const withAge = (preferences: readonly unknown[], now: Date): unknown[] => {
+  const details = preferences.find(
+    (preference): preference is { birthDate: string } =>
+      field(preference, "$type") === PERSONAL_DETAILS &&
+      typeof field(preference, "birthDate") === "string"
+  );
+
+  if (details === undefined) {
+    return [...preferences];
+  }
+
+  const birth = new Date(details.birthDate);
+
+  return [
+    ...preferences,
+    {
+      $type: DECLARED_AGE,
+      isOverAge13: isOver(birth, 13, now),
+      isOverAge16: isOver(birth, 16, now),
+      isOverAge18: isOver(birth, 18, now)
+    }
+  ];
 };
 
 /** The token a call of `lxm` acts with, once its scope may call it at the AppView it names (Bluesky's, unless `atproto-proxy` names another `#bsky_appview`). */
@@ -135,8 +172,11 @@ export const getPreferences = async (
   const token = await preferring(env, config, headers, "GET", GET_PREFERENCES);
 
   return {
-    preferences: await answered(
-      groupObject(env, token.group).preferences(token.grant.member)
+    preferences: withAge(
+      await answered(
+        groupObject(env, token.group).preferences(token.grant.member)
+      ),
+      new Date()
     )
   };
 };
@@ -146,11 +186,14 @@ export const putPreferences = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<void> => {
   const token = await preferring(env, config, headers, "POST", PUT_PREFERENCES);
 
   await answered(
-    groupObject(env, token.group).putPreferences(token.grant.member, kept(body))
+    groupObject(env, token.group).putPreferences(
+      token.grant.member,
+      kept(sent())
+    )
   );
 };

@@ -12,6 +12,7 @@ import {
   type SpaceReaderOptions
 } from "@atcute/space-client/reader";
 import { createSpaceCredential, parseSpaceToken } from "@atcute/space/token";
+import type { Sent } from "./lexicons";
 import { resolveDid } from "./did-resolver";
 import type { IndexedPage } from "./group";
 import { signedIn, type Asking } from "./membership";
@@ -149,9 +150,10 @@ export const readRepo = async (asked: {
 /** The records of a group's space, every writer's, from the host's index of it, to someone signed in whom its policy lets read it (`Group.listIndexed`). As its lexicon names them: `NotFound` for a group not here or not active, a space not one of its own, or a `uri` that is no record there; `NotAuthorized` for one it doesn't let read. */
 export const listSpaceRecords = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<IndexedPage> => {
   const me = await signedIn(asking, "org.atgrp.internal.listSpaceRecords");
+  const params = sent();
   const group = String(params["group"]);
   const text = (name: string): string | undefined =>
     typeof params[name] === "string" ? params[name] : undefined;

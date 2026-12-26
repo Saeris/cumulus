@@ -1,9 +1,9 @@
 /**
- * Signing a person in to the console, as themselves, as the reference group host does it (`console_login.rs`): the host is a confidential OAuth client of each person's own PDS, under a client id of its own (`CONSOLE_URL/console/client-metadata.json`), its key derived from the host's rotation key. The request is pushed, the browser sent to approve it, the code redeemed, and the tokens taken only once the account's own authorization server, followed again from its DID, is the one that issued them. It asks for `atproto` alone: the console's methods act as the group, never as the person, so the host needs only to know who they are. Once their PDS says so, it revokes what it was given, and keeps nothing of theirs.
+ * Signing a person in to the console, as themselves, as the reference group host does it (`console_login.rs`): the host is a confidential OAuth client of each person's own PDS, under a client id of its own (`CONSOLE_URL/oauth-client-metadata.json`, the path at which the reference authorization server's consent screen names a client by its hostname alone), its key derived from the host's rotation key. The request is pushed, the browser sent to approve it, the code redeemed, and the tokens taken only once the account's own authorization server, followed again from its DID, is the one that issued them. It asks for `atproto` alone: the console's methods act as the group, never as the person, so the host needs only to know who they are. Once their PDS says so, it revokes what it was given, and keeps nothing of theirs.
  *
  * A sign-in waiting for the browser to come back is kept in the host's object by its `state` (`src/requests.ts`), so any instance answers the callback. It is answered only in the browser that started it, by a cookie naming that state, so a link to someone else's approval can't sign a person in as them.
  *
- * The browser holds only a cookie the host signed with an HMAC, naming the person and when it lapses (30 days on): HttpOnly, SameSite=Lax, and where the console is on https, Secure and named `__Host-` first. The host keeps no session, only when each person last signed out: a cookie signed before then names no one. A request whose `Origin` isn't the console's names no one, whatever cookie it carries, and signs no one in or out. A browser can be signed in to several accounts: the others' cookies are kept in a second cookie, the one used last first, which `/console/switch` swaps for the one in use.
+ * The browser holds only a cookie the host signed with an HMAC, naming the person and when it lapses (30 days on): HttpOnly, SameSite=Lax, and where the console is on https, Secure and named `__Host-` first. The host keeps no session, only when each person last signed out: a cookie signed before then names no one. A request whose `Origin` isn't the console's names no one, whatever cookie it carries, and signs no one in or out; a browser another site sent to `/console/login`, a navigation that carries no `Origin`, is refused by its `Sec-Fetch-Site`, so no page elsewhere can sign its reader in as an account of its own. A browser can be signed in to several accounts: the others' cookies are kept in a second cookie, the one used last first, which `/console/switch` swaps for the one in use.
  *
  * Unlike the reference, it has no sign-up (`SIGNUP_PDS`) and no account moves, so its client metadata names its sign-in callback alone and asks for `atproto` alone.
  */
@@ -17,6 +17,7 @@ import { resolveDid, resolveHandle } from "./did-resolver";
 import { hmac, random, sha256 } from "./dpop";
 import { CLIENT_ASSERTION_TYPE } from "./oauth-clients";
 import { hostObject } from "./objects";
+import { invalid, XrpcError } from "./core/xrpc-error";
 
 /** The cookies, as named before `__Host-`: the session, a sign-in under way, and the other accounts a browser is signed in to. */
 const SESSION = "group_host_session";
@@ -88,7 +89,7 @@ const jws = async (
 };
 
 const clientId = (config: Config): string =>
-  `${config.consoleUrl}/console/client-metadata.json`;
+  `${config.consoleUrl}/oauth-client-metadata.json`;
 
 const callbackUrl = (config: Config): string =>
   `${config.consoleUrl}/console/callback`;
@@ -320,7 +321,9 @@ const backTo = (asked: string | null): string =>
   asked !== null &&
   asked.startsWith("/") &&
   !asked.startsWith("//") &&
-  !asked.includes("\\")
+  !asked.includes("\\") &&
+  // A control character (a line break, a tab), which a browser may drop and so read another address.
+  !/\p{Cc}/u.test(asked)
     ? asked
     : "/";
 
@@ -419,35 +422,107 @@ const othersCookie = (
   );
 };
 
-/** A redirect setting `cookies`. */
-const redirect = (to: string, cookies: readonly string[]): Response => {
-  const headers = new Headers({ location: to });
+/** Where the browser goes next, setting `cookies`: `{url}` to a request in JSON, whose page goes there itself, else a redirect. Kept by no cache, and naming no page it came from. */
+const sent = (
+  asJson: boolean,
+  to: string,
+  cookies: readonly string[]
+): Response => {
+  const headers = new Headers({
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer"
+  });
 
   for (const set of cookies) {
     headers.append("set-cookie", set);
   }
 
-  return new Response(null, { status: 302, headers });
+  if (asJson) {
+    return Response.json({ url: to }, { headers });
+  }
+
+  headers.set("location", to);
+
+  return new Response(null, { status: 303, headers });
 };
 
+/** What a page of the console's posted, and whether it was JSON: a form unless its type says so. */
+const posted = async (
+  request: Request
+): Promise<{ form: URLSearchParams; asJson: boolean }> => {
+  const asJson =
+    request.headers.get("content-type")?.startsWith("application/json") ??
+    false;
+  const text = await request.text();
+
+  if (!asJson || text === "") {
+    return { form: new URLSearchParams(text), asJson };
+  }
+
+  const form = new URLSearchParams();
+  let body: unknown;
+
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Refused below.
+  }
+
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw invalid("That form isn't one this takes.");
+  }
+
+  for (const [name, value] of Object.entries(body)) {
+    if (typeof value === "string") {
+      form.set(name, value);
+    } else if (["did", "handle", "input"].includes(name) && value !== null) {
+      throw invalid("That form isn't one this takes.");
+    }
+  }
+
+  return { form, asJson };
+};
+
+/** Refuses what only the console's own pages may ask: signing in, to another account, or out. */
+const elsewhere = (): XrpcError =>
+  new XrpcError(403, "Forbidden", "That came from another site.");
+
 /**
- * `/console/login?handle=…&back=…`: starts signing someone in. Their handle (or DID) leads to their PDS and its authorization server; the request is pushed there, and the browser sent to approve it, holding a cookie naming the sign-in.
+ * `/console/login`, its `handle` and `back` in the query, or posted by a page of the console's: starts signing someone in. Their handle (or DID) leads to their PDS and its authorization server; the request is pushed there, and the browser sent to approve it, holding a cookie naming the sign-in.
  */
 export const login = async (
   env: Env,
   config: Config,
-  url: URL
+  request: Request
 ): Promise<Response> => {
+  const { headers } = request;
+  const post = request.method === "POST";
+
+  if (
+    post
+      ? askedElsewhere(config, headers)
+      : ["cross-site", "same-site"].includes(
+          headers.get("sec-fetch-site") ?? ""
+        )
+  ) {
+    throw elsewhere();
+  }
+
+  const { form, asJson } = post
+    ? await posted(request)
+    : { form: new URL(request.url).searchParams, asJson: false };
+
   try {
-    const input = (url.searchParams.get("handle") ?? "")
+    const typed = (form.get("input") ?? form.get("handle") ?? "")
       .trim()
-      .replace(/^@/u, "");
+      .replace(/^@+/u, "");
+    const input = typed.startsWith("did:") ? typed : typed.toLowerCase();
 
     if (input === "") {
       throw new SignInRefusedError(400, "say who you are");
     }
 
-    const did = isDid(input) ? input : await resolveHandle(input.toLowerCase());
+    const did = isDid(input) ? input : await resolveHandle(input);
 
     if (did === undefined) {
       throw new SignInRefusedError(400, `no account we can find: ${input}`);
@@ -503,7 +578,7 @@ export const login = async (
       verifier,
       dpopKey: await key.exportPrivateKey("rawHex"),
       ...(pushed.nonce !== undefined && { nonce: pushed.nonce }),
-      back: backTo(url.searchParams.get("back"))
+      back: backTo(form.get("back"))
     };
     const now = Date.now();
 
@@ -519,7 +594,7 @@ export const login = async (
     to.searchParams.set("client_id", clientId(config));
     to.searchParams.set("request_uri", requestUri);
 
-    return redirect(to.href, [cookie(config, STARTED, state, TAKES_MS)]);
+    return sent(asJson, to.href, [cookie(config, STARTED, state, TAKES_MS)]);
   } catch (cause) {
     return refused(cause);
   }
@@ -657,7 +732,7 @@ export const callbackFrom = async (
       others.unshift([before, current]);
     }
 
-    return redirect(pending.back, [
+    return sent(false, pending.back, [
       cookie(
         config,
         SESSION,
@@ -679,35 +754,34 @@ export const callbackFrom = async (
   }
 };
 
-/** Refuses what only the console's own pages may ask: signing in to another account, or out. */
-const elsewhere = (): Response =>
-  new Response(
-    "Signing in failed: only the console's own pages sign in and out",
-    { status: 403 }
-  );
-
 /** `/console/switch`: switches the browser to `did`, another account it is signed in to, and back to the page `back`. */
 export const switchTo = async (
   env: Env,
   config: Config,
-  headers: Headers,
-  form: URLSearchParams
+  request: Request
 ): Promise<Response> => {
+  const { headers } = request;
+
   if (askedElsewhere(config, headers)) {
-    return elsewhere();
+    throw elsewhere();
   }
 
+  const { form, asJson } = await posted(request);
   const to = form.get("did") ?? "";
+  const back = backTo(form.get("back"));
   const current = await consoleCaller(env, config, headers);
+
+  // Signed in as them already: nothing to switch.
+  if (to !== "" && current === to) {
+    return sent(asJson, back, []);
+  }
+
   const others = await consoleOthers(env, config, headers, current);
   const at = others.findIndex(([did]) => did === to);
   const [found] = at < 0 ? [] : others.splice(at, 1);
 
   if (found === undefined) {
-    return new Response(
-      "Signing in failed: this browser is not signed in to that account",
-      { status: 400 }
-    );
+    throw invalid("That account isn't signed in here.");
   }
 
   const was = cookieOf(config, headers, SESSION);
@@ -716,7 +790,7 @@ export const switchTo = async (
     others.unshift([current, was]);
   }
 
-  return redirect(backTo(form.get("back")), [
+  return sent(asJson, back, [
     cookie(config, SESSION, found[1], LASTS_MS),
     othersCookie(config, others)
   ]);
@@ -726,12 +800,15 @@ export const switchTo = async (
 export const logout = async (
   env: Env,
   config: Config,
-  headers: Headers
+  request: Request
 ): Promise<Response> => {
+  const { headers } = request;
+
   if (askedElsewhere(config, headers)) {
-    return elsewhere();
+    throw elsewhere();
   }
 
+  const { form, asJson } = await posted(request);
   const who = await consoleCaller(env, config, headers);
 
   if (who !== undefined) {
@@ -742,7 +819,7 @@ export const logout = async (
   const others = await consoleOthers(env, config, headers, who);
   const [next] = others.splice(0, 1);
 
-  return redirect("/", [
+  return sent(asJson, backTo(form.get("back")), [
     next === undefined
       ? cookie(config, SESSION, "", 0)
       : cookie(config, SESSION, next[1], LASTS_MS),

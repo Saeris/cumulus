@@ -8,7 +8,7 @@ import { decodeUtf8From } from "@atcute/uint8array";
 import { operator } from "./admin";
 import type { Config, Env } from "./config";
 import { actorView } from "./did-resolver";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { signedIn, text as bodyField, type Asking } from "./membership";
 import { hostObject } from "./objects";
 import { parseJwt, serviceCaller } from "./service-auth";
@@ -412,13 +412,12 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 /** Makes the caller a founder by an invite code, spending one of its uses: nothing is spent for a caller the host starts groups for already. */
 export const redeemInviteCode = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.redeemInviteCode`;
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
 
   if (foundsAnyway(asking.config, me)) {
     return {};
@@ -492,11 +491,10 @@ export const admission = async (
 /** Makes the caller a founder on an app's word: an admission it signed for them. Nothing changes for a caller the host starts groups for already; either way, it answers who vouched. */
 export const redeemAdmission = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<{ issuer: string }> => {
-  checkInput(ADMISSION, body);
-
   const me = await signedIn(asking, ADMISSION);
+  const body = checked(ADMISSION, sent);
   const { issuer, sub } = await admission(asking.config, field(body, "token"));
 
   if (sub !== me) {
@@ -521,13 +519,12 @@ export const redeemAdmission = async (
 /** Makes an invite code admitting `useCount` people, for one of the host's operators. */
 export const createInviteCode = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<{ code: string }> => {
   const lxm = `${INTERNAL}.createInviteCode`;
 
-  checkInput(lxm, body);
-
   const me = await operator(asking, lxm);
+  const body = checked(lxm, sent);
   const code = newCode(asking.config.publicUrl);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const { useCount } = body as { useCount: number };
@@ -540,12 +537,12 @@ export const createInviteCode = async (
 /** Stops an invite code admitting anyone more, for one of the host's operators. */
 export const disableInviteCode = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.disableInviteCode`;
 
-  checkInput(lxm, body);
   await operator(asking, lxm);
+  const body = checked(lxm, sent);
 
   if (!(await hostObject(asking.env).disableInviteCode(typed(body)))) {
     throw invalidCode("no such invite code");
@@ -557,9 +554,10 @@ export const disableInviteCode = async (
 /** The invite codes made, newest first, with who used each, for one of the host's operators. */
 export const listInviteCodes = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Record<string, unknown>> => {
   await operator(asking, `${INTERNAL}.listInviteCodes`);
+  const params = sent();
 
   const limit = limitOf(params);
   const { page, cursor } = pageOf(
@@ -586,13 +584,12 @@ export const listInviteCodes = async (
 /** Makes someone a founder with no code, for one of the host's operators. */
 export const addFounder = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.addFounder`;
 
-  checkInput(lxm, body);
-
   const me = await operator(asking, lxm);
+  const body = checked(lxm, sent);
 
   await hostObject(asking.env).addFounder(
     field(body, "did"),
@@ -606,12 +603,12 @@ export const addFounder = async (
 /** Stops starting groups for someone admitted, for one of the host's operators: their groups stay. One `GROUP_FOUNDERS` names, or an operator, stays a founder whatever this says. */
 export const removeFounder = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.removeFounder`;
 
-  checkInput(lxm, body);
   await operator(asking, lxm);
+  const body = checked(lxm, sent);
   await hostObject(asking.env).removeFounder(field(body, "did"));
 
   return {};
@@ -620,9 +617,10 @@ export const removeFounder = async (
 /** The founders admitted, newest first, and how, for one of the host's operators. Those `GROUP_FOUNDERS` names, and the operators, are founders without being admitted, and listed only once they are. */
 export const listFounders = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Record<string, unknown>> => {
   await operator(asking, `${INTERNAL}.listFounders`);
+  const params = sent();
 
   const limit = limitOf(params);
   const { page, cursor } = pageOf(

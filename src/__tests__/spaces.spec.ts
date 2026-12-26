@@ -488,14 +488,14 @@ describe("a group's other spaces", () => {
       )
     ).resolves.toMatchObject({ status: 403, error: "ScopeMissing" });
 
-    // `getSpace`'s `space` is read before its token, and its scope before the space's authority: a group token reaches only the group's own spaces.
+    // `getSpace`'s token is read before its `space`, and its scope before the space's authority: a group token reaches only the group's own spaces.
     const unauthenticated = await sandbox.fetch(
       "/xrpc/com.atproto.space.getSpace?space=not-a-space"
     );
 
-    expect(unauthenticated.status).toBe(400);
+    expect(unauthenticated.status).toBe(401);
     await expect(unauthenticated.json()).resolves.toMatchObject({
-      error: "InvalidRequest"
+      error: "AuthMissing"
     });
 
     const meta = await groupToken(sandbox, alice, group, metaOf(group));

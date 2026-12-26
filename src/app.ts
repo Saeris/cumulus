@@ -16,7 +16,12 @@ import {
   searchActors
 } from "./absent";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
-import { getSubjectStatus, updateSubjectStatus } from "./admin";
+import {
+  getSubjectStatus,
+  restoreGroup,
+  takeDownGroup,
+  updateSubjectStatus
+} from "./admin";
 import { getGroupAuth, getSession, manageSpace } from "./as-group";
 import {
   addFounder,
@@ -73,7 +78,12 @@ import {
 import { resolveHandle } from "./did-resolver";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
-import { answersNothing, checkParams, INPUT_AT_MOST } from "./lexicons";
+import {
+  answersNothing,
+  checkParams,
+  INPUT_AT_MOST,
+  type Sent
+} from "./lexicons";
 import {
   caller,
   cancelJoinRequest,
@@ -115,7 +125,7 @@ import {
   spacePutRecord,
   uploadBlob
 } from "./token-writes";
-import { blobKey } from "./blobs";
+import { blobKey, servedAs } from "./blobs";
 import {
   authorizeSpaceSync,
   getDelegationToken,
@@ -193,9 +203,11 @@ const asking = (c: Ctx, config: Config): Asking => ({
   headers: c.req.raw.headers
 });
 
-/** A query's parameters, as its lexicon reads and checks them. */
-const queryOf = (c: Ctx, nsid: string): Record<string, unknown> =>
-  checkParams(nsid, new URL(c.req.url).searchParams);
+/** A query's parameters, as its lexicon reads and checks them once the method asks for them. */
+const queryOf =
+  (c: Ctx, nsid: string): Sent<Record<string, unknown>> =>
+  () =>
+    checkParams(nsid, new URL(c.req.url).searchParams);
 
 const car = (bytes: Uint8Array): Response =>
   new Response(bytes, {
@@ -428,7 +440,7 @@ const queries: Readonly<Record<string, Method>> = {
 
     return new Response(file.body, {
       headers: {
-        "content-type": held.mimeType,
+        "content-type": servedAs(held.mimeType),
         "content-length": String(held.size),
         "x-content-type-options": "nosniff",
         "content-security-policy": "default-src 'none'; sandbox"
@@ -716,7 +728,7 @@ const queries: Readonly<Record<string, Method>> = {
 
   // The reference's own, for what this host doesn't have (`src/absent.ts`): none of each.
   "org.atgrp.internal.searchActors": (c) => {
-    queryOf(c, "org.atgrp.internal.searchActors");
+    queryOf(c, "org.atgrp.internal.searchActors")();
 
     return c.json(searchActors());
   },
@@ -790,14 +802,31 @@ const queries: Readonly<Record<string, Method>> = {
     )
 };
 
+/** The queries anyone may ask, whose parameters are checked against their lexicons before anything else, there being no one to ask for first. */
+const OPEN: ReadonlySet<string> = new Set([
+  "com.atproto.identity.resolveHandle",
+  "com.atproto.repo.describeRepo",
+  "com.atproto.repo.getRecord",
+  "com.atproto.repo.listRecords",
+  "com.atproto.sync.getRepo",
+  "com.atproto.sync.getRecord",
+  "com.atproto.sync.getLatestCommit",
+  "com.atproto.sync.getRepoStatus",
+  "com.atproto.sync.listRepos",
+  "com.atproto.sync.getBlob",
+  "com.atproto.sync.listBlobs"
+]);
+
 /** How deep a JSON input's lists and objects may nest, as the reference host's JSON reader has it. */
 const NESTED_AT_MOST = 127;
 
-/** A procedure's JSON input, read whole up to `most` bytes: the most any method reads, unless the method reads less. */
-const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
-  const bytes = await c.req.arrayBuffer();
-
-  checkEncoding(c.req.raw.headers, "application/json", bytes.byteLength === 0);
+/** The JSON `bytes` are, sent with `headers`, if there are no more than `most` of them. */
+const jsonOf = (
+  headers: Headers,
+  bytes: ArrayBuffer,
+  most: number
+): unknown => {
+  checkEncoding(headers, "application/json", bytes.byteLength === 0);
 
   if (bytes.byteLength > most) {
     throw new XrpcError(
@@ -825,6 +854,13 @@ const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<unknown> => {
   return value;
 };
 
+/** A procedure's JSON input, up to `most` bytes: the most any method reads, unless the method reads less. What is wrong with it is said once the method asks for it. */
+const input = async (c: Ctx, most = INPUT_AT_MOST): Promise<Sent> => {
+  const bytes = await c.req.arrayBuffer();
+
+  return () => jsonOf(c.req.raw.headers, bytes, most);
+};
+
 /** The most a space write that carries records reads, and a delete, as atproto's PDS reads them (its `jsonLimit`, and its default). */
 const WRITE_AT_MOST = 1_000_000;
 const DELETE_AT_MOST = 150 * 1024;
@@ -846,6 +882,12 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "com.atproto.admin.updateSubjectStatus": async (c, config) =>
     c.json(await updateSubjectStatus(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.takeDownGroup": async (c, config) =>
+    c.json(await takeDownGroup(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.restoreGroup": async (c, config) =>
+    c.json(await restoreGroup(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(
@@ -1289,13 +1331,13 @@ app.post("/oauth/revoke", async (c) =>
 );
 
 // A group's handle, as its own address answers it: the DID its account is.
-// Signing a person in to the console, as themselves (`src/console.ts`), at the console's address as the reference's console sends `/console/*` on to its host.
-app.get("/console/client-metadata.json", async (c) =>
+// Signing a person in to the console, as themselves (`src/console.ts`), at the console's address as the reference's console sends these on to its host.
+app.get("/oauth-client-metadata.json", async (c) =>
   c.json(await clientMetadata(configFrom(c.env)))
 );
 
-app.get("/console/login", async (c) =>
-  login(c.env, configFrom(c.env), new URL(c.req.url))
+app.on(["GET", "POST"], "/console/login", async (c) =>
+  login(c.env, configFrom(c.env), c.req.raw)
 );
 
 app.get("/console/callback", async (c) =>
@@ -1303,16 +1345,11 @@ app.get("/console/callback", async (c) =>
 );
 
 app.post("/console/switch", async (c) =>
-  switchTo(
-    c.env,
-    configFrom(c.env),
-    c.req.raw.headers,
-    new URLSearchParams(await c.req.text())
-  )
+  switchTo(c.env, configFrom(c.env), c.req.raw)
 );
 
 app.post("/console/logout", async (c) =>
-  logout(c.env, configFrom(c.env), c.req.raw.headers)
+  logout(c.env, configFrom(c.env), c.req.raw)
 );
 
 // A group's picture for a page to draw (`src/images.ts`), as the reference's console asks for one through its own address.
@@ -1342,6 +1379,10 @@ app.on(["GET", "POST"], "/xrpc/:nsid", async (c) => {
   const method = c.req.method === "POST" ? procedures[nsid] : queries[nsid];
 
   if (method !== undefined) {
+    if (method === queries[nsid] && OPEN.has(nsid)) {
+      queryOf(c, nsid)();
+    }
+
     const answer = await method(c, config);
 
     // A procedure whose lexicon declares no output answers a success with nothing, as atproto's server ends a handler that returns nothing: no `{}`, and no Content-Type.
