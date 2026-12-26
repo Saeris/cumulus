@@ -600,7 +600,7 @@ describe('the section "Writing as the Group Account"', () => {
     async () => {
       // Bob signs in to the host at his own PDS: the host is an OAuth client there, asking only who he is.
       const metadata = await sandbox.terrarium.fetch(
-        new Request(`${CONSOLE_URL}/console/client-metadata.json`)
+        new Request(`${CONSOLE_URL}/oauth-client-metadata.json`)
       );
 
       await expect(metadata.json()).resolves.toMatchObject({

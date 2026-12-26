@@ -213,7 +213,7 @@ describe("a host that holds one group (SINGLE_GROUP)", () => {
     });
     // And its own routes still answer as the host's: a group's address answers nothing but /.well-known/ and /xrpc/, and sends its front page to the console.
     expect(
-      (await at(sandbox, HOST, "/console/client-metadata.json")).status
+      (await at(sandbox, HOST, "/oauth-client-metadata.json")).status
     ).toBe(200);
 
     const front = await at(sandbox, HOST, "/");

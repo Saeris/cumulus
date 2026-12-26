@@ -1,5 +1,6 @@
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { isOver } from "../preferences";
 import { proven } from "./as-group";
 import { groupSession } from "./oauth-app";
 import { startSandbox, type Sandbox } from "./sandbox";
@@ -12,7 +13,7 @@ import {
 } from "./spec/groups";
 
 /**
- * Bluesky's apps keep an account's preferences (saved feeds, muted words, what to show) at its PDS, not at the AppView, and a Bluesky client signed in as a group asks the group's host for them before it loads any feed: so the host keeps a group's, as the reference does from v0.12.0, read and replaced whole by an app signed in as the group whose scope may call them at the AppView, for a member who still acts as the group anywhere. None acting as a group has a PDS's full access, so a birth date is never set.
+ * Bluesky's apps keep an account's preferences (saved feeds, muted words, what to show) at its PDS, not at the AppView, and a Bluesky client signed in as a group asks the group's host for them before it loads any feed: so the host keeps a group's, as the reference does from v0.12.0, read and replaced whole by an app signed in as the group whose scope may call them at the AppView, for a member who still acts as the group anywhere. Acting as the group anywhere is a PDS's full access, so a birth date is set as well, as the reference has it from v0.16.0.
  */
 
 const APPVIEW = "did:web:api.bsky.app#bsky_appview";
@@ -31,6 +32,30 @@ const SAVED_FEEDS = {
     }
   ]
 };
+
+const bornYearsAgo = (years: number): Record<string, unknown> => {
+  const birth = new Date();
+
+  birth.setUTCFullYear(birth.getUTCFullYear() - years);
+  // A day before, so it is past midnight on the birthday whenever this runs.
+  birth.setUTCDate(birth.getUTCDate() - 1);
+
+  return {
+    $type: "app.bsky.actor.defs#personalDetailsPref",
+    birthDate: birth.toISOString()
+  };
+};
+
+describe("the age a birth date makes someone", () => {
+  it.each([
+    ["2008-12-22T00:00:00.000Z", "2026-12-21T23:59:59.999Z", false],
+    ["2008-12-22T18:00:00.000Z", "2026-12-22T00:00:00.000Z", true],
+    ["2008-02-29T12:00:00.000Z", "2026-02-28T23:00:00.000Z", false],
+    ["2008-02-29T12:00:00.000Z", "2026-03-01T00:00:00.000Z", true]
+  ])("born %s, eighteen at %s: %s", (birth, now, adult) => {
+    expect(isOver(new Date(birth), 18, new Date(now))).toBe(adult);
+  });
+});
 
 describe("a group's preferences in Bluesky's apps", () => {
   let sandbox: Sandbox;
@@ -83,7 +108,7 @@ describe("a group's preferences in Bluesky's apps", () => {
       preferences: [
         SAVED_FEEDS,
         { $type: "app.bsky.actor.defs#adultContentPref", enabled: false },
-        // An age a PDS works out from a birth date: not kept.
+        // An age, which a PDS works out from a birth date itself: not kept.
         { $type: "app.bsky.actor.defs#declaredAgePref", isOverAge18: true }
       ]
     });
@@ -107,7 +132,40 @@ describe("a group's preferences in Bluesky's apps", () => {
     });
   });
 
-  it("sets no birth date, nor anything outside Bluesky's own, nor anything unnamed, and keeps what it had", async () => {
+  it("keeps a birth date, without which Bluesky's apps take whoever is signed in for a child, and says from it how old they are", async () => {
+    const app = await groupSession(sandbox, alice, club.did, SCOPE);
+
+    for (const [years, ...over] of [
+      [12, false, false, false],
+      [15, true, false, false],
+      [17, true, true, false],
+      [40, true, true, true]
+    ] as const) {
+      const birth = bornYearsAgo(years);
+
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each in place of the last
+      await expect(ask(app, PUT, { preferences: [birth] })).resolves.toEqual({
+        status: 200,
+        text: ""
+      });
+      // oxlint-disable-next-line eslint/no-await-in-loop -- as above
+      await expect(preferences(app)).resolves.toEqual({
+        preferences: [
+          birth,
+          {
+            $type: "app.bsky.actor.defs#declaredAgePref",
+            isOverAge13: over[0],
+            isOverAge16: over[1],
+            isOverAge18: over[2]
+          }
+        ]
+      });
+    }
+
+    await ask(app, PUT, { preferences: [SAVED_FEEDS] });
+  });
+
+  it("sets no birth date that is no date, nor anything outside Bluesky's own, nor anything unnamed, and keeps what it had", async () => {
     const app = await groupSession(sandbox, alice, club.did, SCOPE);
 
     for (const preference of [

@@ -478,8 +478,18 @@ describe("a group leaving this host by the standard account migration flow", () 
       )
     ).resolves.toBe(true);
 
-    // Only that method, lapsing within the hour.
+    // Only that method, lapsing within the hour, and only for another service: neither this host, nor the group, whoever holds it to have signed for itself, nor a service named as none is.
     for (const [params, error, status] of [
+      ...[
+        "did:web:cumulus.test",
+        "did:web:cumulus.test#atproto_pds",
+        group.did,
+        `${group.did}#atproto_pds`,
+        `${NEW_HOST}#`,
+        `${NEW_HOST}#atproto_pds#more`
+      ].map(
+        (aud) => [{ aud, lxm: CREATE_ACCOUNT }, "InvalidRequest", 400] as const
+      ),
       [
         { aud: NEW_HOST, lxm: "com.atproto.repo.createRecord" },
         "InvalidRequest",

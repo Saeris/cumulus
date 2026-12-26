@@ -4,7 +4,7 @@
  * A page of groups at a time, in DID order, each group's keys stored again by its own object, in one step or not at all. So it may be stopped anywhere and asked again, from its last cursor or from the start, and does over nothing already done.
  */
 import { operator } from "./admin";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import type { Asking } from "./membership";
 import { groupObject, hostObject } from "./objects";
 import { keyId, storing } from "./sealed-keys";
@@ -34,10 +34,11 @@ type Outcome =
 
 export const resealGroupKeys = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Resealed> => {
-  checkInput(RESEAL, body);
   await operator(asking, RESEAL);
+
+  const body = checked(RESEAL, sent);
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const asked = body as { check?: boolean; cursor?: string; limit?: number };

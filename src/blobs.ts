@@ -40,6 +40,10 @@ export const PUBLIC = "";
 /** Where a group's blob is kept in R2. */
 export const blobKey = (did: string, cid: string): string => `${did}/${cid}`;
 
+/** The type a file kept as `mimeType` is served as: itself, or as no more than bytes where it is no media type, as one another server named `png` or left unnamed, which a browser would refuse or guess at. */
+export const servedAs = (mimeType: string): string =>
+  /^[^\s/]+\/[^\s/]/u.test(mimeType) ? mimeType : "application/octet-stream";
+
 /** A blob as kept. */
 export interface BlobRow {
   readonly cid: string;
@@ -55,8 +59,9 @@ export class Blobs {
     sql.exec(BLOBS_SCHEMA);
   }
 
-  /** Keeps an upload, temporary unless a record references it already: one imported with a group arriving from another host, whose files come after its records. */
+  /** Keeps an upload, temporary unless a record references it already: one imported with a group arriving from another host, whose files come after its records. Its file is owed no deletion, if it was. */
   upload(cid: string, mimeType: string, size: number, now: number): void {
+    this.wanted(cid);
     this.#sql.exec(
       "INSERT OR IGNORE INTO blob (cid, mime_type, size, temporary, created_at) VALUES (?, ?, ?, NOT EXISTS (SELECT 1 FROM record_blob WHERE cid = ?), ?)",
       cid,
@@ -187,6 +192,11 @@ export class Blobs {
     for (const cid of cids) {
       this.#sql.exec("DELETE FROM blob_gone WHERE cid = ?", cid);
     }
+  }
+
+  /** The file of `cid` is owed deletion no more, if it was: its bytes are uploaded again. */
+  wanted(cid: string): void {
+    this.#sql.exec("DELETE FROM blob_gone WHERE cid = ?", cid);
   }
 
   /** Forgets every record of `space` holding a blob, the space gone: the blobs no record holds any more, deleted. */

@@ -21,7 +21,7 @@ import {
 } from "@atcute/crypto";
 import { isDid } from "@atcute/lexicons/syntax";
 import { fromBase16, toBase64 } from "@atcute/multibase";
-import { BLOB_UPLOAD_LIMIT, blobKey } from "./blobs";
+import { BLOB_UPLOAD_LIMIT, blobKey, servedAs } from "./blobs";
 import type { Config, Env } from "./config";
 import { resolveDid } from "./did-resolver";
 import { founding } from "./founders";
@@ -30,8 +30,8 @@ import { groupOfToken, tokenFor } from "./grants";
 import type { GroupDO } from "./group-do";
 import { CREATE_GROUP, groupLimitReached } from "./groups";
 import { groupHandle, hostHandle, isReserved } from "./handles";
-import { checkInput } from "./lexicons";
-import { groupObject, hostObject } from "./objects";
+import { checked, type Sent } from "./lexicons";
+import { groupObject } from "./objects";
 import type { Change } from "./plc";
 import { spaceAt } from "./core/rbac";
 import { acting, type Acting } from "./resource";
@@ -90,7 +90,7 @@ export const getServiceAuth = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ token: string }> => {
   const token = await session(
     env,
@@ -99,6 +99,7 @@ export const getServiceAuth = async (
     "GET",
     `${SERVER}.getServiceAuth`
   );
+  const params = sent();
   const aud = String(params["aud"]);
   const lxm = params["lxm"];
   const exp = params["exp"];
@@ -109,8 +110,17 @@ export const getServiceAuth = async (
     );
   }
 
-  if (!isDid(aud.split("#")[0] ?? "")) {
+  const [did = "", service, ...more] = aud.split("#");
+
+  if (!isDid(did) || service === "" || more.length > 0) {
     throw invalid("aud must be a valid atproto DID or did#serviceId reference");
+  }
+
+  // The group's word is for others to take: to this host or to itself, whoever holds it would be the group with no session to end.
+  if (did === config.serviceDid || did === token.group) {
+    throw invalid(
+      "service auth requires an audience outside this host and group"
+    );
   }
 
   if (typeof exp === "number") {
@@ -189,13 +199,12 @@ export const signPlcOperation = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<{ operation: unknown }> => {
   const lxm = `${IDENTITY}.signPlcOperation`;
 
-  checkInput(lxm, body);
-
   const token = await changingIdentity(env, config, headers, lxm);
+  const body = checked(lxm, sent);
 
   return {
     operation: await answered(
@@ -230,14 +239,13 @@ export const deactivateAccount = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${SERVER}.deactivateAccount`;
 
-  checkInput(lxm, body);
-
   const token = await managingStatus(env, config, headers, lxm);
 
+  checked(lxm, sent);
   await answered(groupObject(env, token.group).deactivate(token.grant.member));
 
   return {};
@@ -266,7 +274,7 @@ export const listSpaces = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const token = await session(
     env,
@@ -275,6 +283,7 @@ export const listSpaces = async (
     "GET",
     `${SPACE}.listSpaces`
   );
+  const params = sent();
   const limit = typeof params["limit"] === "number" ? params["limit"] : 50;
 
   // A cursor this host gives is the last space listed: anything else it never gave.
@@ -319,7 +328,7 @@ export const exportSpaceMeta = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Response> => {
   const token = await session(
     env,
@@ -328,6 +337,7 @@ export const exportSpaceMeta = async (
     "GET",
     `${SPACE}.exportSpaceMeta`
   );
+  const params = sent();
 
   return new Response(
     await answered(
@@ -366,16 +376,15 @@ const rotationDid = async (config: Config): Promise<string> =>
 /**
  * Takes in a group arriving from another host, as a PDS's `com.atproto.server.createAccount` takes an account bringing its DID: for the service auth the group signed for this method at this host (`getServiceAuth` at its old host), which is checked against its DID document as all service auth is, the proof that its old host lets it go; under a handle of this host's (`UnsupportedDomain` for one elsewhere: a group's handle here is one this host serves), which on a host that holds one group (`SINGLE_GROUP`) is the host's own name, taken only while it holds none (`GroupLimitReached`); made switched off, with keys of this host's, and found nowhere until it is switched on. Who may bring a group here is asked once its members space has arrived, as only then are its stewards known here: before its PLC operation goes to the directory (`GroupDO.submitPlcOperation`), and again as it is switched on.
  *
- * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one.
+ * Its answer is a session as a PDS gives one, but narrower: good for the move alone (`importRepo`, `listMissingBlobs`, `uploadBlob`, `importSpaceMeta`, `space.importRepo`, `getRecommendedDidCredentials`, `submitPlcOperation`, `checkAccountStatus` and `activateAccount`), for this group, never refreshed (`refreshJwt` is the same token), and ended once it is switched on, or a day after this unless the directory names this host by then, when what it brought is forgotten. Asked again before that, an arrival under way gives way to the new one, unless its PLC operation has gone to the directory or the directory names this host already (`AlreadyExists`): that move is ended with the session it has.
  */
 export const createAccount = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, unknown>> => {
-  checkInput(CREATE_ACCOUNT, body);
-
+  const body = checked(CREATE_ACCOUNT, sent);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const asked = body as { handle: string; did?: string };
 
@@ -437,7 +446,21 @@ export const createAccount = async (
     );
   }
 
-  const held = await hostObject(env).arrive(group, handle);
+  const token = await tokenFor(config.rotationKey, group);
+  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
+  const kem = await P256PrivateKeyExportable.createKeypair();
+  const held = await answered(
+    groupObject(env, group).arrive({
+      account: {
+        did: group,
+        handle,
+        signingKey: await signing.exportPrivateKey("raw"),
+        kemKey: await kem.exportPrivateKey("raw")
+      },
+      tokenHash: await sha256(token),
+      lapsesAt: Date.now() + ARRIVAL_MS
+    })
+  );
 
   if (held === "GroupLimitReached") {
     throw groupLimitReached();
@@ -449,28 +472,6 @@ export const createAccount = async (
 
   if (held === "AlreadyExists") {
     throw new XrpcError(400, "AlreadyExists", `${group} is here already`);
-  }
-
-  const token = await tokenFor(config.rotationKey, group);
-  const signing = await Secp256k1PrivateKeyExportable.createKeypair();
-  const kem = await P256PrivateKeyExportable.createKeypair();
-
-  try {
-    await answered(
-      groupObject(env, group).arrive({
-        account: {
-          did: group,
-          handle,
-          signingKey: await signing.exportPrivateKey("raw"),
-          kemKey: await kem.exportPrivateKey("raw")
-        },
-        tokenHash: await sha256(token),
-        lapsesAt: Date.now() + ARRIVAL_MS
-      })
-    );
-  } catch (cause) {
-    await hostObject(env).forgetArrival(group);
-    throw cause;
   }
 
   const didDoc = await resolveDid(config.plcUrl, group);
@@ -584,9 +585,10 @@ export const listMissingBlobs = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ blobs: unknown[]; cursor?: string }> => {
   const { group } = await arriving(env, config, headers);
+  const params = sent();
   const limit = typeof params["limit"] === "number" ? params["limit"] : 500;
   const blobs = await answered(
     group.missingBlobs(
@@ -615,6 +617,7 @@ export const arrivingUpload = async (
   const bytes = await bodyOf(request, "*/*", BLOB_UPLOAD_LIMIT);
   const cid = CID.toString(await CID.create(CID.CODEC_RAW, bytes));
 
+  await group.expectUpload(cid);
   await env.BLOBS.put(blobKey(did, cid), bytes, {
     httpMetadata: { contentType: mimeType }
   });
@@ -680,13 +683,12 @@ export const submitPlcOperation = async (
   env: Env,
   config: Config,
   headers: Headers,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${IDENTITY}.submitPlcOperation`;
 
-  checkInput(lxm, body);
-
   const { group } = await arriving(env, config, headers);
+  const body = checked(lxm, sent);
 
   await answered(
     group.submitPlcOperation(
@@ -724,9 +726,10 @@ export const ownSpaceRead = async (
   config: Config,
   headers: Headers,
   nsid: string,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Response> => {
   const token = await session(env, config, headers, "GET", nsid);
+  const params = sent();
   const space = String(params["space"]);
   const group = groupObject(env, token.group);
   const { member, scope } = token.grant;
@@ -778,7 +781,7 @@ export const ownSpaceRead = async (
       // A download named for its CID, as a PDS serves a space's file.
       return new Response(file.body, {
         headers: {
-          "content-type": held.mimeType,
+          "content-type": servedAs(held.mimeType),
           "content-length": String(held.size),
           "content-disposition": `attachment; filename="${held.cid}"`,
           "x-content-type-options": "nosniff",

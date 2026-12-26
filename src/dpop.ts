@@ -329,6 +329,7 @@ export const verifyProof = async (
   return {
     jkt,
     jti,
-    spentUntil: (iat + PROOF_MAX_AGE + CLOCK_SKEW) * 1000
+    // To the end of the last second it is taken in.
+    spentUntil: (iat + PROOF_MAX_AGE + CLOCK_SKEW + 1) * 1000
   };
 };

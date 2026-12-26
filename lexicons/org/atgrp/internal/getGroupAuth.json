@@ -4,7 +4,7 @@
   "defs": {
     "main": {
       "type": "procedure",
-      "description": "Obtain a DPoP-bound OAuth access token to act as the group DID. The host is the group's PDS and authorization server: the caller authenticates with their personal account (service auth) and presents a DPoP proof; the host issues a short-lived token for the group DID whose space: scopes are exactly what the caller's roles grant them there, across the group and in the space's policy. No group password is involved. The same token may write those kinds of record in the group's public repo too (repoCollections): publishing them, as the group. For someone's inbox (org.atgrp.invites), a caller whose roles may invite gets a token to write the group's invite there, and nothing in the group's repo.",
+      "description": "Obtain a DPoP-bound OAuth access token to act as the group DID. The host is the group's PDS and authorization server: the caller authenticates with their personal account (service auth) and presents a DPoP proof; the host issues a short-lived token for the group DID whose space: scopes are exactly what the caller's roles grant them there, across the group and in the space's policy. No group password is involved. The same token may publish those records in the public repo when the caller's role records in the members space grant the corresponding repo writes (repoCollections). Role records also determine whether the token can upload blobs. For someone's inbox (org.atgrp.invites), a caller whose roles may invite gets a token to write the group's invite there, and nothing in the group's repo.",
       "input": {
         "encoding": "application/json",
         "schema": {

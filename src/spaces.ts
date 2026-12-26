@@ -33,6 +33,40 @@ const SPACE_KINDS = `
   ALTER TABLE space_kinds RENAME TO space;
 `;
 
+/**
+ * The table of writer sets, as `name`. A repo written in a space is in one of four states there:
+ *
+ * - `listed`: in the set, as `listWriters` and the space's syncers have it.
+ * - `held`: written there still, and read by the index for the group's moderators, but its account taken down by the group (`Group.#hold`), so given as taken out.
+ * - `unheard`: held from its first write there, so named to nobody: it has no revision of the space's (`''`), and is in no list of its changes.
+ * - `removed`: taken out of the set, until it writes there again.
+ */
+const writerTable = (name: string): string => `
+  CREATE TABLE IF NOT EXISTS ${name} (
+    space TEXT NOT NULL,
+    did TEXT NOT NULL,
+    repo_rev TEXT NOT NULL,
+    data BLOB NOT NULL,
+    space_rev TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('listed', 'held', 'unheard', 'removed')),
+    PRIMARY KEY (space, did),
+    CHECK ((space_rev = '') = (state = 'unheard'))
+  );
+`;
+
+const WRITER_INDEX =
+  "CREATE INDEX IF NOT EXISTS space_writer_rev ON space_writer (space, space_rev);";
+
+/** The table of writer sets as it was kept before any writer was held out of one, each in it or removed: made again as `writerTable` has it. */
+const WRITER_STATES = `
+  DROP TABLE IF EXISTS writer_states;
+  ${writerTable("writer_states")}
+  INSERT INTO writer_states (space, did, repo_rev, data, space_rev, state) SELECT space, did, repo_rev, data, space_rev, CASE removed WHEN 0 THEN 'listed' ELSE 'removed' END FROM space_writer;
+  DROP TABLE space_writer;
+  ALTER TABLE writer_states RENAME TO space_writer;
+  ${WRITER_INDEX}
+`;
+
 export const SCHEMA = `
   ${spaceTable("space")}
   CREATE TABLE IF NOT EXISTS space_member (
@@ -66,16 +100,8 @@ export const SCHEMA = `
     prev TEXT,
     PRIMARY KEY (space, rev, idx)
   );
-  CREATE TABLE IF NOT EXISTS space_writer (
-    space TEXT NOT NULL,
-    did TEXT NOT NULL,
-    repo_rev TEXT NOT NULL,
-    data BLOB NOT NULL,
-    space_rev TEXT NOT NULL,
-    removed INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (space, did)
-  );
-  CREATE INDEX IF NOT EXISTS space_writer_rev ON space_writer (space, space_rev);
+  ${writerTable("space_writer")}
+  ${WRITER_INDEX}
   CREATE TABLE IF NOT EXISTS join_request (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     did TEXT NOT NULL UNIQUE,
@@ -122,7 +148,10 @@ export interface Writer {
   readonly repoRev: string;
   readonly data: Uint8Array;
   readonly spaceRev: string;
+  /** Taken out of the set, until it writes again. */
   readonly removed: boolean;
+  /** Held out of the set, its account taken down by the group: still written there, but given as taken out. */
+  readonly held: boolean;
 }
 
 /** A change to a space's writer set, as `listWriters` lists it and a syncer is told it: a repo written at `repoRev` (its digest `data`), or taken out, at the space's revision `spaceRev`, after `prevSpaceRev`. */
@@ -142,15 +171,19 @@ export type WriterUpdate =
       readonly prevSpaceRev?: string;
     };
 
-/** Hears of a change to a space's writer set. */
-export type WriterChange = (space: string, update: WriterUpdate) => void;
+/** Hears of a change to a space's writer set: `did`'s place in it, `update` as its syncers are to be told it, or `undefined` for a write of one held out of it, which they are not. */
+export type WriterChange = (
+  space: string,
+  did: string,
+  update: WriterUpdate | undefined
+) => void;
 
 /** A writer, as `listWriters` lists it. */
 export const writerUpdate = (
   writer: Writer,
   prev: string | undefined
 ): WriterUpdate =>
-  writer.removed
+  writer.removed || writer.held
     ? {
         $type: "com.atproto.space.defs#repoRemoved",
         repo: writer.did,
@@ -210,7 +243,8 @@ const writerOf = (row: Record<string, SqlStorageValue>): Writer => ({
   repoRev: text(row["repo_rev"]),
   data: blob(row["data"]),
   spaceRev: text(row["space_rev"]),
-  removed: integer(row["removed"]) === 1
+  removed: text(row["state"]) === "removed",
+  held: ["held", "unheard"].includes(text(row["state"]))
 });
 
 const memberOf = (row: Record<string, SqlStorageValue>): SpaceMember => ({
@@ -236,6 +270,8 @@ export class Spaces {
   readonly #changed: WriterChange;
   /** What each repo in a space's writer set holds there, as last read: a repo's goes with its place in the set, a space's with the space. */
   readonly index: SpaceIndex;
+  /** Whether the writer sets here were just made again from before any writer was held out of one, so those the group has taken down are yet to be. */
+  readonly broughtUp: boolean;
 
   /** `changed` hears of each change to a space's writer set, in the transaction that makes it, as `listWriters` lists it. */
   constructor(sql: SqlStorage, blobs: BlobKeeper, changed: WriterChange) {
@@ -253,6 +289,18 @@ export class Spaces {
 
     if (!text(space?.["sql"]).includes("json_extract")) {
       sql.exec(SPACE_KINDS);
+    }
+
+    const [writer] = sql
+      .exec(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'space_writer'"
+      )
+      .toArray();
+
+    this.broughtUp = !text(writer?.["sql"]).includes("unheard");
+
+    if (this.broughtUp) {
+      sql.exec(WRITER_STATES);
     }
   }
 
@@ -601,7 +649,7 @@ export class Spaces {
       .toArray();
     const last = row?.["rev"];
 
-    return typeof last === "string" ? last : undefined;
+    return typeof last === "string" && last !== "" ? last : undefined;
   }
 
   /** The revision after the last a change to `space`'s writer set was made at. */
@@ -614,27 +662,46 @@ export class Spaces {
     const writer = this.writer(space, did);
 
     if (writer !== undefined) {
-      this.#changed(space, writerUpdate(writer, prev));
+      this.#changed(space, did, writerUpdate(writer, prev));
     }
   }
 
-  /** The repo `did` written in `space` at `repoRev`, its digest `data`: kept in the writer set unless it knows a later revision. Whether it was kept. */
+  /** The repo `did` written in `space` at `repoRev`, its digest `data`: kept in the writer set unless it knows a later revision, or held out of it if it is, or is a new one and `down`. Whether it was kept. */
   recordWriter(
     space: string,
     did: string,
     repoRev: string,
-    data: Uint8Array
+    data: Uint8Array,
+    down: () => boolean
   ): boolean {
-    const known = this.writer(space, did);
+    const kept = this.writer(space, did);
 
-    if (known !== undefined && !known.removed && known.repoRev >= repoRev) {
+    if (kept !== undefined && !kept.removed && kept.repoRev >= repoRev) {
       return false;
+    }
+
+    if (kept?.removed === false ? kept.held : down()) {
+      // Its syncers know it as taken out already, or not at all: so it stays, and nothing is told.
+      const spaceRev = kept?.spaceRev ?? "";
+
+      this.#sql.exec(
+        "INSERT OR REPLACE INTO space_writer (space, did, repo_rev, data, space_rev, state) VALUES (?, ?, ?, ?, ?, ?)",
+        space,
+        did,
+        repoRev,
+        data,
+        spaceRev,
+        spaceRev === "" ? "unheard" : "held"
+      );
+      this.#changed(space, did, undefined);
+
+      return true;
     }
 
     const prev = this.spaceRev(space);
 
     this.#sql.exec(
-      "INSERT OR REPLACE INTO space_writer (space, did, repo_rev, data, space_rev, removed) VALUES (?, ?, ?, ?, ?, 0)",
+      "INSERT OR REPLACE INTO space_writer (space, did, repo_rev, data, space_rev, state) VALUES (?, ?, ?, ?, ?, 'listed')",
       space,
       did,
       repoRev,
@@ -646,7 +713,38 @@ export class Spaces {
     return true;
   }
 
-  /** Takes `did` out of `space`'s writer set, kept as removed at a revision of its own, until it writes again. Whether it was there. */
+  /** Holds `did`, in `space`'s writer set, out of it if `down`, or lets it back in if not, told as taken out or as it last wrote: nothing, if it is so already or is not in the set. */
+  holdWriter(space: string, did: string, down: boolean): void {
+    const kept = this.writer(space, did);
+
+    if (kept === undefined || kept.removed || kept.held === down) {
+      return;
+    }
+
+    const prev = this.spaceRev(space);
+
+    this.#sql.exec(
+      "UPDATE space_writer SET state = ?, space_rev = ? WHERE space = ? AND did = ?",
+      down ? "held" : "listed",
+      this.#nextSpaceRev(space),
+      space,
+      did
+    );
+    this.#tell(space, did, prev);
+  }
+
+  /** Whether any writer of any space here is held out of its writer set. */
+  holding(): boolean {
+    return (
+      this.#sql
+        .exec(
+          "SELECT 1 FROM space_writer WHERE state IN ('held', 'unheard') LIMIT 1"
+        )
+        .toArray().length > 0
+    );
+  }
+
+  /** Takes `did` out of `space`'s writer set, kept as removed at a revision of its own, until it writes again; one held out of it, which its syncers know as taken out or not at all, at none. Whether it was there. */
   removeWriter(space: string, did: string): boolean {
     const known = this.writer(space, did);
 
@@ -654,16 +752,30 @@ export class Spaces {
       return false;
     }
 
+    this.index.forget(space, did);
+
+    if (known.spaceRev === "") {
+      this.#sql.exec(
+        "DELETE FROM space_writer WHERE space = ? AND did = ?",
+        space,
+        did
+      );
+
+      return true;
+    }
+
     const prev = this.spaceRev(space);
 
     this.#sql.exec(
-      "UPDATE space_writer SET removed = 1, space_rev = ? WHERE space = ? AND did = ?",
-      this.#nextSpaceRev(space),
+      "UPDATE space_writer SET state = 'removed', space_rev = ? WHERE space = ? AND did = ?",
+      known.held ? known.spaceRev : this.#nextSpaceRev(space),
       space,
       did
     );
-    this.index.forget(space, did);
-    this.#tell(space, did, prev);
+
+    if (!known.held) {
+      this.#tell(space, did, prev);
+    }
 
     return true;
   }
@@ -671,7 +783,7 @@ export class Spaces {
   writer(space: string, did: string): Writer | undefined {
     const [row] = this.#sql
       .exec(
-        "SELECT did, repo_rev, data, space_rev, removed FROM space_writer WHERE space = ? AND did = ?",
+        "SELECT did, repo_rev, data, space_rev, state FROM space_writer WHERE space = ? AND did = ?",
         space,
         did
       )
@@ -680,11 +792,11 @@ export class Spaces {
     return row === undefined ? undefined : writerOf(row);
   }
 
-  /** A page of `space`'s writer set, removals among it, in the order of its changes, those after `cursor` (a space revision). */
+  /** A page of `space`'s writer set, removals and those held out among it, in the order of its changes, those after `cursor` (a space revision, or none): one `unheard` has none, so is in no page. */
   writerLog(space: string, cursor: string, limit: number): Writer[] {
     return this.#sql
       .exec(
-        "SELECT did, repo_rev, data, space_rev, removed FROM space_writer WHERE space = ? AND space_rev > ? ORDER BY space_rev LIMIT ?",
+        "SELECT did, repo_rev, data, space_rev, state FROM space_writer WHERE space = ? AND space_rev > ? ORDER BY space_rev LIMIT ?",
         space,
         cursor,
         limit
@@ -808,7 +920,7 @@ export class Spaces {
   writers(space: string): Writer[] {
     return this.#sql
       .exec(
-        "SELECT did, repo_rev, data, space_rev, removed FROM space_writer WHERE space = ? ORDER BY space_rev",
+        "SELECT did, repo_rev, data, space_rev, state FROM space_writer WHERE space = ? ORDER BY space_rev",
         space
       )
       .toArray()
@@ -837,7 +949,7 @@ export class Spaces {
   ): void {
     for (const { did, repoRev, data, spaceRev } of writers) {
       this.#sql.exec(
-        "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, removed) VALUES (?, ?, ?, ?, ?, 0)",
+        "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, state) VALUES (?, ?, ?, ?, ?, 'listed')",
         space,
         did,
         repoRev,

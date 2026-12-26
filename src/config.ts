@@ -160,6 +160,19 @@ export const configFrom = (env: Env): Config => {
     throw new ConfigError(`PUBLIC_URL is no origin: ${publicUrl}`);
   }
 
+  const consoleUrl = (env.CONSOLE_URL ?? publicUrl).replace(/\/+$/u, "");
+
+  // The console's sign-in is at paths of its own on it, so with a path it would name a client id and a callback nothing answers.
+  if (
+    !URL.canParse(consoleUrl) ||
+    new URL(consoleUrl).origin !== consoleUrl ||
+    !/^https?:/u.test(consoleUrl)
+  ) {
+    throw new ConfigError(
+      `CONSOLE_URL is an origin on http or https, as https://example.com, not ${consoleUrl}`
+    );
+  }
+
   const handleDomain = env.HANDLE_DOMAIN ?? ".test";
 
   if (!handleDomain.startsWith(".")) {
@@ -208,7 +221,7 @@ export const configFrom = (env: Env): Config => {
     plcUrl: (env.PLC_URL ?? "https://plc.directory").replace(/\/+$/u, ""),
     handleDomain: handleDomain.toLowerCase(),
     reservedAddresses: reservedAddresses.map((label) => label.toLowerCase()),
-    consoleUrl: (env.CONSOLE_URL ?? publicUrl).replace(/\/+$/u, ""),
+    consoleUrl,
     inviteRequired,
     groupFounders,
     founderIssuers: list(env.FOUNDER_ISSUERS),

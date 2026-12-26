@@ -1,5 +1,5 @@
 /**
- * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, an `org.atgrp.*` method's parameters and JSON input are checked against its lexicon before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
+ * The lexicons the host answers its own methods by, from the reference host's copies under `lexicons/` (bluesky-social/group-host, MIT OR Apache-2.0). As there, a method's parameters and JSON input are checked against its lexicon once it is known who calls, before anything else, and refused as `InvalidRequest`, saying where and what is wrong; and a record of one of the group's own collections (`org.atgrp.*`) is checked against its lexicon before it is kept.
  */
 import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
@@ -65,11 +65,13 @@ import listAppPasswords from "../lexicons/org/atgrp/internal/listAppPasswords.js
 import listConnectedApps from "../lexicons/org/atgrp/internal/listConnectedApps.json";
 import listGroupTokens from "../lexicons/org/atgrp/internal/listGroupTokens.json";
 import listSpaceRecords from "../lexicons/org/atgrp/internal/listSpaceRecords.json";
+import restoreGroup from "../lexicons/org/atgrp/internal/restoreGroup.json";
 import revokeAppPassword from "../lexicons/org/atgrp/internal/revokeAppPassword.json";
 import revokeConnectedApp from "../lexicons/org/atgrp/internal/revokeConnectedApp.json";
 import revokeGroupToken from "../lexicons/org/atgrp/internal/revokeGroupToken.json";
 import searchActors from "../lexicons/org/atgrp/internal/searchActors.json";
 import startAccountMove from "../lexicons/org/atgrp/internal/startAccountMove.json";
+import takeDownGroup from "../lexicons/org/atgrp/internal/takeDownGroup.json";
 import adminDefs from "../lexicons/upstream/com/atproto/admin/defs.json";
 import adminGetSubjectStatus from "../lexicons/upstream/com/atproto/admin/getSubjectStatus.json";
 import adminUpdateSubjectStatus from "../lexicons/upstream/com/atproto/admin/updateSubjectStatus.json";
@@ -131,6 +133,16 @@ import spacePutRecord from "../lexicons/upstream/com/atproto/space/putRecord.jso
 import spaceRemoveWriter from "../lexicons/upstream/com/atproto/space/removeWriter.json";
 import spaceUpdateSpace from "../lexicons/upstream/com/atproto/space/updateSpace.json";
 import syncGetBlob from "../lexicons/upstream/com/atproto/sync/getBlob.json";
+import identityResolveHandle from "../lexicons/upstream/com/atproto/identity/resolveHandle.json";
+import repoDescribeRepo from "../lexicons/upstream/com/atproto/repo/describeRepo.json";
+import repoGetRecord from "../lexicons/upstream/com/atproto/repo/getRecord.json";
+import repoListRecords from "../lexicons/upstream/com/atproto/repo/listRecords.json";
+import syncGetLatestCommit from "../lexicons/upstream/com/atproto/sync/getLatestCommit.json";
+import syncGetRecord from "../lexicons/upstream/com/atproto/sync/getRecord.json";
+import syncGetRepo from "../lexicons/upstream/com/atproto/sync/getRepo.json";
+import syncGetRepoStatus from "../lexicons/upstream/com/atproto/sync/getRepoStatus.json";
+import syncListRepos from "../lexicons/upstream/com/atproto/sync/listRepos.json";
+import syncSubscribeRepos from "../lexicons/upstream/com/atproto/sync/subscribeRepos.json";
 import syncListBlobs from "../lexicons/upstream/com/atproto/sync/listBlobs.json";
 import labelDefs from "../lexicons/upstream/com/atproto/label/defs.json";
 import strongRef from "../lexicons/upstream/com/atproto/repo/strongRef.json";
@@ -165,11 +177,13 @@ const DOCS = [
   listConnectedApps,
   listGroupTokens,
   listSpaceRecords,
+  restoreGroup,
   revokeAppPassword,
   revokeConnectedApp,
   revokeGroupToken,
   searchActors,
   startAccountMove,
+  takeDownGroup,
   adminDefs,
   adminGetSubjectStatus,
   adminUpdateSubjectStatus,
@@ -231,6 +245,16 @@ const DOCS = [
   spaceRemoveWriter,
   spaceUpdateSpace,
   syncGetBlob,
+  identityResolveHandle,
+  repoDescribeRepo,
+  repoGetRecord,
+  repoListRecords,
+  syncGetLatestCommit,
+  syncGetRecord,
+  syncGetRepo,
+  syncGetRepoStatus,
+  syncListRepos,
+  syncSubscribeRepos,
   syncListBlobs,
   about,
   cancelJoinRequest,
@@ -386,6 +410,18 @@ export const checkInput = (nsid: string, input: unknown): void => {
   if (!result.success) {
     throw refusal(result.issues, "Input");
   }
+};
+
+/** What a request sent a method, read only when the method asks for it: once it knows who calls, so a call of no one's is refused for that whatever it sent, as atproto's PDS refuses one. */
+export type Sent<T = unknown> = () => T;
+
+/** The input `sent` the procedure `nsid`, as its lexicon describes it, or refused as `InvalidRequest`. */
+export const checked = (nsid: string, sent: Sent): unknown => {
+  const body = sent();
+
+  checkInput(nsid, body);
+
+  return body;
 };
 
 /** A query string's value as its parameter's declared type reads it: an integer or a boolean from its text, which the lexicon then checks. */

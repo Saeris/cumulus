@@ -256,6 +256,107 @@ describe("the host as its groups' authorization server", () => {
     });
   });
 
+  it("sends a code nowhere another app may be listening: no client registers a redirect that isn't its own", async () => {
+    const host = "redirects.cumulus.internal";
+    const id = `https://${host}/client-metadata.json`;
+    let registers: Record<string, unknown> = {};
+    const unmount = sandbox.terrarium.mount(host, async () =>
+      Response.json({
+        client_id: id,
+        scope: "atproto",
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+        dpop_bound_access_tokens: true,
+        ...registers
+      })
+    );
+    /** What the host answers `id`, whose metadata registers `uris`, asking to be sent back to the first. */
+    const registering = async (
+      kind: string | undefined,
+      ...uris: string[]
+    ): Promise<string> => {
+      registers = {
+        ...(kind !== undefined && { application_type: kind }),
+        redirect_uris: uris
+      };
+
+      const { error } = (await asked({
+        client_id: id,
+        redirect_uri: uris[0]!
+      })) as { error?: string };
+
+      return error ?? "taken";
+    };
+
+    try {
+      const own = `https://${host}/callback`;
+
+      for (const [kind, ...uris] of [
+        ["web", own],
+        [undefined, own],
+        ["native", own],
+        ["native", "internal.cumulus.redirects:/callback"],
+        ["native", "http://127.0.0.1/callback"],
+        ["native", "http://[::1]:4000/callback"]
+      ] as const) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        const said = await registering(kind, ...uris);
+
+        expect([kind, uris, said]).toEqual([kind, uris, "taken"]);
+      }
+
+      for (const [kind, ...uris] of [
+        // In the clear, or to whatever listens on the person's machine, which a page in a browser is not.
+        ["web", "http://redirects.cumulus.internal/callback"],
+        ["web", "http://127.0.0.1/callback"],
+        ["web", "https://127.0.0.1/callback"],
+        ["native", "http://localhost/callback"],
+        ["native", "http://127.1/callback"],
+        // Written to read as one place and go to another.
+        ["web", "https://redirects.cumulus.internal@elsewhere.internal/"],
+        ["web", "https://redirects.cumulus.internal\\@elsewhere.internal/"],
+        ["web", `${own}#fragment`],
+        ["web", `${own}\n`],
+        ["web", "https://redirects.cumulus.internal:443/callback"],
+        ["web", "https:/redirects.cumulus.internal/callback"],
+        // Another app's, or one any app on the device may claim.
+        ["native", "https://elsewhere.internal/callback"],
+        ["native", "com.example.other:/callback"],
+        ["native", "callback:/here"],
+        ["native", "internal.cumulus.redirects://callback"],
+        ["native", "internal.cumulus.redirects:/"],
+        ["web", "internal.cumulus.redirects:/callback"],
+        ["web", "data:text/html,here"],
+        // One that is not, beside one that is; and a kind of client atproto has none of.
+        ["web", own, "http://127.0.0.1/callback"],
+        ["desktop", own]
+      ] as const) {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each in turn
+        const said = await registering(kind, ...uris);
+
+        expect([kind, uris, said]).toEqual([
+          kind,
+          uris,
+          "invalid_client_metadata"
+        ]);
+      }
+    } finally {
+      unmount();
+    }
+
+    // Nor does an app on the person's own machine come back to it written another way.
+    await expect(
+      asked({
+        client_id: loopbackClient("atproto", "http://127.1/callback"),
+        redirect_uri: "http://127.1/callback"
+      })
+    ).resolves.toMatchObject({ error: "invalid_client_metadata" });
+    await expect(
+      asked({ redirect_uri: "http://127.1/callback" })
+    ).resolves.toMatchObject({ error: "invalid_request" });
+  });
+
   it("gives an app the group's session, naming the member who approved it, and refuses the code a second time", async () => {
     const started = await push(sandbox, APP, {
       redirect_uri: CALLBACK,

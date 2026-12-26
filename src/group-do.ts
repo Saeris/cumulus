@@ -51,9 +51,11 @@ import {
   Credentials,
   REGISTRATIONS_AT_MOST,
   SENDING_FOR_MS,
+  type Claimed,
   type Registration
 } from "./credentials";
 import { spaceAt } from "./core/rbac";
+import type { HostDO } from "./host-do";
 import { recordJson } from "./repo/records";
 import { readRepo } from "./space-records";
 import {
@@ -145,7 +147,7 @@ const CODE_MS = 60_000;
  * - `submitting`: its operation sent (`submitPlcOperation`), kept so before it goes, and no answer heard: none yet, or none ever, the request having timed out or this object having stopped. The directory may have taken it.
  * - `submitted`: the directory took it, or names this host as it holds the group: the group is this host's, and only switching it on (`activateArrived`) ends its arrival.
  *
- * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
+ * `waiting` → `submitting` as this host sends the operation; `submitting` → `waiting` if the directory refused that send, → `submitted` once it took one. Once `lapses_at` passes, an arrival not `submitted` is decided by the alarm (`#lapseArrival`): forgotten, with everything it took in, only once the directory answers that it does not name this host; `submitted` if it does (from `waiting` too, as anyone holding the operation may send it); asked again in a minute if the directory can't be asked. `createAccount` again starts a move over, its arrival forgotten and another made `waiting`, only from `waiting`, and only while the directory does not name this host (`#mayStartOver`). Every change is made in the group's serial section (`#serially`), so none is decided on a state a send in flight is about to change, and a change from a state the arrival is not in is refused loudly (`#moveArrival`).
  */
 type ArrivalState = "waiting" | "submitting" | "submitted";
 
@@ -242,6 +244,8 @@ export class GroupDO extends DurableObject<Env> {
   >();
   /** The commit being made, which the next waits on: it never fails. */
   #writing: Promise<undefined> = Promise.resolve(undefined);
+  /** The deletion of files under way, which the next, and an upload, waits on: it never fails. */
+  #dropping: Promise<undefined> = Promise.resolve(undefined);
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -256,15 +260,25 @@ export class GroupDO extends DurableObject<Env> {
     this.#credentials = new Credentials(ctx.storage.sql);
     this.#activity = new Activity(ctx.storage.sql);
     this.#preferences = new Preferences(ctx.storage.sql);
+
+    const spaces = new Spaces(
+      ctx.storage.sql,
+      this.#blobs,
+      (space, did, update) => {
+        if (update !== undefined) {
+          this.#credentials.changed(space, update, update.spaceRev, Date.now());
+        }
+
+        // A write of one held out of the set, told to nobody, is still the index's to read, for the group's moderators.
+        if (update?.$type !== "com.atproto.space.defs#repoRemoved") {
+          ctx.waitUntil(this.#index(space, did));
+        }
+      }
+    );
+
     this.#group = new Group(
       this.#repo,
-      new Spaces(ctx.storage.sql, this.#blobs, (space, update) => {
-        this.#credentials.changed(space, update, update.spaceRev, Date.now());
-
-        if (update.$type === "com.atproto.space.defs#repoWrite") {
-          ctx.waitUntil(this.#index(space, update.repo));
-        }
-      }),
+      spaces,
       (run) => ctx.storage.transactionSync(run),
       (member) => {
         this.#putOut(member);
@@ -290,10 +304,10 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     ctx.storage.sql.exec(SIGNED_SCHEMA);
-    // Events kept before this object last stopped, still to hand over.
+    // Events kept before this object last stopped, still to hand over; and whoever the group had taken down before its writer sets said so, still to hold out of them.
     void ctx.blockConcurrencyWhile(async () => {
       if (
-        this.#repo.pending(1).length > 0 &&
+        (this.#repo.pending(1).length > 0 || spaces.broughtUp) &&
         (await ctx.storage.getAlarm()) === null
       ) {
         await ctx.storage.setAlarm(Date.now());
@@ -340,7 +354,7 @@ export class GroupDO extends DurableObject<Env> {
     } catch (cause) {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("handing events to the host failed", cause);
-      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+      await this.#rearm(Date.now() + RETRY_MS);
     }
   }
 
@@ -369,9 +383,12 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Takes back the invites lapsed by now, one write at a time with the rest, and sets the alarm for the next to lapse. */
-  async #sweepInvites(): Promise<void> {
-    await this.#serially(async () => this.#group.sweepInvites(Date.now()));
+  /** Takes back the invites lapsed by now, and lets back into the writer sets whoever a label lapsed by now held out of them, one write at a time with the rest, and sets the alarm for the next to lapse. */
+  async #sweepLapsed(): Promise<void> {
+    await this.#serially(async () => {
+      await this.#group.sweepInvites(Date.now());
+      this.#group.holdTakenDown();
+    });
 
     const next = this.#group.nextLapse();
 
@@ -447,8 +464,8 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. */
-  async #sendNotices(): Promise<void> {
+  /** Delivers the word owed now: to a syncer's endpoint, or a writer's PDS, as the group, each notice claimed first (`Credentials.claim`), so no other sending at once sends it too. What may land later is tried again by the alarm, if it is word that is; the rest is given up. With `beside`, word to syncers is sent without being waited for: a syncer is whoever a reader named, and one slow to answer would hold up every member's writes, so a write is answered without it, as the reference group host's is. */
+  async #sendNotices(beside = false): Promise<void> {
     const group = this.#repo.owner();
     const now = Date.now();
 
@@ -464,23 +481,28 @@ export class GroupDO extends DurableObject<Env> {
       // Should this object stop before it settles them, the alarm takes them again once their lease lapses.
       // oxlint-disable-next-line eslint/no-await-in-loop -- before each round is sent
       await this.#rearm(now + SENDING_FOR_MS);
-      // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
-      await Promise.all(
-        claimed.map(async (notice) => {
-          const told = await deliverNotice(
-            this.env,
-            group,
-            await this.#repo.signer(),
-            notice
-          );
 
-          if (told === "retry" && notice.retries && notice.deliverBy > now) {
-            this.#credentials.later(notice, now);
-          } else {
-            this.#credentials.done(notice);
-          }
-        })
-      );
+      const send = async (notice: Claimed): Promise<void> => {
+        const told = await deliverNotice(
+          this.env,
+          group,
+          await this.#repo.signer(),
+          notice
+        );
+
+        if (told === "retry" && notice.retries && notice.deliverBy > now) {
+          this.#credentials.later(notice, now);
+        } else {
+          this.#credentials.done(notice);
+        }
+      };
+      const left = (notice: Claimed): boolean =>
+        beside && notice.kind === "notifySpaceUpdate";
+
+      // The alarm, set above, looks again at what these leave owed.
+      this.ctx.waitUntil(Promise.all(claimed.filter(left).map(send)));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- a round at a time, all of it at once
+      await Promise.all(claimed.filter((notice) => !left(notice)).map(send));
     }
 
     const next = this.#credentials.nextDue();
@@ -496,9 +518,15 @@ export class GroupDO extends DurableObject<Env> {
       return;
     }
 
-    this.#blobs.sweep(Date.now() - TEMPORARY_FOR_MS);
+    const before = this.#dropping;
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    this.#dropping = promise;
 
     try {
+      await before;
+      this.#blobs.sweep(Date.now() - TEMPORARY_FOR_MS);
+
       for (
         let gone = this.#blobs.gone(BATCH);
         gone.length > 0;
@@ -512,6 +540,8 @@ export class GroupDO extends DurableObject<Env> {
       // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
       console.error("deleting blobs' files failed", cause);
       await this.#rearm(Date.now() + RETRY_MS);
+    } finally {
+      resolve(undefined);
     }
   }
 
@@ -524,17 +554,17 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. */
+  /** Commits `run` makes, then hands their events over before answering. The alarm is set first, kept before the commit is, so it fires whether or not the hand-over happens; one that finds the outbox empty does nothing. One set sooner is left as it is: it hands over what this commits as well, as it waits on what is being committed, and putting it off at every change would keep what it is due for (a PLC operation to withdraw, an arrival lapsed) from ever being done. */
   async #committing<T>(run: () => T | Promise<T>): Promise<T> {
     const done = await this.#serially(async () => {
-      await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+      await this.#rearm(Date.now() + RETRY_MS);
 
       return run();
     });
 
     await this.#deliver();
     await this.#dropFiles();
-    await this.#sendNotices();
+    await this.#sendNotices(true);
 
     const lapse = this.#group.nextLapse();
 
@@ -547,11 +577,11 @@ export class GroupDO extends DurableObject<Env> {
     return done;
   }
 
-  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload or invite to lapse. */
+  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite or takedown to lapse. */
   override async alarm(): Promise<void> {
     await this.#lapseArrival(Date.now());
     await this.#withdrawDue(Date.now());
-    await this.#sweepInvites();
+    await this.#sweepLapsed();
     await this.#deliver();
     await this.#dropFiles();
     await this.#sendNotices();
@@ -618,6 +648,9 @@ export class GroupDO extends DurableObject<Env> {
           this.#grants.revokeAll();
           this.#endGrantReads();
         }
+
+        // Put back, whoever's label lapsed while it was off is back in its spaces.
+        this.#group.holdTakenDown();
       });
 
       return this.#takedownNow();
@@ -1114,14 +1147,14 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Refuses an upload for a member whose roles no longer let them write anything as the group. */
-  mayUpload(member: string): Answer<undefined> {
+  /** Refuses an upload of type `mimeType` for a member whose roles do not let them upload one for the group's records now. */
+  mayUpload(member: string, mimeType: string): Answer<undefined> {
     return answerNow(() => {
-      if (!this.#group.writesAnything(member)) {
+      if (!this.#group.mayUpload(member, mimeType)) {
         throw new XrpcError(
           403,
           "Forbidden",
-          "the member who signed this app in may no longer write anything as the group"
+          "the member's roles do not let this app upload that file type"
         );
       }
 
@@ -1134,6 +1167,12 @@ export class GroupDO extends DurableObject<Env> {
     member: string
   ): Answer<{ configures: boolean; issues: boolean }> {
     return answerNow(() => this.#group.appPasswordStanding(member));
+  }
+
+  /** Asked before an upload's file is put in R2, where the same bytes may have been before: a deletion of it owed is owed no more, and one under way is over once this answers, so neither takes the file put there. */
+  async expectUpload(cid: string): Promise<void> {
+    this.#blobs.wanted(cid);
+    await this.#dropping;
   }
 
   /** Keeps an upload, its file already in R2, until a record takes it or a day passes. */
@@ -1526,6 +1565,7 @@ export class GroupDO extends DurableObject<Env> {
 
       this.ctx.storage.transactionSync(() => {
         this.#repo.deactivate(undefined);
+        this.#group.holdTakenDown();
       });
       // Switched on here again, the move is over: what was signed for it is withdrawn.
       await this.#withdrawNow();
@@ -1756,42 +1796,84 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Makes the account of a group arriving from another host, under its DID, with keys of this host's, as `com.atproto.server.createAccount` makes one for a DID that exists: switched off, with no repo until one is imported, and its session, kept by `tokenHash`, good for the move alone until `lapsesAt`. An arrival never switched on, a move started before and not finished, gives way to this one, everything it took in forgotten; a group here otherwise is refused.
+   * Makes the account of a group arriving from another host, under its DID, with keys of this host's, as `com.atproto.server.createAccount` makes one for a DID that exists: switched off, with no repo until one is imported, and its session, kept by `tokenHash`, good for the move alone until `lapsesAt`. An arrival never switched on, a move started before and not finished, gives way to this one, everything it took in forgotten, unless the directory may name the keys made for it (`#mayStartOver`); a group here otherwise is refused. The host's registry is asked for its place from here, once that is decided and before anything is forgotten, so what it refuses, and what this refuses, leaves an arrival under way as it was in both. What the registry says (`HostDO.arrive`).
    */
   async arrive(asked: {
     readonly account: NewAccount;
     readonly tokenHash: string;
     readonly lapsesAt: number;
-  }): Promise<Answer<undefined>> {
+  }): Promise<Answer<ReturnType<HostDO["arrive"]>>> {
     return answer(async () =>
       this.#serially(async () => {
-        // The host's registry has the new arrival already, in place of this one.
+        const { did, handle } = asked.account;
+
         if (this.#arrival() !== undefined) {
-          await this.#discardArrival(false);
+          await this.#mayStartOver(did);
+        } else if (this.#repo.owner() !== undefined) {
+          return "AlreadyExists";
         }
 
-        if (this.#repo.owner() !== undefined) {
-          throw new XrpcError(
-            400,
-            "AlreadyExists",
-            "the group is here already"
-          );
+        const host = this.env.HOST.get(this.env.HOST.idFromName("host"));
+        const held = await host.arrive(did, handle);
+
+        if (held !== "arriving") {
+          return held;
         }
 
-        const keys = await this.#repo.sealed(asked.account);
+        try {
+          // The host's registry has the new arrival already, in place of this one.
+          if (this.#arrival() !== undefined) {
+            await this.#discardArrival(false);
+          }
 
-        this.ctx.storage.transactionSync(() => {
-          this.#repo.arrive(asked.account, keys);
-          this.ctx.storage.sql.exec(
-            "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
-            asked.tokenHash,
-            asked.lapsesAt
-          );
-        });
+          const keys = await this.#repo.sealed(asked.account);
+
+          this.ctx.storage.transactionSync(() => {
+            this.#repo.arrive(asked.account, keys);
+            this.ctx.storage.sql.exec(
+              "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
+              asked.tokenHash,
+              asked.lapsesAt
+            );
+          });
+        } catch (cause) {
+          // Nothing arriving here behind its place in the registry: its handle is free again.
+          if (this.#arrival() === undefined) {
+            await host.forgetArrival(did);
+          }
+
+          throw cause;
+        }
+
         await this.#rearm(asked.lapsesAt);
 
-        return undefined;
+        return held;
       })
+    );
+  }
+
+  /** Refuses (`AlreadyExists`) to start the arrival of `did` under way over once the directory names this host for it, or may: its operation sent from here, or by whoever holds it. The keys made for the arrival are then the group's own, and nobody could act for it once they were forgotten. */
+  async #mayStartOver(did: string): Promise<void> {
+    if (this.#arrival()?.state === "waiting") {
+      const named = await this.#namesHere(did).catch(() => undefined);
+
+      if (named === undefined) {
+        throw new XrpcError(
+          502,
+          "UpstreamFailure",
+          "the PLC directory did not say whether the group's move is finished there: ask again"
+        );
+      }
+
+      if (!named) {
+        return;
+      }
+    }
+
+    throw new XrpcError(
+      400,
+      "AlreadyExists",
+      "the group's PLC operation has gone to the directory: its move is finished with the session it has, not started over"
     );
   }
 
@@ -1834,12 +1916,19 @@ export class GroupDO extends DurableObject<Env> {
     }
   }
 
-  /** Forgets the arrival under way, whatever it took in, its files' too, and, with `unregister`, tells the host its handle is free again: nothing is said to the network, which never heard of it here. */
+  /** Forgets the arrival under way, whatever it took in, its files' too, and, with `unregister`, first tells the host its handle is free again, thrown if it can't be told, with nothing forgotten here: nothing is said to the network, which never heard of it here. */
   async #discardArrival(unregister: boolean): Promise<void> {
     const did = this.#repo.owner();
 
     if (did === undefined) {
       return;
+    }
+
+    // Told while there is an arrival here to tell of: forgotten first, a host that didn't hear would hold its handle for good.
+    if (unregister) {
+      await this.env.HOST.get(this.env.HOST.idFromName("host")).forgetArrival(
+        did
+      );
     }
 
     this.ctx.storage.transactionSync(() => {
@@ -1852,12 +1941,6 @@ export class GroupDO extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM arrival");
     });
     await this.#dropFiles(did);
-
-    if (unregister) {
-      await this.env.HOST.get(this.env.HOST.idFromName("host")).forgetArrival(
-        did
-      );
-    }
   }
 
   /** Ends an arrival whose session has lapsed while the directory does not name this host: what a move abandoned leaves here, so it squats on no DID and no handle. Decided in the serial section, after any send of its operation in flight has settled, and only once the directory has said it does not name this host: an arrival it names is the host's, `submitted`, and only switching it on ends it. Sets the alarm for when it is next to be looked at. */
@@ -1893,7 +1976,14 @@ export class GroupDO extends DurableObject<Env> {
         return undefined;
       }
 
-      await this.#discardArrival(true);
+      try {
+        await this.#discardArrival(true);
+      } catch (cause) {
+        // oxlint-disable-next-line no-console -- said in the log; the alarm tries again
+        console.error("forgetting a lapsed arrival failed", cause);
+
+        return now + WITHDRAW_RETRY_MS;
+      }
 
       return undefined;
     });
@@ -2205,6 +2295,7 @@ export class GroupDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         this.#repo.activateArrived(blocks);
         this.#group.settleArrival();
+        this.#group.holdTakenDown();
         this.ctx.storage.sql.exec("DELETE FROM arrival");
       });
 
@@ -2544,7 +2635,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed for a grant only while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; to the group itself always; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
+   * A space credential for `credentialKey`, and the space's revision, as `authorizeSpaceSync` gives one: to the user a delegation token for this space (spent here before anything else is asked of it) names, if the space lets them read it, a delegation the group signed only for a grant it kept, while the grant lasts and its member reads; to anyone, without one, for a space anyone may read; and, where the space names the apps that may read it, only to one of them, `attested` (spent here too), whoever the user. A user it does not let read is answered as if there were no such space, an app `AppNotAuthorized`, and the registration they ask for withdrawn, which is asked again in the step that issues the credential, after the endpoint has answered. With `notify`, the endpoint is asked to confirm, unless it has, and told of the space's changes while the credential lasts: at most `REGISTRATIONS_AT_MOST` to a space at once, one active renewing whatever the count.
    */
   async authorizeSync(asked: {
     readonly space: string;
@@ -2624,6 +2715,16 @@ export class GroupDO extends DurableObject<Env> {
         delegation === undefined
           ? undefined
           : this.#credentials.delegationGrant(delegation.jti);
+
+      // The group signs a delegation for a grant alone (`delegationToken`), and keeps which: one it kept nothing of can't be held to its grant, and is not the group itself asking.
+      if (user === group && grant === undefined) {
+        throw new XrpcError(
+          400,
+          "InvalidDelegationToken",
+          "a delegation token the group signed for no grant it knows of"
+        );
+      }
+
       /** Refuses, at `at`, a user the space does not let read, as if there were no such space, the registration they ask for withdrawn; and a syncer one too many for it, unless it renews. Whether `notify` is still to confirm: one never registered. */
       const decide = (at: number): boolean => {
         const policy = this.#group.policy(space);

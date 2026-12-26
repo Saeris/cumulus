@@ -386,6 +386,10 @@ export interface Subscription {
   next(): Promise<Frame>;
   /** Whether no frame arrives within `ms`. */
   quiet(ms: number): Promise<boolean>;
+  /** Sends the host `data`, which reads nothing of a reader's. */
+  send(data: string): void;
+  /** How the host ended it, once it has. */
+  readonly closed: Promise<{ code: number; reason: string }>;
   close(): void;
 }
 
@@ -414,12 +418,27 @@ export const subscribe = async (
       waiter(frame);
     }
   });
+
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    socket.addEventListener(
+      "close",
+      ({ code, reason }) => {
+        resolve({ code, reason });
+      },
+      { once: true }
+    );
+  });
+
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve, { once: true });
     socket.addEventListener("error", reject, { once: true });
   });
 
   return {
+    closed,
+    send(data) {
+      socket.send(data);
+    },
     async next() {
       const ready = frames.shift();
 

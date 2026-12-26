@@ -1,7 +1,7 @@
 /**
  * The reference host's own methods for what this host does not have, which its console asks as it draws its pages: AI apps a member connected over MCP (`mcp.rs`), app passwords (`app_passwords.rs`), an account moved in from the console (`account_move.rs`) and a typeahead service to find accounts by (`actor_search.rs`). None is the spec's, and none is faked: each answers what is true here, that there are none, or refuses what can't apply in the method's own words, after asking who calls and of which group as the reference asks.
  */
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupAt, signedIn, text, type Asking } from "./membership";
 import { groupObject } from "./objects";
 import { answered } from "./xrpc";
@@ -12,9 +12,10 @@ const INTERNAL = "org.atgrp.internal";
 /** The AI apps the caller connected to the group: none, as this host has no MCP server to connect one to. */
 export const listConnectedApps = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ apps: never[] }> => {
   await signedIn(asking, `${INTERNAL}.listConnectedApps`);
+  const params = sent();
   await groupAt(asking.env, String(params["group"]));
 
   return { apps: [] };
@@ -23,12 +24,12 @@ export const listConnectedApps = async (
 /** Disconnects an AI app the caller connected to the group: none is, so none is left connected, as the reference answers for one it doesn't know. */
 export const revokeConnectedApp = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = `${INTERNAL}.revokeConnectedApp`;
 
-  checkInput(lxm, body);
   await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   await groupAt(asking.env, String(text(body, "group")));
 
   return {};
@@ -45,9 +46,10 @@ const standing = async (
 /** The group's app passwords, to one who configures it or may make one: none, as this host makes none. */
 export const listAppPasswords = async (
   asking: Asking,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ passwords: never[] }> => {
   const me = await signedIn(asking, `${INTERNAL}.listAppPasswords`);
+  const params = sent();
   const { did } = await groupAt(asking.env, String(params["group"]));
   const { configures, issues } = await standing(asking, did, me);
 
@@ -61,13 +63,12 @@ export const listAppPasswords = async (
 /** An app password, for one who may make one, refused as the reference refuses one past the most a group holds: here, none. */
 export const createAppPassword = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<never> => {
   const lxm = `${INTERNAL}.createAppPassword`;
 
-  checkInput(lxm, body);
-
   const me = await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   const { did } = await groupAt(asking.env, String(text(body, "group")));
   const { issues } = await standing(asking, did, me);
 
@@ -94,12 +95,12 @@ export const createAppPassword = async (
 /** Revokes one of the group's app passwords: there is none by any name. */
 export const revokeAppPassword = async (
   asking: Asking,
-  body: unknown
+  sent: Sent
 ): Promise<never> => {
   const lxm = `${INTERNAL}.revokeAppPassword`;
 
-  checkInput(lxm, body);
   await signedIn(asking, lxm);
+  const body = checked(lxm, sent);
   await groupAt(asking.env, String(text(body, "group")));
 
   throw new XrpcError(400, "NotFound", "no app password by that name");
@@ -118,13 +119,13 @@ export const getAccountMove = async (
 export const accountMove = async (
   asking: Asking,
   lxm: `${typeof INTERNAL}.${"startAccountMove" | "finishAccountMove" | "cancelAccountMove"}`,
-  body: unknown
+  sent?: Sent
 ): Promise<never> => {
-  if (body !== undefined) {
-    checkInput(lxm, body);
-  }
-
   await signedIn(asking, lxm);
+
+  if (sent !== undefined) {
+    checked(lxm, sent);
+  }
 
   throw new XrpcError(
     400,

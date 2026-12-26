@@ -29,11 +29,11 @@ import {
   spaceHostAud,
   verifySpaceToken
 } from "@atcute/space/token";
-import { blobKey, type BlobRow } from "./blobs";
+import { blobKey, servedAs, type BlobRow } from "./blobs";
 import type { Config, Env } from "./config";
 import { signerDocument } from "./did-resolver";
 import type { GroupDO } from "./group-do";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { bySession } from "./migration";
 import { attestedClient } from "./oauth-clients";
 import { groupObject, hostObject } from "./objects";
@@ -182,26 +182,29 @@ const refused = (cause: unknown, status = 401, name?: string): unknown => {
 };
 
 /**
- * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked by `verifySpaceCredential`: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to; then for `audience` (the repo read, or the authority) and for `space`, here, as the host has always named those refusals. Its `jti`: whether it was revoked is the group's object's to say.
+ * The request's space credential (`Authorization: Atproto-Space-Credential <jwt>`), checked by `verifySpaceCredential`: issued by the space's authority, for a space, unexpired and signed by the authority's key, and the request signed with the key it is bound to. What it is for is `credentialFor`'s to ask, once what the request asks is read.
  */
 const credential = async (
   env: Env,
   headers: Headers,
-  config: Config,
-  space: string,
-  audience: string
-): Promise<{ jti: string }> => {
-  let verified: VerifiedSpaceCredential;
-
+  config: Config
+): Promise<VerifiedSpaceCredential> => {
   try {
-    verified = await verifySpaceCredential(headers, {
+    return await verifySpaceCredential(headers, {
       audience: null,
       getSigningKey: async (iss, fresh) => signingKey(env, config, iss, fresh)
     });
   } catch (cause) {
     throw refused(cause);
   }
+};
 
+/** The `jti` of a credential verified, once it is for `audience` (the repo read, or the authority) and for `space`, as the host has always named those refusals: whether it was revoked is the group's object's to say. */
+const credentialFor = (
+  verified: VerifiedSpaceCredential,
+  space: string,
+  audience: string
+): string => {
   if (verified.audience !== audience) {
     throw unauthorized(
       "BadSpaceAudience",
@@ -217,7 +220,7 @@ const credential = async (
     );
   }
 
-  return { jti: verified.jti };
+  return verified.jti;
 };
 
 /** The MAC of `profile` the request's `Accept-Signature` asks for: every read by a space credential that vouches for a record or a commit must ask for one; a session as the group may ask for none, as a PDS answers its account's own session. */
@@ -286,13 +289,18 @@ const asked = async (
   config: Config,
   headers: Headers,
   nsid: string,
-  params: Record<string, unknown>
-): Promise<{ space: string; group: string; reader: SpaceReader }> => {
-  const space = String(params["space"]);
-  const repo = String(params["repo"]);
-
+  sent: Sent<Record<string, unknown>>
+): Promise<{
+  space: string;
+  group: string;
+  reader: SpaceReader;
+  params: Record<string, unknown>;
+}> => {
   if (bySession(headers)) {
     const token = await acting(env, config, headers, "GET", `/xrpc/${nsid}`);
+    const params = sent();
+    const space = String(params["space"]);
+    const repo = String(params["repo"]);
     const at = spaceAt(space);
 
     if (repo !== token.group) {
@@ -317,18 +325,23 @@ const asked = async (
         kind: "session",
         member: token.grant.member,
         scope: token.grant.scope
-      }
+      },
+      params
     };
   }
 
-  const { jti } = await credential(env, headers, config, space, repo);
+  const verified = await credential(env, headers, config);
+  const params = sent();
+  const space = String(params["space"]);
+  const repo = String(params["repo"]);
+  const jti = credentialFor(verified, space, repo);
   const found = await hostObject(env).find(repo);
 
   if (found?.did !== repo) {
     throw new XrpcError(400, "RepoNotFound", `no repo ${repo} here`);
   }
 
-  return { space, group: repo, reader: { kind: "credential", jti } };
+  return { space, group: repo, reader: { kind: "credential", jti }, params };
 };
 
 /** `reader`'s credential: `getRepo`, `listBlobs` and `getBlob` by a session are `ownSpaceRead`'s, which `app.ts` routes them to, so a session here is a mistake of the host's. */
@@ -350,14 +363,14 @@ export const spaceRead = async (
   config: Config,
   headers: Headers,
   nsid: string,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<Response> => {
-  const { space, group, reader } = await asked(
+  const { space, group, reader, params } = await asked(
     env,
     config,
     headers,
     nsid,
-    params
+    sent
   );
   const object = groupObject(env, group);
   const text = (name: string): string | undefined =>
@@ -474,7 +487,7 @@ export const spaceRead = async (
       return privately(
         new Response(file.body, {
           headers: {
-            "content-type": held.mimeType,
+            "content-type": servedAs(held.mimeType),
             "content-length": String(held.size),
             "content-disposition": `attachment; filename="${held.cid}"`,
             "x-content-type-options": "nosniff",
@@ -512,6 +525,7 @@ export const listWriters = async (
   headers: Headers,
   params: URLSearchParams
 ): Promise<unknown> => {
+  const verified = await credential(env, headers, config);
   const space = param(params, "space");
   const at = spaceAt(space);
 
@@ -519,7 +533,7 @@ export const listWriters = async (
     throw invalid(`not a space: ${space}`);
   }
 
-  const { jti } = await credential(env, headers, config, space, at.authority);
+  const jti = credentialFor(verified, space, at.authority);
 
   if ((await hostObject(env).find(at.authority))?.did !== at.authority) {
     throw new XrpcError(400, "SpaceNotFound", "space not found");
@@ -542,7 +556,7 @@ export const notifyCredentialsRevoked = async (
   env: Env,
   config: Config,
   authorization: string | undefined,
-  body: unknown
+  sent: Sent
 ): Promise<Record<string, never>> => {
   const lxm = "com.atproto.space.notifyCredentialsRevoked";
   // The audience is the repo hosted here, asked after the issuer, as the reference PDS asks it.
@@ -558,9 +572,7 @@ export const notifyCredentialsRevoked = async (
       return undefined;
     }
   });
-
-  checkInput(lxm, body);
-
+  const body = checked(lxm, sent);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const input = body as { space: string; credentials: string[] };
   const at = spaceAt(input.space);
@@ -606,12 +618,10 @@ const DELEGATION_AT_MOST_S = 3600;
 export const authorizeSpaceSync = async (
   env: Env,
   config: Config,
-  body: unknown
+  sent: Sent
 ): Promise<unknown> => {
-  const lxm = "com.atproto.space.authorizeSpaceSync";
-
-  checkInput(lxm, body);
-
+  // Anyone may ask: what they are is in what they send.
+  const body = checked("com.atproto.space.authorizeSpaceSync", sent);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its lexicon has checked it
   const input = body as {
     space: string;
@@ -753,7 +763,7 @@ export const getSpace = async (
   env: Env,
   config: Config,
   headers: Headers,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<unknown> => {
   const token = await acting(
     env,
@@ -762,6 +772,7 @@ export const getSpace = async (
     "GET",
     "/xrpc/com.atproto.space.getSpace"
   );
+  const params = sent();
   const space = String(params["space"]);
   const at = spaceAt(space);
 

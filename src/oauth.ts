@@ -19,6 +19,7 @@ import {
   authenticateClient,
   clientOf,
   OAuthError,
+  redirectsOf,
   registered,
   type Client
 } from "./oauth-clients";
@@ -178,7 +179,7 @@ const clientAndKey = async (
 }> => {
   const clientId = need(form, "client_id");
   const proof = await proofOf(config, headers, path, now);
-  const client = await clientOf(clientId);
+  const client = await clientOf(clientId, config.publicUrl);
   const { auth, spend } = await authenticateClient(
     client,
     form,
@@ -220,15 +221,11 @@ export const par = async (
       );
     }
 
-    const uris = Array.isArray(client.metadata["redirect_uris"])
-      ? client.metadata["redirect_uris"].filter(
-          (uri): uri is string => typeof uri === "string"
-        )
-      : [];
+    const uris = redirectsOf(client.metadata);
     const redirect =
       form.get("redirect_uri") ?? (uris.length === 1 ? uris[0] : undefined);
 
-    if (redirect === undefined || !registered(uris, redirect)) {
+    if (redirect === undefined || !registered(client, redirect)) {
       throw invalidRequest("redirect_uri is not one the client registered");
     }
 

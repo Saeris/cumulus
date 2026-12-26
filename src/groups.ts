@@ -16,7 +16,7 @@ import {
   isReserved,
   ownHandle
 } from "./handles";
-import { checkInput } from "./lexicons";
+import { checked, type Sent } from "./lexicons";
 import { groupObject, hostObject } from "./objects";
 import { genesis, publish, tombstone } from "./plc";
 import { answered } from "./xrpc";
@@ -151,9 +151,9 @@ export const deleteGroup = async (
 export const checkAddress = async (
   env: Env,
   config: Config,
-  params: Record<string, unknown>
+  sent: Sent<Record<string, unknown>>
 ): Promise<{ address: string; available: boolean }> => {
-  const address = String(params["address"]).toLowerCase();
+  const address = String(sent()["address"]).toLowerCase();
 
   if (config.singleGroup && address !== hostHandle(config.publicUrl)) {
     throw invalid(
@@ -181,11 +181,10 @@ export const createGroup = async (
   env: Env,
   config: Config,
   signedIn: (lxm: string) => Promise<string>,
-  body: unknown
+  sent: Sent
 ): Promise<{ did: string; meta: string; members: string }> => {
-  checkInput(CREATE_GROUP, body);
-
   const founder = await signedIn(CREATE_GROUP);
+  const body = checked(CREATE_GROUP, sent);
 
   await refuseUnlessFounder(env, config, founder);
 
