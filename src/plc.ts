@@ -200,14 +200,54 @@ export const operationAfter = async (
   return operation;
 };
 
+/** How many rotation keys the directory's server takes of an operation (`MAX_ROTATION_ENTRIES`, did-method-plc's `constraints.ts`), as `validateIncomingOp` holds one to: twice the five the did:plc spec names. */
+const ROTATION_KEYS_AT_MOST = 10;
+
 /**
- * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with whichever of this host's rotation keys the last operation lists, which it must for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep: a rotation key named by neither is gone. Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
+ * `change`, asked of a DID whose last operation says `was`, with the rotation keys others hold to it kept where it moves: if the operation would name another PDS than `here` and other rotation keys, each key listed now that is none of this host's and that `change` doesn't name goes ahead of those it does, in the order they rank now. The credentials a new host recommends name its own rotation key alone, and a migration tool passes them on as they are, so its stewards would lose their keys to the group by moving it, with nobody told. One that stays here is as asked, which is how a key is taken off. Refused as `InvalidRequest` if that makes more than the directory takes, as which to leave out is not this host's to choose.
+ */
+const keepingOthers = (
+  was: NonNullable<Latest["says"]>,
+  keys: RotationKeys,
+  change: Change,
+  here: string
+): Change => {
+  const { rotationKeys: named, services = was.services } = change;
+  const pds: unknown =
+    typeof services === "object" && services !== null
+      ? Reflect.get(services, "atproto_pds")
+      : undefined;
+  const endpoint: unknown =
+    typeof pds === "object" && pds !== null
+      ? Reflect.get(pds, "endpoint")
+      : undefined;
+
+  if (named === undefined || endpoint === here) {
+    return change;
+  }
+
+  const kept = was.rotationKeys.filter(
+    (key) => listedKey(keys, [key]) === undefined && !named.includes(key)
+  );
+
+  if (kept.length > 0 && kept.length + named.length > ROTATION_KEYS_AT_MOST) {
+    throw invalid(
+      `the operation names ${String(named.length)} rotation keys, and ${String(kept.length)} more that others hold to the group are kept as it moves: the PLC directory takes ${String(ROTATION_KEYS_AT_MOST)} at most, so take some off before moving it`
+    );
+  }
+
+  return { ...change, rotationKeys: [...kept, ...named] };
+};
+
+/**
+ * The operation after `did`'s last, as a PDS's `signPlcOperation` makes one: what `change` names in place of what the last operation has, signed with whichever of this host's rotation keys the last operation lists, which it must for the directory to take it (`applicable`: an operation signed by a key it doesn't list never can be). Nothing is kept that `change` does not keep, a rotation key it doesn't name gone, but for the keys others hold to a DID that moves away from `here`, this host's address (`keepingOthers`). Refused as `InvalidRequest` if the DID is ended, or the operation would not be one the directory takes.
  */
 export const nextOperation = async (
   plcUrl: string,
   did: string,
   keys: RotationKeys,
-  change: Change
+  change: Change,
+  here: string
 ): Promise<{ operation: Operation; applicable: boolean }> => {
   const last = await latest(plcUrl, did);
   const was = last.says;
@@ -217,7 +257,12 @@ export const nextOperation = async (
   }
 
   return {
-    operation: await operationAfter(last.cid, was, keys, change),
+    operation: await operationAfter(
+      last.cid,
+      was,
+      keys,
+      keepingOthers(was, keys, change, here)
+    ),
     applicable: listedKey(keys, was.rotationKeys) !== undefined
   };
 };
@@ -227,9 +272,10 @@ export const updateOperation = async (
   plcUrl: string,
   did: string,
   keys: RotationKeys,
-  change: Change
+  change: Change,
+  here: string
 ): Promise<Operation> =>
-  (await nextOperation(plcUrl, did, keys, change)).operation;
+  (await nextOperation(plcUrl, did, keys, change, here)).operation;
 
 /** How long after an operation one signed by a key of higher priority may still displace it, as plc.directory has it. */
 const RECOVERY_MS = 72 * 60 * 60 * 1000;
