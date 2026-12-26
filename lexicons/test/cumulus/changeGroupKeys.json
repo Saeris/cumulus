@@ -1,0 +1,122 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.changeGroupKeys",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Give each group whose keys were made before a time new ones: a signing key and a KEM key, named in its DID document in place of those it has, and its repo's latest commit signed again. A page of groups at a time; asked again with the same time, it changes no group's keys twice. With check, nothing is changed, and how each group's keys stand is only said. Only the accounts the host names as its operators (HOST_ADMINS) may ask.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["before"],
+          "properties": {
+            "before": {
+              "type": "string",
+              "format": "datetime",
+              "description": "Change the keys made before this time, which is not to come. The same time at every call of one change."
+            },
+            "group": {
+              "type": "string",
+              "format": "did",
+              "description": "Only this group's. Every group's, a page at a time, without it."
+            },
+            "check": {
+              "type": "boolean",
+              "default": false,
+              "description": "Change nothing: only say how each group's keys stand."
+            },
+            "cursor": {
+              "type": "string",
+              "description": "From the last page: continues with the groups after it."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 25,
+              "default": 10
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": [
+            "groups",
+            "states",
+            "arriving",
+            "uncontrolled",
+            "failed"
+          ],
+          "properties": {
+            "groups": {
+              "type": "integer",
+              "description": "How many groups this page looked at."
+            },
+            "states": {
+              "type": "array",
+              "description": "How those groups' keys stand after this call, but for those in `failed`.",
+              "items": { "type": "ref", "ref": "#count" }
+            },
+            "arriving": {
+              "type": "array",
+              "description": "The groups on their way here from another host, whose keys were left alone.",
+              "items": { "type": "string", "format": "did" }
+            },
+            "uncontrolled": {
+              "type": "array",
+              "description": "The groups whose DID documents this host's rotation key can't change.",
+              "items": { "type": "string", "format": "did" }
+            },
+            "failed": {
+              "type": "array",
+              "description": "The groups whose keys could not be read or changed, which have the keys they had.",
+              "items": { "type": "ref", "ref": "#failure" }
+            },
+            "cursor": { "type": "string" }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is none of this host's operators."
+        },
+        {
+          "name": "GroupNotFound",
+          "description": "No group here has the DID asked for."
+        }
+      ]
+    },
+    "count": {
+      "type": "object",
+      "required": ["state", "groups"],
+      "properties": {
+        "state": {
+          "type": "string",
+          "knownValues": [
+            "current",
+            "old",
+            "astray",
+            "changing",
+            "arriving",
+            "elsewhere",
+            "ended",
+            "uncontrolled"
+          ]
+        },
+        "groups": { "type": "integer" }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["did", "message"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}

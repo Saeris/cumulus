@@ -76,6 +76,7 @@ import {
   submitPlcOperation
 } from "./migration";
 import { resolveHandle } from "./did-resolver";
+import { CHANGE_KEYS, changeGroupKeys } from "./change-keys";
 import { RESEAL, resealGroupKeys } from "./group-keys";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
@@ -890,9 +891,12 @@ const procedures: Readonly<Record<string, Method>> = {
   "org.atgrp.internal.restoreGroup": async (c, config) =>
     c.json(await restoreGroup(asking(c, config), await input(c))),
 
-  // This host's own, for its operators (`src/group-keys.ts`).
+  // This host's own, for its operators (`src/group-keys.ts`, `src/change-keys.ts`).
   [RESEAL]: async (c, config) =>
     c.json(await resealGroupKeys(asking(c, config), await input(c))),
+
+  [CHANGE_KEYS]: async (c, config) =>
+    c.json(await changeGroupKeys(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(

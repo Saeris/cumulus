@@ -33,13 +33,17 @@ import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import { Activity, type Act } from "./activity";
 import { misnamed } from "./archives";
+import type { KeysOutcome, KeysState } from "./change-keys";
 import { configFrom } from "./config";
 import { identityEvent } from "./events";
 import type { Founding } from "./founders";
 import { Preferences } from "./preferences";
 import { integer, text } from "./sql";
 import {
+  latest,
   nextOperation,
+  offer,
+  operationAfter,
   PLC_MS,
   submit,
   withdraw,
@@ -191,7 +195,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** How long an operation the host signed is good for before it withdraws it: a day, as long as an arrival here waits for its operation (`createAccount`'s session, from before the operation is signed), so no move this host could take in is cut short, and no longer, as nothing in the flow waits longer. */
 const SIGNED_FOR_MS = 24 * HOUR_MS;
 
-/** How long after the directory could not be reached a withdrawal is tried again. */
+/** How long after the directory could not be reached a withdrawal, or a change of keys sent, is tried again. */
 const WITHDRAW_RETRY_MS = 60_000;
 
 /** How many operations the directory could take the host signs for a group in an hour, a day and a week: a third of what plc.directory takes of a DID in each (10, 30 and 100), as each comes to one operation there (itself, or the one that withdraws it), leaving the rest to the group's other operations. */
@@ -577,10 +581,11 @@ export class GroupDO extends DurableObject<Env> {
     return done;
   }
 
-  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite or takedown to lapse. */
+  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, goes on with a change of keys the directory may have taken, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite or takedown to lapse. */
   override async alarm(): Promise<void> {
     await this.#lapseArrival(Date.now());
     await this.#withdrawDue(Date.now());
+    await this.#resumeKeyChange();
     await this.#sweepLapsed();
     await this.#deliver();
     await this.#dropFiles();
@@ -603,6 +608,193 @@ export class GroupDO extends DurableObject<Env> {
     change: boolean
   ): Promise<{ under: string[] } | { message: string }> {
     return this.#repo.storeKeys(change);
+  }
+
+  /**
+   * Gives the group new keys where those it has were made before `before`, or are not those its DID document names, and finishes a change begun already, or with `check` only says how its keys stand: each `KeysState`, or why they could not be read or changed. None of an account being made, or deleted. In the serial section, so no commit is made as its keys change.
+   */
+  async changeKeys(
+    before: number,
+    check: boolean
+  ): Promise<KeysOutcome | undefined> {
+    return check
+      ? this.#serially(async () => this.#keysNow(before, true))
+      : this.#committing(async () => this.#keysNow(before, false));
+  }
+
+  /** Goes on with a change of keys whose operation was sent and no answer heard: the directory may name them already, with the group signing under the ones before. */
+  async #resumeKeyChange(): Promise<void> {
+    await this.#serially(async () => {
+      if (this.#repo.keyChange()?.state === "sent") {
+        await this.#keysNow(0, false);
+      }
+    });
+  }
+
+  /** `changeKeys`'s answer. A change sent whose end the directory did not tell is `changing`, whatever failed, and the alarm set to ask again. */
+  async #keysNow(
+    before: number,
+    check: boolean
+  ): Promise<KeysOutcome | undefined> {
+    const did = this.#repo.account()?.did;
+    const arrival = this.#arrival();
+
+    if (did === undefined) {
+      return undefined;
+    }
+
+    // Its DID document may name this host with the keys made for it at any moment, as whoever moves it holds the operation that says so.
+    if (arrival !== undefined && arrival.state !== "submitted") {
+      return { state: "arriving" };
+    }
+
+    try {
+      return { state: await this.#changeKeys(did, before, check) };
+    } catch (cause) {
+      // oxlint-disable-next-line no-console -- said in the log, as the alarm has nobody else to tell
+      console.error(`changing ${did}'s keys failed`, cause);
+
+      if (this.#repo.keyChange()?.state === "sent") {
+        await this.#rearm(Date.now() + WITHDRAW_RETRY_MS);
+
+        return { state: "changing" };
+      }
+
+      return {
+        message: cause instanceof Error ? cause.message : String(cause)
+      };
+    }
+  }
+
+  /** One step of a change of `did`'s keys, as `KeyChangeState` has it, from what the directory says of it now, so that whatever stopped the one before, this one goes on from what became of it. */
+  async #changeKeys(
+    did: string,
+    before: number,
+    check: boolean
+  ): Promise<KeysState> {
+    const { plcUrl, publicUrl } = configFrom(this.env);
+    const rotation = await this.#rotationKey();
+    const last = await latest(plcUrl, did);
+    const says = last.says;
+    const change = this.#repo.keyChange();
+    const pending = change?.state === "done" ? undefined : change;
+    const names = (
+      document: typeof says,
+      { signing, kem }: { signing: string; kem: string }
+    ): boolean =>
+      document?.verificationMethods["atproto"] === signing &&
+      document.verificationMethods["atproto_kem"] === kem;
+
+    if (says?.services["atproto_pds"]?.endpoint !== publicUrl) {
+      // Not this host's to change any more, and what was sent was built on an operation that is not the last.
+      if (!check && change?.state === "sent") {
+        this.#repo.keysRefused();
+      }
+
+      return says === undefined ? "ended" : "elsewhere";
+    }
+
+    const controlled = says.rotationKeys.includes(
+      await rotation.exportPublicKey("did")
+    );
+
+    if (
+      !check &&
+      pending !== undefined &&
+      names(says, pending) &&
+      (await this.#opens())
+    ) {
+      await this.#takeKeys(last.prev);
+
+      return controlled ? "current" : "uncontrolled";
+    }
+
+    if (!controlled) {
+      if (!check && change?.state === "sent") {
+        this.#repo.keysRefused();
+      }
+
+      return "uncontrolled";
+    }
+
+    if (
+      pending === undefined &&
+      Date.parse(this.#repo.keysMadeAt()) >= before
+    ) {
+      if (names(says, await this.#repo.publicKeys())) {
+        return "current";
+      }
+
+      if (check) {
+        return "astray";
+      }
+    } else if (check) {
+      return pending === undefined ? "old" : "changing";
+    }
+
+    if (pending === undefined || !(await this.#opens())) {
+      await this.#repo.makeKeys();
+    }
+
+    const made = this.#repo.keyChange();
+
+    if (made === undefined) {
+      throw new Error(`${did}'s new keys were not kept`);
+    }
+
+    const operation = await operationAfter(last.cid, says, rotation, {
+      verificationMethods: {
+        ...says.verificationMethods,
+        atproto: made.signing,
+        atproto_kem: made.kem
+      }
+    });
+
+    // Kept before it goes, as the directory may take it whether or not its answer comes back.
+    if (made.state === "made") {
+      this.#repo.sendingKeys();
+    }
+
+    const refused = await offer(plcUrl, did, operation);
+
+    if (refused !== undefined) {
+      // A failure of the directory's own says nothing of whether it took it.
+      if (refused.status >= 500) {
+        throw new Error(refused.message);
+      }
+
+      // The same operation sent before, its answer lost, may be why this one was refused.
+      if (!names((await latest(plcUrl, did)).says, made)) {
+        this.#repo.keysRefused();
+
+        throw new Error(refused.message);
+      }
+    }
+
+    await this.#takeKeys(last.cid);
+
+    return "current";
+  }
+
+  /** Whether the keys a change made still open: not once the key-encryption key they were sealed under is gone. */
+  async #opens(): Promise<boolean> {
+    try {
+      await this.#repo.publicKeys("key_change");
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Makes the new keys the group's (`Repo.takeKeys`), the directory having taken the operation naming them, built on the one at `prev`: one handed out that was built on the same (`signPlcOperation`) can never be taken now, and is forgotten. */
+  async #takeKeys(prev: string | null): Promise<void> {
+    await this.#repo.takeKeys(this.#arrival() !== undefined, () => {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM plc_outstanding WHERE prev = ?",
+        prev
+      );
+    });
   }
 
   /** Makes `writes` to the group's repo as one commit: the write path the host's own methods use. */
@@ -2816,7 +3008,7 @@ export class GroupDO extends DurableObject<Env> {
       const { payload } = parseSpaceToken("credential", credential);
       const expiresAt = payload.exp * 1000;
 
-      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for an hour, and nothing would revoke it.
+      // Decided again in the step that issues it: the endpoint, which its owner may hold for seconds, and the signing were awaited, and the user may have been put out, or the space filled, meanwhile. A credential issued after that would read for ten minutes, and nothing would revoke it.
       decide(Date.now());
       this.#credentials.issued(
         space,
