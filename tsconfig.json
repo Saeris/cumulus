@@ -6,6 +6,7 @@
     "rootDir": ".",
     "types": ["@cloudflare/workers-types", "node"],
     "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true
+    "exactOptionalPropertyTypes": true,
+    "allowImportingTsExtensions": true
   }
 }

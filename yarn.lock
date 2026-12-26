@@ -3561,6 +3561,7 @@ __metadata:
     "@atproto/pds": "npm:^0.6.1"
     "@atproto/repo": "npm:^0.12.0"
     "@atproto/space": "npm:^0.1.0"
+    "@bomb.sh/router": "npm:0.8.0"
     "@cloudflare/workers-types": "npm:^5.20261119.1"
     "@getcirrus/oauth-provider": "npm:0.8.0"
     "@getcirrus/space-conformance": "npm:0.2.0"
@@ -3581,6 +3582,8 @@ __metadata:
   dependenciesMeta:
     better-sqlite3:
       built: true
+  bin:
+    cumulus: ./scripts/cumulus.ts
   languageName: unknown
   linkType: soft
 

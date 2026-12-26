@@ -132,7 +132,7 @@ const upset = async (did: string, how: Upset): Promise<void> => {
 const outstanding = async (did: string): Promise<unknown[]> =>
   sandbox.call("GROUP", did, "rows", "SELECT cid FROM plc_outstanding");
 
-/** Every group, as the script the runbook names asks, signed in at the operator's own PDS. */
+/** Every group, as the command the runbook names asks, signed in at the operator's own PDS. */
 const all = async (check: boolean): Promise<RotationReport> =>
   changeRotation(
     sandbox.url,
@@ -243,7 +243,7 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
     await sandbox?.dispose();
   });
 
-  it("is put in the place of the one before by the script the runbook names, which says when no group needs that any more, and changes none twice", async () => {
+  it("is put in the place of the one before by the command the runbook names, which says when no group needs that any more, and changes none twice", async () => {
     await under("before");
 
     const groups: Group[] = [];
