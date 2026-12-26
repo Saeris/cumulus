@@ -309,8 +309,13 @@ export class Repo {
 
   /**
    * The account's status made what its takedown and its switch say, as a PDS reads them (a takedown first, then switched off): `takendown`, `deactivated` or `active`, and an `#account` event saying so for the host to hand on when that changes it. Whether it did.
+   *
+   * Made active, its `#identity` and `#sync` follow in that order, as a PDS sequences them for an account switched on: whoever dropped what they knew of it while it was off reads its DID document again before they check the commit in `syncBlocks`, which declares the repo whole.
    */
-  #settle(account: { did: string; status: string }): boolean {
+  #settle(
+    account: { did: string; handle: string; status: string },
+    syncBlocks?: Uint8Array
+  ): boolean {
     const status =
       this.takedownRef() === undefined
         ? this.deactivatedAt() === undefined
@@ -322,13 +327,31 @@ export class Repo {
       return false;
     }
 
+    const time = new Date().toISOString();
+
     this.#sql.exec("UPDATE account SET status = ?", status);
+
+    if (status !== "active") {
+      this.queue([accountEvent(account.did, time, status)]);
+
+      return true;
+    }
+
+    const head = this.head();
+
+    if (head === undefined || syncBlocks === undefined) {
+      throw new Error(`${account.did} would be on with no repo to declare`);
+    }
+
     this.queue([
-      accountEvent(
-        account.did,
-        new Date().toISOString(),
-        status === "active" ? undefined : status
-      )
+      accountEvent(account.did, time),
+      identityEvent(account.did, account.handle, time),
+      syncEvent({
+        did: account.did,
+        rev: head.rev,
+        blocks: toBytes(syncBlocks),
+        time
+      })
     ]);
 
     return true;
@@ -346,25 +369,43 @@ export class Repo {
   }
 
   /**
-   * Takes the account down, `ref` saying by what, or lifts its takedown with none, as a PDS's operator does: its status, and an `#account` event saying so for the host to hand on, as a PDS tells the network of an account's takedown. Lifting it leaves an account switched off as it was. Whether its status changed; a takedown applied again keeps its new reference.
+   * Takes the account down, `ref` saying by what, as a PDS's operator does: its status, and an `#account` event saying so for the host to hand on, as a PDS tells the network of an account's takedown. Whether its status changed; a takedown applied again keeps its new reference.
    */
-  takedown(ref: string | undefined): boolean {
+  takedown(ref: string): boolean {
     const account = this.#here();
 
-    this.#sql.exec("UPDATE account SET takedown_ref = ?", ref ?? null);
+    this.#sql.exec("UPDATE account SET takedown_ref = ?", ref);
 
     return this.#settle(account);
   }
 
-  /**
-   * Switches the account off (`deactivated`), or on again with `at` undefined, as `deactivateAccount` and `activateAccount` ask of a PDS: its status, and an `#account` event saying so when that changes it. A takedown is kept apart: switching on an account taken down leaves it taken down. Whether its status changed.
-   */
-  deactivate(at: string | undefined): boolean {
+  /** Lifts the account's takedown, given its repo's `syncBlocks`: its status and the events saying so, as `#settle` has them. An account switched off is left so. Whether its status changed. */
+  restore(syncBlocks: Uint8Array): boolean {
     const account = this.#here();
 
-    this.#sql.exec("UPDATE account SET deactivated_at = ?", at ?? null);
+    this.#sql.exec("UPDATE account SET takedown_ref = NULL");
+
+    return this.#settle(account, syncBlocks);
+  }
+
+  /**
+   * Switches the account off (`deactivated`), as `deactivateAccount` asks of a PDS: its status, and an `#account` event saying so when that changes it. A takedown is kept apart. Whether its status changed.
+   */
+  deactivate(at: string): boolean {
+    const account = this.#here();
+
+    this.#sql.exec("UPDATE account SET deactivated_at = ?", at);
 
     return this.#settle(account);
+  }
+
+  /** Switches the account on, as `activateAccount` asks of a PDS, be it one switched off here or one arrived from another host, given its repo's `syncBlocks`: its status and the events saying so, as `#settle` has them. An account taken down is left so. Whether its status changed. */
+  activate(syncBlocks: Uint8Array): boolean {
+    const account = this.#here();
+
+    this.#sql.exec("UPDATE account SET deactivated_at = NULL");
+
+    return this.#settle(account, syncBlocks);
   }
 
   head(): Head | undefined {
@@ -575,34 +616,10 @@ export class Repo {
     this.#kem = undefined;
   }
 
-  /**
-   * Switches on an account that arrived from another host, once its repo is imported, as a PDS switches on an account whose identity names it now: active, then its `#account`, `#identity` and `#sync` events, in that order as a PDS sequences them, the last declaring the imported repo whole from its commit, for readers to start it over from. Run in the transaction that ends its arrival.
-   */
-  activateArrived(syncBlocks: Uint8Array): void {
-    const account = this.#here();
-    const head = this.head();
-
-    if (head === undefined) {
-      throw invalid("the group's repo has not been imported yet");
-    }
-
-    this.deactivate(undefined);
-
-    const time = new Date().toISOString();
-
-    this.queue([
-      identityEvent(account.did, account.handle, time),
-      syncEvent({
-        did: account.did,
-        rev: head.rev,
-        blocks: toBytes(syncBlocks),
-        time
-      })
-    ]);
-  }
-
   /** The CAR a `#sync` of the repo as it is carries: its commit, alone. */
   async syncBlocks(): Promise<Uint8Array<ArrayBuffer>> {
+    this.#here();
+
     const head = this.head();
 
     if (head === undefined) {

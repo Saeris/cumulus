@@ -1128,6 +1128,15 @@ describe('the section "Moderation"', () => {
         did: outcast.did,
         active: true
       });
+      // Then who it is and its repo whole, for a relay that dropped what it knew of it meanwhile.
+      await expect(again.next()).resolves.toMatchObject({
+        header: { t: "#identity" },
+        body: { did: outcast.did, handle: outcast.handle }
+      });
+      await expect(again.next()).resolves.toMatchObject({
+        header: { t: "#sync" },
+        body: { did: outcast.did }
+      });
     } finally {
       again.close();
     }
