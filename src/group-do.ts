@@ -827,23 +827,28 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Takes the group down, `ref` saying by what, or puts it back with none, as `com.atproto.admin.updateSubjectStatus` asks of a PDS: its status changed and the `#account` event saying so handed to the host. Taken down, every grant that acts as it ends, as a PDS ends a taken-down account's sessions, and what the grants bought of its spaces ends with them. Its takedown as it is then.
+   * Takes the group down, `ref` saying by what, or puts it back with none, as `com.atproto.admin.updateSubjectStatus` asks of a PDS: its status changed and the events saying so handed to the host. Taken down, every grant that acts as it ends, as a PDS ends a taken-down account's sessions, and what the grants bought of its spaces ends with them. Its takedown as it is then.
    */
   async takedown(
     ref: string | undefined
   ): Promise<Answer<{ applied: boolean; ref?: string }>> {
-    return this.#changing(() => {
-      this.ctx.storage.transactionSync(() => {
-        this.#repo.takedown(ref);
+    return this.#changing(async () => {
+      if (ref === undefined) {
+        const blocks = await this.#repo.syncBlocks();
 
-        if (ref !== undefined) {
+        this.ctx.storage.transactionSync(() => {
+          this.#repo.restore(blocks);
+          // Put back, whoever's label lapsed while it was off is back in its spaces.
+          this.#group.holdTakenDown();
+        });
+      } else {
+        this.ctx.storage.transactionSync(() => {
+          this.#repo.takedown(ref);
           this.#grants.revokeAll();
           this.#endGrantReads();
-        }
-
-        // Put back, whoever's label lapsed while it was off is back in its spaces.
-        this.#group.holdTakenDown();
-      });
+          this.#group.holdTakenDown();
+        });
+      }
 
       return this.#takedownNow();
     });
@@ -1733,7 +1738,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Switches the group on again, for `member`, whose roles grant `account:status?action=manage` now, as `com.atproto.server.activateAccount` asks of a PDS: only while its DID document names this host as it holds the group, so two hosts never both act for it, and never while it is taken down. Its status and the `#account` event saying so.
+   * Switches the group on again, for `member`, whose roles grant `account:status?action=manage` now, as `com.atproto.server.activateAccount` asks of a PDS: only while its DID document names this host as it holds the group, so two hosts never both act for it, and never while it is taken down. Its status and the events saying so.
    */
   async activate(member: string): Promise<Answer<undefined>> {
     return this.#changing(async () => {
@@ -1755,8 +1760,10 @@ export class GroupDO extends DurableObject<Env> {
         );
       }
 
+      const blocks = await this.#repo.syncBlocks();
+
       this.ctx.storage.transactionSync(() => {
-        this.#repo.deactivate(undefined);
+        this.#repo.activate(blocks);
         this.#group.holdTakenDown();
       });
       // Switched on here again, the move is over: what was signed for it is withdrawn.
@@ -2485,7 +2492,7 @@ export class GroupDO extends DurableObject<Env> {
       this.#mayTakeIn(founding);
 
       this.ctx.storage.transactionSync(() => {
-        this.#repo.activateArrived(blocks);
+        this.#repo.activate(blocks);
         this.#group.settleArrival();
         this.#group.holdTakenDown();
         this.ctx.storage.sql.exec("DELETE FROM arrival");

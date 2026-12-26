@@ -1,6 +1,9 @@
 /**
  * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
 import { decode, decodeFirst } from "@atcute/cbor";
 import {
@@ -467,6 +470,59 @@ export const subscribe = async (
 
       return frames.length === 0;
     },
+    close() {
+      socket.close();
+    }
+  };
+};
+
+/** A port nothing listens on, for a sandbox's host whose firehose a test reads itself. */
+export const freePort = async (): Promise<number> => {
+  const probe = createServer().listen(0, "127.0.0.1");
+
+  await once(probe, "listening");
+
+  const { port } = probe.address() as AddressInfo;
+
+  await new Promise((resolve) => {
+    probe.close(resolve);
+  });
+
+  return port;
+};
+
+/** A firehose event of one repo's: its kind and body. */
+export interface Sequenced {
+  readonly t?: string | undefined;
+  readonly body: Record<string, unknown>;
+}
+
+/** Each frame of the firehose of the host at `port` about `did`, read from now as a relay reads it, at the host's own port: `seen` grows as they come. */
+export const firehoseAt = async (
+  port: number,
+  did: string
+): Promise<{ seen: Sequenced[]; close: () => void }> => {
+  const seen: Sequenced[] = [];
+  const socket = new WebSocket(
+    `ws://127.0.0.1:${String(port)}/xrpc/com.atproto.sync.subscribeRepos`
+  );
+
+  socket.binaryType = "arraybuffer";
+  socket.addEventListener("message", ({ data }) => {
+    const [header, rest] = decodeFirst(new Uint8Array(data as ArrayBuffer));
+    const body = decode(rest) as Record<string, unknown>;
+
+    if (body["did"] === did || body["repo"] === did) {
+      seen.push({ t: (header as { t?: string }).t, body });
+    }
+  });
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, { once: true });
+    socket.addEventListener("error", reject, { once: true });
+  });
+
+  return {
+    seen,
     close() {
       socket.close();
     }

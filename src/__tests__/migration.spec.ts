@@ -1,6 +1,13 @@
 import { verifySigWithDidKey } from "@atcute/crypto";
+import { fromBytes, type Bytes } from "@atcute/cbor";
 import { fromBase64Url } from "@atcute/multibase";
 import { encodeUtf8 } from "@atcute/uint8array";
+import {
+  def as shapes,
+  MemoryBlockstore,
+  readCarWithRoot,
+  verifyCommitSig
+} from "@atproto/repo";
 import { readRepoStar, readSpaceMetaStar } from "@atproto/space";
 import type { Account } from "@saeris/terrarium";
 import * as TID from "@atcute/tid";
@@ -751,14 +758,67 @@ describe("a group leaving this host by the standard account migration flow", () 
     expect(valueOf.bind(undefined, await activate())).toThrow(
       `${lamp.did} has been taken down`
     );
-    ok("the takedown lifted", await takedown(false));
-    await expect(repoStatus(lamp.did)).resolves.toMatchObject({
-      active: false,
-      status: "deactivated"
-    });
 
-    // The takedown ended its sessions, as a PDS ends a taken-down account's: its stewards switch it on as one would, here by the group's object itself.
-    expect(valueOf(await activate())).toBeUndefined();
+    const again = await subscribe(sandbox);
+
+    try {
+      ok("the takedown lifted", await takedown(false));
+      await expect(repoStatus(lamp.did)).resolves.toMatchObject({
+        active: false,
+        status: "deactivated"
+      });
+      // The takedown ended its sessions, as a PDS ends a taken-down account's: its stewards switch it on as one would, here by the group's object itself.
+      expect(valueOf(await activate())).toBeUndefined();
+
+      const frames = [
+        await again.next(),
+        await again.next(),
+        await again.next(),
+        await again.next()
+      ];
+
+      // Put back but still off, it says only that: whoever reads it is told who it is and what its repo holds once it is on, its identity first, so what checks the commit is its DID document as it is now, whatever a relay kept of it from before.
+      expect(frames.map(({ header, body }) => [header.t, body])).toEqual([
+        [
+          "#account",
+          expect.objectContaining({ did: lamp.did, status: "deactivated" })
+        ],
+        ["#account", expect.objectContaining({ did: lamp.did, active: true })],
+        [
+          "#identity",
+          expect.objectContaining({ did: lamp.did, handle: lamp.handle })
+        ],
+        ["#sync", expect.objectContaining({ did: lamp.did })]
+      ]);
+
+      // Its commit is the repo's latest, signed by the key the directory names, as a relay checks it.
+      const { body } = frames[3]!;
+      const { root, blocks } = await readCarWithRoot(
+        fromBytes(body["blocks"] as Bytes)
+      );
+      const commit = await new MemoryBlockstore(blocks).readObj(
+        root,
+        shapes.commit
+      );
+      const { verificationMethods } = (await plcData(lamp.did)) as {
+        verificationMethods: Record<string, string>;
+      };
+
+      await expect(
+        (
+          await query(sandbox, "com.atproto.sync.getLatestCommit", {
+            did: lamp.did
+          })
+        ).json()
+      ).resolves.toEqual({ cid: root.toString(), rev: body["rev"] });
+      expect(commit).toMatchObject({ did: lamp.did, rev: body["rev"] });
+      await expect(
+        verifyCommitSig(commit, verificationMethods["atproto"]!)
+      ).resolves.toBe(true);
+    } finally {
+      again.close();
+    }
+
     await expect(repoStatus(lamp.did)).resolves.toMatchObject({
       active: true
     });

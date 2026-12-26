@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fromUint8Array } from "@atcute/car";
-import { decode, decodeFirst, encode } from "@atcute/cbor";
+import { decode, encode } from "@atcute/cbor";
 import * as CID from "@atcute/cid";
 import { P256PrivateKeyExportable } from "@atcute/crypto";
 import { concat, encodeUtf8 } from "@atcute/uint8array";
@@ -49,7 +49,13 @@ import {
   type Session
 } from "../moving";
 import { approve, groupSession } from "../oauth-app";
-import { terrariumHost, type HostReach } from "../sandbox";
+import {
+  firehoseAt,
+  freePort,
+  terrariumHost,
+  type HostReach,
+  type Sequenced
+} from "../sandbox";
 import { WORKER } from "../worker-host";
 import { claim } from "./claim";
 import {
@@ -115,21 +121,6 @@ const outputIssues = (nsid: string, body: unknown): string[] => {
     : (v.safeParse(schema, body).issues ?? []).map(
         (issue) => `${v.getDotPath(issue) ?? ""}: ${issue.message}`
       );
-};
-
-/** A port nothing listens on, for a host whose firehose this file reads itself. */
-const freePort = async (): Promise<number> => {
-  const probe = createServer().listen(0, "127.0.0.1");
-
-  await once(probe, "listening");
-
-  const { port } = probe.address() as AddressInfo;
-
-  await new Promise((resolve) => {
-    probe.close(resolve);
-  });
-
-  return port;
 };
 
 let terrarium: Terrarium;
@@ -225,32 +216,11 @@ const postsOf = async (
 /** The handle the group moving halfway asks for at the new host. */
 const halfHandle = (): string => `half${fresh.handleDomain}`;
 
-/** Each frame of a host's firehose about `did`, read from now as a relay reads it, at the host's own port. */
-const firehoseOf = async (
-  name: string,
-  did: string
-): Promise<{ t?: string | undefined; body: Record<string, unknown> }[]> => {
-  const seen: { t?: string | undefined; body: Record<string, unknown> }[] = [];
-  const socket = new WebSocket(
-    `ws://127.0.0.1:${String(ports[name])}/xrpc/com.atproto.sync.subscribeRepos`
-  );
+/** Each frame of a host's firehose about `did`, read from now, until this file's sandbox closes. */
+const firehoseOf = async (name: string, did: string): Promise<Sequenced[]> => {
+  const { seen, close } = await firehoseAt(ports[name]!, did);
 
-  socket.binaryType = "arraybuffer";
-  socket.addEventListener("message", ({ data }) => {
-    const [header, rest] = decodeFirst(new Uint8Array(data as ArrayBuffer));
-    const body = decode(rest) as Record<string, unknown>;
-
-    if (body["did"] === did || body["repo"] === did) {
-      seen.push({ t: (header as { t?: string }).t, body });
-    }
-  });
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve, { once: true });
-    socket.addEventListener("error", reject, { once: true });
-  });
-  closing.push(() => {
-    socket.close();
-  });
+  closing.push(close);
 
   return seen;
 };
