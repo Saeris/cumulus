@@ -641,12 +641,14 @@ export class GroupDO extends DurableObject<Env> {
     before: number,
     check: boolean
   ): Promise<KeysOutcome | undefined> {
-    const did = this.#repo.account()?.did;
+    const account = this.#repo.account();
     const arrival = this.#arrival();
 
-    if (did === undefined) {
+    if (account === undefined) {
       return undefined;
     }
+
+    const { did, status } = account;
 
     // Its DID document may name this host with the keys made for it at any moment, as whoever moves it holds the operation that says so.
     if (arrival !== undefined && arrival.state !== "submitted") {
@@ -654,7 +656,9 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     try {
-      return { state: await this.#changeKeys(did, before, check) };
+      const state = await this.#changeKeys(did, before, check);
+
+      return state === "elsewhere" ? { state, status } : { state };
     } catch (cause) {
       // oxlint-disable-next-line no-console -- said in the log, as the alarm has nobody else to tell
       console.error(`changing ${did}'s keys failed`, cause);
@@ -812,10 +816,10 @@ export class GroupDO extends DurableObject<Env> {
     check: boolean
   ): Promise<RotationOutcome | undefined> {
     return this.#serially(async () => {
-      const did = this.#repo.account()?.did;
+      const account = this.#repo.account();
       const arrival = this.#arrival();
 
-      if (did === undefined) {
+      if (account === undefined) {
         return undefined;
       }
 
@@ -824,7 +828,7 @@ export class GroupDO extends DurableObject<Env> {
       }
 
       try {
-        const now = await this.#changeRotationKey(did, check);
+        const now = await this.#changeRotationKey(account, check);
 
         // Its key is changed, and it needs the one before all the same: the session that brings it may have been given out under that, and there is no other to finish with.
         return arrival !== undefined && now.state === "current"
@@ -839,7 +843,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   async #changeRotationKey(
-    did: string,
+    { did, status }: { readonly did: string; readonly status: string },
     check: boolean
   ): Promise<RotationStands> {
     const { plcUrl, publicUrl } = configFrom(this.env);
@@ -860,7 +864,7 @@ export class GroupDO extends DurableObject<Env> {
 
       return services["atproto_pds"]?.endpoint === publicUrl
         ? { state: "uncontrolled", rotationKeys: listed }
-        : { state: "elsewhere" };
+        : { state: "elsewhere", status };
     }
 
     if (check) {

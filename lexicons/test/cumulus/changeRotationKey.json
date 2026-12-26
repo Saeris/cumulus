@@ -37,6 +37,7 @@
             "groups",
             "states",
             "arriving",
+            "elsewhere",
             "uncontrolled",
             "failed"
           ],
@@ -62,6 +63,11 @@
               "type": "array",
               "description": "The groups on their way here from another host, which need the key before until they have arrived.",
               "items": { "type": "string", "format": "did" }
+            },
+            "elsewhere": {
+              "type": "array",
+              "description": "The groups whose DID documents name another host and list neither of this one's keys, moved there or taken: whether each was moved is its stewards' to say.",
+              "items": { "type": "ref", "ref": "#elsewhere" }
             },
             "uncontrolled": {
               "type": "array",
@@ -100,6 +106,18 @@
           ]
         },
         "groups": { "type": "integer" }
+      }
+    },
+    "elsewhere": {
+      "type": "object",
+      "required": ["did", "status"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "status": {
+          "type": "string",
+          "knownValues": ["active", "deactivated", "takendown"],
+          "description": "Its account's status on this host: active while this host still has it switched on, which it is until a move's last step."
+        }
       }
     },
     "uncontrolled": {
