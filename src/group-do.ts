@@ -1750,7 +1750,7 @@ export class GroupDO extends DurableObject<Env> {
         this.#group.mayChangeIdentity(member);
         this.#mayStillSign(now);
 
-        const { plcUrl } = configFrom(this.env);
+        const { plcUrl, publicUrl } = configFrom(this.env);
         const keys = await this.#rotationKeys();
         const before = this.#outstanding();
 
@@ -1780,7 +1780,8 @@ export class GroupDO extends DurableObject<Env> {
           plcUrl,
           did,
           keys,
-          change
+          change,
+          publicUrl
         );
 
         // One signed by a key the directory no longer lists can never be taken: nothing to withdraw, and nothing spent.
