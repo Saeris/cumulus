@@ -36,8 +36,10 @@ import {
   type RepoOp,
   type Unsequenced
 } from "../events";
+import type { KeyEncryption } from "../config";
 import { importKem, type Kem } from "../kem";
 import { checkRecord } from "../lexicons";
+import { open, seal, storing, under } from "../sealed-keys";
 import { invalid, XrpcError } from "../core/xrpc-error";
 import { writeCar } from "./car";
 import {
@@ -97,9 +99,15 @@ export interface NewAccount {
   readonly did: string;
   readonly handle: string;
   /** The raw K256 private key the group's commits are signed with. */
-  readonly signingKey: Uint8Array;
+  readonly signingKey: Uint8Array<ArrayBuffer>;
   /** The raw P-256 private key of its `atproto_kem` verification method. */
-  readonly kemKey: Uint8Array;
+  readonly kemKey: Uint8Array<ArrayBuffer>;
+}
+
+/** An account's keys as they are stored (`src/sealed-keys.ts`). */
+export interface StoredKeys {
+  readonly signing: Uint8Array;
+  readonly kem: Uint8Array;
 }
 
 /** A repo's current commit. */
@@ -216,17 +224,21 @@ export class Repo {
   readonly #sql: SqlStorage;
   readonly #transaction: <T>(run: () => T) => T;
   readonly #blobs: BlobKeeper;
+  readonly #keyEncryption: () => KeyEncryption;
   #key: Secp256k1PrivateKey | undefined;
   #kem: Kem | undefined;
 
+  /** `keyEncryption` answers the host's key-encryption keys, if it has any, which the account's keys are stored sealed under. */
   constructor(
     sql: SqlStorage,
     transaction: <T>(run: () => T) => T,
-    blobs: BlobKeeper
+    blobs: BlobKeeper,
+    keyEncryption: () => KeyEncryption
   ) {
     this.#sql = sql;
     this.#transaction = transaction;
     this.#blobs = blobs;
+    this.#keyEncryption = keyEncryption;
     sql.exec(SCHEMA);
   }
 
@@ -370,16 +382,84 @@ export class Repo {
         };
   }
 
-  /** The account's P-256 KEM key, raw: what a space's syncer agrees a secret with. */
-  kemKey(): Uint8Array<ArrayBuffer> {
-    const [row] = this.#sql.exec("SELECT kem_key FROM account").toArray();
+  /** `account`'s keys as they are to be stored: sealed, if the host has a key-encryption key. */
+  async sealed({
+    did,
+    signingKey,
+    kemKey
+  }: Omit<NewAccount, "handle">): Promise<StoredKeys> {
+    const keys = this.#keyEncryption();
 
-    return blob(row?.["kem_key"]);
+    return {
+      signing: await seal(keys, did, "signing", signingKey),
+      kem: await seal(keys, did, "kem", kemKey)
+    };
+  }
+
+  /**
+   * The account's keys, raw. Stored otherwise than the host's settings say now (sealed under the key-encryption key before, or not at all, or sealed where sealing is off), they are stored again as they say, unless `change` is false: both in one statement, and only in place of what was read, so stopped at any point they are stored one way or the other, never half, and are read the same either way.
+   */
+  async #keys(change = true): Promise<Omit<NewAccount, "handle">> {
+    const [row] = this.#sql
+      .exec("SELECT did, signing_key, kem_key FROM account")
+      .toArray();
+    const did = text(row?.["did"]);
+    const signing = blob(row?.["signing_key"]);
+    const kem = blob(row?.["kem_key"]);
+    const keys = this.#keyEncryption();
+    const now = await storing(keys);
+    const account = {
+      did,
+      signingKey: await open(keys, did, "signing", signing),
+      kemKey: await open(keys, did, "kem", kem)
+    };
+
+    if (change && (under(signing) !== now || under(kem) !== now)) {
+      const stored = await this.sealed(account);
+
+      this.#sql.exec(
+        "UPDATE account SET signing_key = ?, kem_key = ? WHERE signing_key = ? AND kem_key = ?",
+        stored.signing,
+        stored.kem,
+        signing,
+        kem
+      );
+    }
+
+    return account;
+  }
+
+  /** Reads the account's keys from what is stored, whatever this object remembers of them, and stores them again as the host's settings say now, if `change`: what each is under then (`src/sealed-keys.ts`), or why one can't be read, with nothing changed. None of an account deleted, or never made. */
+  async storeKeys(
+    change: boolean
+  ): Promise<{ under: string[] } | { message: string }> {
+    if (this.account() === undefined) {
+      return { under: [] };
+    }
+
+    try {
+      await this.#keys(change);
+
+      const [row] = this.#sql
+        .exec("SELECT signing_key, kem_key FROM account")
+        .toArray();
+
+      return {
+        under: [
+          under(blob(row?.["signing_key"])),
+          under(blob(row?.["kem_key"]))
+        ]
+      };
+    } catch (cause) {
+      return {
+        message: cause instanceof Error ? cause.message : String(cause)
+      };
+    }
   }
 
   /** The account's KEM key, imported once for as long as the account keeps it, to agree a MAC's secret with a syncer's key share (`src/kem.ts`). */
   async kem(): Promise<Kem> {
-    this.#kem ??= await importKem(this.kemKey());
+    this.#kem ??= await importKem((await this.#keys()).kemKey);
 
     return this.#kem;
   }
@@ -390,13 +470,9 @@ export class Repo {
   }
 
   async #signingKey(): Promise<Secp256k1PrivateKey> {
-    if (this.#key === undefined) {
-      const [row] = this.#sql.exec("SELECT signing_key FROM account").toArray();
-
-      this.#key = await Secp256k1PrivateKey.importRaw(
-        blob(row?.["signing_key"])
-      );
-    }
+    this.#key ??= await Secp256k1PrivateKey.importRaw(
+      (await this.#keys()).signingKey
+    );
 
     return this.#key;
   }
@@ -410,6 +486,7 @@ export class Repo {
     }
 
     const key = await Secp256k1PrivateKey.importRaw(account.signingKey);
+    const stored = await this.sealed(account);
     const empty = MSTNode.empty();
     const data = (await empty.cid()).$link;
     const emptyBytes = await empty.serialize();
@@ -443,8 +520,8 @@ export class Repo {
         "INSERT INTO account (id, did, handle, signing_key, kem_key, created_at) VALUES (1, ?, ?, ?, ?, ?)",
         account.did,
         account.handle,
-        account.signingKey,
-        account.kemKey,
+        stored.signing,
+        stored.kem,
         time
       );
       this.#sql.exec(
@@ -468,9 +545,9 @@ export class Repo {
   }
 
   /**
-   * Makes the account of a group arriving from another host, under the DID it has there: its own keys kept, switched off (`deactivated`) until it is switched on here, and no repo until one is imported (`importCar`). No event: what the network is told of it is for its switching on to say.
+   * Makes the account of a group arriving from another host, under the DID it has there: its own keys kept, `stored` as `sealed` has them, switched off (`deactivated`) until it is switched on here, and no repo until one is imported (`importCar`). No event: what the network is told of it is for its switching on to say.
    */
-  arrive(account: NewAccount): void {
+  arrive(account: NewAccount, stored: StoredKeys): void {
     if (this.owner() !== undefined) {
       throw new Error(`${account.did} is made here already`);
     }
@@ -481,8 +558,8 @@ export class Repo {
       "INSERT INTO account (id, did, handle, signing_key, kem_key, created_at, status, deactivated_at) VALUES (1, ?, ?, ?, ?, ?, 'deactivated', ?)",
       account.did,
       account.handle,
-      account.signingKey,
-      account.kemKey,
+      stored.signing,
+      stored.kem,
       time,
       time
     );

@@ -22,7 +22,8 @@ export const MAIN = "src/index.ts";
 /** The Worker entries the tests alone run, relative to the project. */
 const TEST_ENTRIES = [
   "src/__tests__/alarm-host.ts",
-  "src/__tests__/flaky-host.ts"
+  "src/__tests__/flaky-host.ts",
+  "src/__tests__/stored-keys-host.ts"
 ] as const;
 
 declare module "vitest" {

@@ -253,7 +253,8 @@ export class GroupDO extends DurableObject<Env> {
     this.#repo = new Repo(
       ctx.storage.sql,
       (run) => ctx.storage.transactionSync(run),
-      this.#blobs
+      this.#blobs,
+      () => configFrom(env).keyEncryption
     );
     this.#grants = new Grants(ctx.storage.sql);
     this.#credentials = new Credentials(ctx.storage.sql);
@@ -595,6 +596,13 @@ export class GroupDO extends DurableObject<Env> {
   /** Makes the group's account here: its keys, its empty repo, and its first events. */
   async create(account: NewAccount): Promise<Head> {
     return this.#committing(async () => this.#repo.create(account));
+  }
+
+  /** The group's keys stored as the host's settings say now, if `change`, or only read: what each is under, as `Repo.storeKeys` has it. */
+  async storeKeys(
+    change: boolean
+  ): Promise<{ under: string[] } | { message: string }> {
+    return this.#repo.storeKeys(change);
   }
 
   /** Makes `writes` to the group's repo as one commit: the write path the host's own methods use. */
@@ -1818,8 +1826,10 @@ export class GroupDO extends DurableObject<Env> {
             await this.#discardArrival(false);
           }
 
+          const keys = await this.#repo.sealed(asked.account);
+
           this.ctx.storage.transactionSync(() => {
-            this.#repo.arrive(asked.account);
+            this.#repo.arrive(asked.account, keys);
             this.ctx.storage.sql.exec(
               "INSERT INTO arrival (id, token_hash, lapses_at) VALUES (1, ?, ?)",
               asked.tokenHash,

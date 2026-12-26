@@ -91,7 +91,8 @@ const OPERATORS = [
   "org.atgrp.internal.createInviteCode",
   "org.atgrp.internal.disableInviteCode",
   "org.atgrp.internal.addFounder",
-  "org.atgrp.internal.removeFounder"
+  "org.atgrp.internal.removeFounder",
+  "test.cumulus.resealGroupKeys"
 ];
 
 const OPERATORS_ASK = [

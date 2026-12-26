@@ -146,6 +146,25 @@ describe("the host's config", () => {
       "no signing key",
       { SIGNING_KEY: "" },
       "SIGNING_KEY is a 32-byte private key as hex"
+    ],
+    // Not needed; but set to a mistake, it would store groups' keys in a way nobody asked for.
+    [
+      "a key-encryption key that isn't one",
+      { KEY_ENCRYPTION_KEY: "" },
+      "KEY_ENCRYPTION_KEY is a 32-byte key as hex"
+    ],
+    [
+      "a previous key-encryption key and no word of what to store keys under now",
+      { KEY_ENCRYPTION_KEY_PREVIOUS: KEY },
+      "KEY_ENCRYPTION_KEY doesn't say what to store them under now"
+    ],
+    [
+      "one key-encryption key as both",
+      {
+        KEY_ENCRYPTION_KEY: KEY,
+        KEY_ENCRYPTION_KEY_PREVIOUS: KEY.toUpperCase()
+      },
+      "KEY_ENCRYPTION_KEY and KEY_ENCRYPTION_KEY_PREVIOUS are the same key"
     ]
   ])("refuses to run with %s", (_why, over, message) => {
     expect(() => configFrom(env(over))).toThrow(message);

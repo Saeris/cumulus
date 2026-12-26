@@ -117,8 +117,11 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
-  /** The host started again holding one group or not (`singleGroup`), its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
-  restart(singleGroup: boolean): Promise<void>;
+  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys (its key-encryption keys), none unless given; its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` may no longer be where Miniflare listens. */
+  restart(
+    singleGroup: boolean,
+    secrets?: Readonly<Record<string, string>>
+  ): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -180,7 +183,8 @@ export const startSandbox = async ({
   const rotationHex = await rotation.exportPrivateKey("rawHex");
   const signingHex = await signing.exportPrivateKey("rawHex");
   const options = (
-    single: boolean
+    single: boolean,
+    secrets: Readonly<Record<string, string>> = {}
   ): ReturnType<typeof convertV4MiniflareOptions> =>
     convertV4MiniflareOptions({
       workers: [
@@ -210,7 +214,8 @@ export const startSandbox = async ({
                 .join(",")
             }),
             PLC_ROTATION_KEY: rotationHex,
-            SIGNING_KEY: signingHex
+            SIGNING_KEY: signingHex,
+            ...secrets
           },
           outboundService: async (request: WorkerRequest) => {
             const url = new URL(request.url);
@@ -293,9 +298,9 @@ export const startSandbox = async ({
 
       return JSON.parse(text, fromJson) as T;
     },
-    async restart(single) {
+    async restart(single, secrets) {
       // Miniflare keeps its objects' storage across new options, as a deploy keeps a Durable Object's.
-      await miniflare.setOptions(options(single));
+      await miniflare.setOptions(options(single, secrets));
       rpc = await miniflare.getWorker("rpc");
     },
     async dispose() {

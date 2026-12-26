@@ -313,6 +313,18 @@ export class HostDO extends DurableObject<Env> {
     return row === undefined ? undefined : registered(row);
   }
 
+  /** A page of every group with keys here, in DID order after `after`: those `list` lists, those arriving, and those being made. */
+  keyHolders(after: string, limit: number): string[] {
+    return this.#sql
+      .exec(
+        "SELECT did FROM grp WHERE did > ? AND status != 'deleted' ORDER BY did LIMIT ?",
+        after,
+        limit
+      )
+      .toArray()
+      .map((row) => text(row["did"]));
+  }
+
   /** A page of the groups here, in DID order after `cursor`. */
   list(cursor: string | undefined, limit: number): Registered[] {
     return this.#sql

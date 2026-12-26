@@ -1,0 +1,90 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.resealGroupKeys",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Store each group's private keys as this host's settings say now: sealed under KEY_ENCRYPTION_KEY, or unsealed where that is off. A page of groups at a time; asked again, it changes nothing already so. With check, nothing is changed, and each key is only opened, to say what it is under. Only the accounts the host names as its operators (HOST_ADMINS) may ask.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "check": {
+              "type": "boolean",
+              "default": false,
+              "description": "Change nothing: only say how each group's keys are stored, and whether they open."
+            },
+            "cursor": {
+              "type": "string",
+              "description": "From the last page: continues with the groups after it."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 25
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["storing", "groups", "stored", "failed"],
+          "properties": {
+            "storing": {
+              "type": "string",
+              "description": "What the host stores keys under now: the id of KEY_ENCRYPTION_KEY, or `unsealed`."
+            },
+            "previous": {
+              "type": "string",
+              "description": "The id of KEY_ENCRYPTION_KEY_PREVIOUS, where one is set."
+            },
+            "groups": {
+              "type": "integer",
+              "description": "How many groups this page looked at."
+            },
+            "stored": {
+              "type": "array",
+              "description": "What those groups' keys are stored under after this call.",
+              "items": { "type": "ref", "ref": "#stored" }
+            },
+            "failed": {
+              "type": "array",
+              "description": "The groups whose keys could not be read, left as they were.",
+              "items": { "type": "ref", "ref": "#failure" }
+            },
+            "cursor": { "type": "string" }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "Forbidden",
+          "description": "The caller is none of this host's operators."
+        }
+      ]
+    },
+    "stored": {
+      "type": "object",
+      "required": ["under", "groups"],
+      "properties": {
+        "under": {
+          "type": "string",
+          "description": "A key-encryption key's id, or `unsealed`."
+        },
+        "groups": { "type": "integer" }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["did", "message"],
+      "properties": {
+        "did": { "type": "string", "format": "did" },
+        "message": { "type": "string" }
+      }
+    }
+  }
+}
