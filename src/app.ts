@@ -76,7 +76,12 @@ import {
   submitPlcOperation
 } from "./migration";
 import { resolveHandle } from "./did-resolver";
-import { CHANGE_KEYS, changeGroupKeys } from "./change-keys";
+import {
+  CHANGE_KEYS,
+  CHANGE_ROTATION,
+  changeGroupKeys,
+  changeRotationKey
+} from "./change-keys";
 import { RESEAL, resealGroupKeys } from "./group-keys";
 import { hostHandle, hostName, isGroupAddress } from "./handles";
 import { image } from "./images";
@@ -897,6 +902,8 @@ const procedures: Readonly<Record<string, Method>> = {
 
   [CHANGE_KEYS]: async (c, config) =>
     c.json(await changeGroupKeys(asking(c, config), await input(c))),
+  [CHANGE_ROTATION]: async (c, config) =>
+    c.json(await changeRotationKey(asking(c, config), await input(c))),
 
   "org.atgrp.internal.getGroupAuth": async (c, config) =>
     c.json(

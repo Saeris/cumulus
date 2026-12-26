@@ -125,7 +125,7 @@ export const acting = async (
     );
   }
 
-  const group = await groupOfToken(config.rotationKey, token);
+  const group = await groupOfToken(config, token);
 
   if (group === undefined) {
     throw await refuseToken(

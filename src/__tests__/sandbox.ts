@@ -120,7 +120,7 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
-  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys (its key-encryption keys), none unless given; its keys, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` is then where Miniflare listens now. */
+  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys or in place of them (its key-encryption keys, another rotation key), none unless given; its keys otherwise, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` is then where Miniflare listens now. */
   restart(
     singleGroup: boolean,
     secrets?: Readonly<Record<string, string>>

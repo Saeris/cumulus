@@ -3,10 +3,9 @@
  */
 import {
   P256PrivateKeyExportable,
-  Secp256k1PrivateKey,
   Secp256k1PrivateKeyExportable
 } from "@atcute/crypto";
-import { fromBase16 } from "@atcute/multibase";
+import { rotationKeysOf } from "./rotation-keys";
 import type { Config, Env } from "./config";
 import { refuseUnlessFounder } from "./founders";
 import {
@@ -96,9 +95,7 @@ const createAccount = async (
       kemKey: await kem.exportPublicKey("did"),
       handle,
       pds: config.publicUrl,
-      rotationKey: await Secp256k1PrivateKey.importRaw(
-        fromBase16(config.rotationKey)
-      )
+      rotationKey: (await rotationKeysOf(config)).current.key
     });
 
     ({ did } = made);
@@ -137,11 +134,7 @@ export const deleteGroup = async (
   config: Config,
   did: string
 ): Promise<void> => {
-  await tombstone(
-    config.plcUrl,
-    did,
-    await Secp256k1PrivateKey.importRaw(fromBase16(config.rotationKey))
-  );
+  await tombstone(config.plcUrl, did, await rotationKeysOf(config));
   await groupObject(env, did).forget();
 };
 

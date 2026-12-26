@@ -5,6 +5,7 @@ import type { XrpcDefinition } from "@saeris/valicon";
 import { compileLexicons } from "@saeris/valicon";
 import * as v from "valibot";
 import changeGroupKeys from "../lexicons/test/cumulus/changeGroupKeys.json";
+import changeRotationKey from "../lexicons/test/cumulus/changeRotationKey.json";
 import resealGroupKeys from "../lexicons/test/cumulus/resealGroupKeys.json";
 import about from "../lexicons/org/atgrp/about.json";
 import cancelJoinRequest from "../lexicons/org/atgrp/cancelJoinRequest.json";
@@ -154,6 +155,7 @@ export const INPUT_AT_MOST = 2 * 1024 * 1024;
 
 const DOCS = [
   changeGroupKeys,
+  changeRotationKey,
   resealGroupKeys,
   redeemInviteCode,
   createInviteCode,

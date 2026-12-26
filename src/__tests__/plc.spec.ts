@@ -19,6 +19,7 @@ import {
   vi
 } from "vite-plus/test";
 import { genesis, publish, submit, tombstone, updateOperation } from "../plc";
+import type { RotationKeys } from "../rotation-keys";
 
 /**
  * A group's identity is its genesis operation: whoever signs it controls the DID, so it must be signed by the host's rotation key alone, name the group's own signing key (which its commits are checked against), its handle and this host as its PDS, and carry the KEM key a space's syncer needs. A directory refusing it must say so, as `AccountCreationFailed`, with the directory's own words, since nothing else explains why no group was made.
@@ -32,6 +33,14 @@ const make = async (): Promise<{
   rotation: await Secp256k1PrivateKeyExportable.createKeypair(),
   signing: await Secp256k1PrivateKeyExportable.createKeypair(),
   kem: await P256PrivateKeyExportable.createKeypair()
+});
+
+/** `current` as the host's rotation key, and the only one it has. */
+const held = async (
+  current: Secp256k1PrivateKeyExportable
+): Promise<RotationKeys> => ({
+  current: { did: await current.exportPublicKey("did"), key: current },
+  previous: undefined
 });
 
 describe("a group's genesis operation", () => {
@@ -206,7 +215,12 @@ describe("moving a group's DID to another host", () => {
         }
       }
     };
-    const operation = await updateOperation(PLC, did, keys.rotation, moved);
+    const operation = await updateOperation(
+      PLC,
+      did,
+      await held(keys.rotation),
+      moved
+    );
     const ours = await keys.rotation.exportPublicKey("did");
     const [genesisEntry] = await (
       await fetch(`${PLC}/${did}/log/audit`)
@@ -230,7 +244,7 @@ describe("moving a group's DID to another host", () => {
       submit(
         PLC,
         did,
-        await updateOperation(PLC, did, keys.rotation, {
+        await updateOperation(PLC, did, await held(keys.rotation), {
           alsoKnownAs: ["at://taken.groups.test"]
         })
       )
@@ -241,19 +255,51 @@ describe("moving a group's DID to another host", () => {
     });
   });
 
+  it("ends a DID that lists either of the host's rotation keys while they are changed, and none a steward holds a key to", async () => {
+    const steward = await Secp256k1PrivateKeyExportable.createKeypair();
+    const next = await make();
+    const ends = async (theirs: boolean): Promise<unknown> => {
+      const { did, keys } = await published();
+      const ours = await held(keys.rotation);
+
+      if (theirs) {
+        await submit(
+          PLC,
+          did,
+          await updateOperation(PLC, did, ours, {
+            rotationKeys: [
+              ours.current.did,
+              await steward.exportPublicKey("did")
+            ]
+          })
+        );
+      }
+
+      return tombstone(PLC, did, {
+        ...(await held(next.rotation)),
+        previous: ours.current
+      });
+    };
+
+    await expect(ends(false)).resolves.toBe(true);
+    await expect(ends(true)).resolves.toBe(false);
+  });
+
   it("refuses an operation no directory would take, and a DID that is ended", async () => {
     const { did, keys } = await published();
 
     // The input's verification methods and services are anything a caller sends: what isn't an operation's is refused here, not signed.
     await expect(
-      updateOperation(PLC, did, keys.rotation, {
+      updateOperation(PLC, did, await held(keys.rotation), {
         verificationMethods: { atproto: "not a key" }
       })
     ).rejects.toMatchObject({ status: 400, error: "InvalidRequest" });
 
-    await expect(tombstone(PLC, did, keys.rotation)).resolves.toBe(true);
+    await expect(tombstone(PLC, did, await held(keys.rotation))).resolves.toBe(
+      true
+    );
     await expect(
-      updateOperation(PLC, did, keys.rotation, {})
+      updateOperation(PLC, did, await held(keys.rotation), {})
     ).rejects.toMatchObject({
       status: 400,
       error: "InvalidRequest",

@@ -5,22 +5,28 @@
  *
  *     OPERATOR_PDS=https://pds.example OPERATOR=me.example OPERATOR_PASSWORD=… node scripts/change-keys.ts groups https://groups.example --before 2026-12-26T12:00:00Z [--group did:plc:…] [--check]
  *
- * Run by one of the host's operators (`HOST_ADMINS`), who signs in at their own PDS (an app password will do), which signs them service auth for the one method. It may be stopped and run again with the same `--before`: what is done stays done. It exits 1 unless every group's keys were made since, and are those its DID document names.
+ * `rotation` puts the host's rotation key (`PLC_ROTATION_KEY`) in the place of the one before it (`PLC_ROTATION_KEY_PREVIOUS`) in the DID document of every group that lists that still, or only says which list which (`--check`), page by page as well (`test.cumulus.changeRotationKey`):
+ *
+ *     OPERATOR_PDS=… OPERATOR=… OPERATOR_PASSWORD=… node scripts/change-keys.ts rotation https://groups.example [--check]
+ *
+ * Run by one of the host's operators (`HOST_ADMINS`), who signs in at their own PDS (an app password will do), which signs them service auth for the one method. Either may be stopped and run again, `groups` with the same `--before`: what is done stays done. It exits 1 unless it is done: every group's keys made since, and those its DID document names; or no group needing the rotation key before any more.
  */
 import { parseArgs } from "node:util";
 import type { Operator } from "./group-keys.ts";
 
 const CHANGE_KEYS = "test.cumulus.changeGroupKeys";
+const CHANGE_ROTATION = "test.cumulus.changeRotationKey";
 
 /** The states in which there is nothing left to do for a group: `src/change-keys.ts` says what each is. */
 const SETTLED: readonly string[] = ["current", "elsewhere", "ended"];
 
-/** A page, as the method answers it: its lexicon is `lexicons/test/cumulus/changeGroupKeys.json`. */
-interface Page {
+/** A page, as either method answers it, naming each group it can't change as `Uncontrolled`: their lexicons are in `lexicons/test/cumulus/`. */
+interface Page<Uncontrolled = string> {
   readonly groups: number;
   readonly states: ReadonlyArray<{ state: string; groups: number }>;
   readonly arriving: readonly string[];
-  readonly uncontrolled: readonly string[];
+  readonly elsewhere: ReadonlyArray<{ did: string; status: string }>;
+  readonly uncontrolled: readonly Uncontrolled[];
   readonly failed: ReadonlyArray<{ did: string; message: string }>;
   readonly cursor?: string;
 }
@@ -32,57 +38,108 @@ export interface Asked {
   readonly check: boolean;
 }
 
-/** Every page together: `done` when no group is left with keys from before. */
-export interface Report {
-  readonly before: string;
+/** Every page together: `done` when there is nothing left for this host to do for any group. That says nothing of those `elsewhere`: whether each was moved there or taken, only its stewards know. */
+interface Every<Uncontrolled> {
   readonly groups: number;
   readonly states: Readonly<Record<string, number>>;
   readonly arriving: readonly string[];
-  readonly uncontrolled: readonly string[];
+  readonly elsewhere: ReadonlyArray<{ did: string; status: string }>;
+  readonly uncontrolled: readonly Uncontrolled[];
   readonly failed: ReadonlyArray<{ did: string; message: string }>;
   readonly done: boolean;
 }
 
-/** Asks the method of every group, a page at a time by `ask`. */
-export const everyGroup = async (
-  ask: (input: Asked & { cursor?: string }) => Promise<Page>,
-  asked: Asked
-): Promise<Report> => {
-  const states: Record<string, number> = {};
-  const arriving: string[] = [];
-  const uncontrolled: string[] = [];
-  const failed: Array<{ did: string; message: string }> = [];
-  let groups = 0;
-  let page = await ask(asked);
+/** What became of the groups' own keys, those from before `before` changed. */
+export interface Report extends Every<string> {
+  readonly before: string;
+}
 
-  for (;;) {
-    groups += page.groups;
-    arriving.push(...page.arriving);
-    uncontrolled.push(...page.uncontrolled);
-    failed.push(...page.failed);
+/** The host's two rotation keys, as `did:key`s, and which each group's DID document lists. `others` are the groups that list one of the two and a key that is neither. Whose it is only their stewards know, so it says nothing of `done`. */
+interface Rotation {
+  readonly current: string;
+  readonly previous?: string;
+}
+interface Listing {
+  readonly did: string;
+  readonly rotationKeys: readonly string[];
+}
+interface Others {
+  readonly others: readonly Listing[];
+}
+export type RotationPage = Page<Listing> & Rotation & Others;
+export type RotationReport = Rotation & Every<Listing> & Others;
 
-    for (const { state, groups: count } of page.states) {
-      states[state] = (states[state] ?? 0) + count;
-    }
+/** Every page `ask` answers, each asked by the cursor of the one before. */
+const everyPage = async <P extends { readonly cursor?: string }>(
+  ask: (cursor?: string) => Promise<P>
+): Promise<P[]> => {
+  const pages = [await ask()];
 
-    if (page.cursor === undefined) {
-      break;
-    }
-
+  for (
+    let cursor = pages[0]?.cursor;
+    cursor !== undefined;
+    cursor = pages.at(-1)?.cursor
+  ) {
     // oxlint-disable-next-line eslint/no-await-in-loop -- each page after the one before, by its cursor
-    page = await ask({ ...asked, cursor: page.cursor });
+    pages.push(await ask(cursor));
+  }
+
+  return pages;
+};
+
+const together = <Uncontrolled>(
+  pages: ReadonlyArray<Page<Uncontrolled>>
+): Every<Uncontrolled> => {
+  const states: Record<string, number> = {};
+  const failed = pages.flatMap((page) => page.failed);
+
+  for (const { state, groups } of pages.flatMap((page) => page.states)) {
+    states[state] = (states[state] ?? 0) + groups;
   }
 
   return {
-    before: asked.before,
-    groups,
+    groups: pages.reduce((sum, { groups }) => sum + groups, 0),
     states,
-    arriving,
-    uncontrolled,
+    arriving: pages.flatMap((page) => page.arriving),
+    elsewhere: pages.flatMap((page) => page.elsewhere),
+    uncontrolled: pages.flatMap((page) => page.uncontrolled),
     failed,
     done:
       failed.length === 0 &&
       Object.keys(states).every((state) => SETTLED.includes(state))
+  };
+};
+
+/** Asks the method that changes groups' keys of every group, a page at a time by `ask`. */
+export const everyGroup = async (
+  ask: (input: Asked & { cursor?: string }) => Promise<Page>,
+  asked: Asked
+): Promise<Report> => ({
+  before: asked.before,
+  ...together(
+    await everyPage(async (cursor) =>
+      ask({ ...asked, ...(cursor !== undefined && { cursor }) })
+    )
+  )
+});
+
+/** Asks the method that changes the host's rotation key of every group, a page at a time by `ask`. */
+export const everyRotation = async (
+  ask: (input: { check: boolean; cursor?: string }) => Promise<RotationPage>,
+  check: boolean
+): Promise<RotationReport> => {
+  const pages = await everyPage(async (cursor) =>
+    ask({ check, ...(cursor !== undefined && { cursor }) })
+  );
+  const { current = "", previous } = pages.at(-1) ?? {};
+  const { done, ...every } = together(pages);
+
+  return {
+    current,
+    ...(previous !== undefined && { previous }),
+    ...every,
+    others: pages.flatMap((page) => page.others),
+    done
   };
 };
 
@@ -151,8 +208,23 @@ export const changeGroups = async (
   return everyGroup(async (input) => call<Page>(CHANGE_KEYS, input), asked);
 };
 
-const USAGE =
-  "usage: node scripts/change-keys.ts groups <host> --before <datetime> [--group <did>] [--check]";
+/** Changes the rotation key of `host` in its groups' DID documents, signed in as `operator`. */
+export const changeRotation = async (
+  host: string,
+  check: boolean,
+  operator: Operator,
+  fetcher: typeof fetch = fetch
+): Promise<RotationReport> => {
+  const call = await signedIn(host, operator, fetcher);
+
+  return everyRotation(
+    async (input) => call<RotationPage>(CHANGE_ROTATION, input),
+    check
+  );
+};
+
+const USAGE = `usage: node scripts/change-keys.ts groups <host> --before <datetime> [--group <did>] [--check]
+       node scripts/change-keys.ts rotation <host> [--check]`;
 
 /** What each kind of key's arguments run: its report, and whether it is done. */
 const COMMANDS: Readonly<
@@ -183,6 +255,22 @@ const COMMANDS: Readonly<
     }
 
     return changeGroups(host, { before, group, check }, operator);
+  },
+  async rotation(args, operator) {
+    const {
+      positionals: [host = "", ...rest],
+      values: { check = false }
+    } = parseArgs({
+      args: [...args],
+      allowPositionals: true,
+      options: { check: { type: "boolean" } }
+    });
+
+    if (!URL.canParse(host) || rest.length > 0) {
+      throw new Error(USAGE);
+    }
+
+    return changeRotation(host, check, operator);
   }
 };
 

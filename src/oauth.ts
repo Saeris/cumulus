@@ -459,7 +459,7 @@ export const token = async (
       form,
       grantType === "authorization_code" ? "code" : "refresh_token"
     );
-    const group = await groupOfToken(config.rotationKey, presented);
+    const group = await groupOfToken(config, presented);
 
     if (group === undefined) {
       throw new OAuthError(
@@ -533,9 +533,7 @@ export const revoke = async (
 
   const presented = form.get("token");
   const group =
-    presented === null
-      ? undefined
-      : await groupOfToken(config.rotationKey, presented);
+    presented === null ? undefined : await groupOfToken(config, presented);
 
   if (presented !== null && group !== undefined) {
     await groupObject(env, group).revokeToken(await sha256(presented));
