@@ -91,9 +91,13 @@ export type RotationState =
   | "ended"
   | "uncontrolled";
 
-/** How a group's DID document stands: its state, with what its account is here where that is `elsewhere`; or `uncontrolled`, naming this host as its PDS and neither of its keys, so this host can't change it, with the rotation keys it lists. */
+/** How a group's DID document stands: its state, with what its account is here where that is `elsewhere`; or `uncontrolled`, naming this host as its PDS and neither of its keys, so this host can't change it, with the rotation keys it lists. One that lists a key of this host's says them too, where any is another's. */
 export type RotationStands =
-  | { readonly state: Exclude<RotationState, "elsewhere" | "uncontrolled"> }
+  | {
+      readonly state: "previous" | "current";
+      readonly rotationKeys?: readonly string[];
+    }
+  | { readonly state: "arriving" | "ended" }
   | Elsewhere
   | {
       readonly state: "uncontrolled";
@@ -103,7 +107,13 @@ export type RotationStands =
 /** What became of one group's: how it stands now, or why it could not be read or changed. */
 export type RotationOutcome = RotationStands | { readonly message: string };
 
-/** What a page found: the host's two keys, as `did:key`s, and how its groups' DID documents stand after it. */
+/** A group and the rotation keys its DID document lists, as `did:key`s, the highest rank first. */
+export interface Listing {
+  readonly did: string;
+  readonly rotationKeys: readonly string[];
+}
+
+/** What a page found: the host's two keys, as `did:key`s, and how its groups' DID documents stand after it. `others` are the groups that list one of the two and a key that is neither: a steward's, or a stranger's, which this host can't tell apart. */
 export interface RotationChanged {
   readonly current: string;
   readonly previous?: string;
@@ -114,10 +124,8 @@ export interface RotationChanged {
   }>;
   readonly arriving: readonly string[];
   readonly elsewhere: readonly Moved[];
-  readonly uncontrolled: ReadonlyArray<{
-    readonly did: string;
-    readonly rotationKeys: readonly string[];
-  }>;
+  readonly uncontrolled: readonly Listing[];
+  readonly others: readonly Listing[];
   readonly failed: ReadonlyArray<{
     readonly did: string;
     readonly message: string;
@@ -274,6 +282,12 @@ export const changeRotationKey = async (
     elsewhere: moved(stand),
     uncontrolled: stand.flatMap(({ did, is }) =>
       is.state === "uncontrolled"
+        ? [{ did, rotationKeys: is.rotationKeys }]
+        : []
+    ),
+    others: stand.flatMap(({ did, is }) =>
+      (is.state === "current" || is.state === "previous") &&
+      is.rotationKeys !== undefined
         ? [{ did, rotationKeys: is.rotationKeys }]
         : []
     ),

@@ -8,7 +8,7 @@ import {
 import { verifyRepoCar } from "@atproto/repo";
 import type { Account } from "@saeris/terrarium";
 import { chromium, type Browser } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { changeRotation, type RotationReport } from "../../scripts/change-keys";
 import type { RotationOutcome } from "../change-keys";
 import { asGroup } from "./as-group";
@@ -45,8 +45,11 @@ import { WORKER } from "./worker-host";
 const ENTRY = "src/__tests__/stored-keys-host.ts";
 const CHANGE = "test.cumulus.changeRotationKey";
 
+const HOUR_MS = 60 * 60 * 1000;
+
 interface Logged {
   readonly cid: string;
+  readonly createdAt: string;
   readonly nullified: boolean;
   readonly operation: UnsignedOperation;
 }
@@ -257,6 +260,7 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
       arriving: [],
       elsewhere: [],
       uncontrolled: [],
+      others: [],
       failed: [],
       done: true
     });
@@ -291,6 +295,7 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
       await expect(all(check)).resolves.toMatchObject({
         ...both,
         states: { current: 3 },
+        others: [],
         done: true
       });
     }
@@ -357,7 +362,7 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
     await works(did);
   });
 
-  it("keeps every steward's key, and its rank before or after the host's, though the DID has as many as it may", async () => {
+  it("keeps every steward's key, and its rank before or after the host's, though the DID has as many as it may, and names the group with them all", async () => {
     await under("before");
 
     const { did } = await makeGroup(sandbox, "alice", "elder");
@@ -379,30 +384,63 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
       )
     ).resolves.toBe(200);
     await under("changing");
-    await expect(change(did)).resolves.toEqual({ state: "current" });
-    await expect(lists(did)).resolves.toEqual([
-      first,
-      newDid,
-      second,
-      third,
-      fourth
-    ]);
 
-    // The first ranks before the host, so what the host signed is still theirs to undo; and undone, it is the host's to do again.
-    const [, theirs] = await audit(did);
+    const was = [first, oldDid, second, third, fourth];
+    const is = [first, newDid, second, third, fourth];
+    const named = async (check: boolean): Promise<unknown> => {
+      const { others } = await all(check);
+
+      return others.filter((group) => group.did === did);
+    };
+
+    // Whoever got the host's key out could have put one of their own there, and the change keeps it as it keeps a steward's: so an operator is shown them all, and where each ranks.
+    await expect(named(true)).resolves.toEqual([{ did, rotationKeys: was }]);
+    await expect(change(did)).resolves.toEqual({
+      state: "current",
+      rotationKeys: is
+    });
+    await expect(lists(did)).resolves.toEqual(is);
+
+    // The groups before it list the one before still: changed, every group is done, though this one is named.
+    const report = await all(false);
+
+    expect(report.others).toContainEqual({ did, rotationKeys: is });
+    expect(report).toMatchObject({ failed: [], done: true });
+
+    // The first ranks before the host, so what the host signed is theirs to undo for 72 hours, which puts the one before back in force: the host needs it until then. Those after it can't.
+    const [, theirs, changed] = await audit(did);
+    const undone = await after(theirs!, {}, stewards[0]!);
 
     await expect(
-      post(did, await after(theirs!, {}, stewards[0]!))
-    ).resolves.toBe(200);
-    await expect(change(did, true)).resolves.toEqual({ state: "previous" });
-    await expect(change(did)).resolves.toEqual({ state: "current" });
-    await expect(lists(did)).resolves.toEqual([
-      first,
-      newDid,
-      second,
-      third,
-      fourth
-    ]);
+      post(did, await after(theirs!, {}, stewards[1]!))
+    ).resolves.not.toBe(200);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      vi.setSystemTime(Date.parse(changed!.createdAt) + 72 * HOUR_MS + 1000);
+      await expect(post(did, undone)).resolves.not.toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await expect(post(did, undone)).resolves.toBe(200);
+
+    await expect(change(did, true)).resolves.toEqual({
+      state: "previous",
+      rotationKeys: was
+    });
+    await expect(all(true)).resolves.toMatchObject({
+      states: { previous: 1 },
+      done: false
+    });
+
+    // And it is the host's to do again.
+    await expect(change(did)).resolves.toEqual({
+      state: "current",
+      rotationKeys: is
+    });
+    await expect(lists(did)).resolves.toEqual(is);
     await works(did);
   });
 
@@ -548,7 +586,10 @@ describe("another rotation key for the host", { timeout: 120_000 }, () => {
 
     await expect(outstanding(did)).resolves.toHaveLength(1);
     await under("changing");
-    await expect(change(did)).resolves.toEqual({ state: "current" });
+    await expect(change(did)).resolves.toEqual({
+      state: "current",
+      rotationKeys: [newDid, steward]
+    });
     await expect(outstanding(did)).resolves.toEqual([]);
     await expect(post(did, stale)).resolves.not.toBe(200);
     // They ask for another, and it is signed at once.

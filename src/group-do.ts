@@ -810,7 +810,7 @@ export class GroupDO extends DurableObject<Env> {
   }
 
   /**
-   * Puts the host's rotation key in the place of the one before it in the group's DID document, where that is listed still, or with `check` only says which it lists: each `RotationState`, or why the directory could not be asked or refused. None of an account being made, or deleted. Nothing of it is kept here, as the directory's last operation says how far it is; and nothing is told the network, as a DID document names no rotation keys. In the serial section, as every operation this host signs for the group is.
+   * Puts the host's rotation key in the place of the one before it in the group's DID document, where that is listed still, or with `check` only says which it lists: each `RotationState`, with every key it lists where one is another's, or why the directory could not be asked or refused. None of an account being made, or deleted. Nothing of it is kept here, as the directory's last operation says how far it is; and nothing is told the network, as a DID document names no rotation keys. In the serial section, as every operation this host signs for the group is.
    */
   async changeRotationKey(
     check: boolean
@@ -856,10 +856,18 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     const { rotationKeys: listed, services } = says;
+    // Another's key is a steward's or a stranger's, and only the group's stewards can say which.
+    const stands = (
+      state: "previous" | "current",
+      rotationKeys: readonly string[]
+    ): RotationStands =>
+      rotationKeys.every((key) => key === current.did || key === previous?.did)
+        ? { state }
+        : { state, rotationKeys };
 
     if (previous === undefined || !listed.includes(previous.did)) {
       if (listed.includes(current.did)) {
-        return { state: "current" };
+        return stands("current", listed);
       }
 
       return services["atproto_pds"]?.endpoint === publicUrl
@@ -868,7 +876,7 @@ export class GroupDO extends DurableObject<Env> {
     }
 
     if (check) {
-      return { state: "previous" };
+      return stands("previous", listed);
     }
 
     // In its place, so whoever else holds a key to the DID ranks before or after this host as they did; and never beside it, as one that got out would keep its power.
@@ -885,6 +893,8 @@ export class GroupDO extends DurableObject<Env> {
         cause instanceof Error ? cause.message : String(cause)
     );
 
+    let { rotationKeys } = operation;
+
     if (refused !== undefined) {
       // Taken all the same, if its answer was lost.
       const { says: now } = await latest(plcUrl, did);
@@ -895,11 +905,13 @@ export class GroupDO extends DurableObject<Env> {
       ) {
         throw new Error(refused);
       }
+
+      ({ rotationKeys } = now);
     }
 
     this.#outrun(cid);
 
-    return { state: "current" };
+    return stands("current", rotationKeys);
   }
 
   /** Makes `writes` to the group's repo as one commit: the write path the host's own methods use. */
