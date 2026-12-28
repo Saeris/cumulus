@@ -521,7 +521,8 @@ describe("the package, in a project of an operator's own", () => {
           commit: null,
           build: stamp,
           did: `did:web:${HOST}`,
-          signingKey: sandbox.signingKey
+          signingKey: sandbox.signingKey,
+          storage: STORAGE
         });
         // In both kinds of object.
         expect(
