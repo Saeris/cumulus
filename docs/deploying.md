@@ -4,7 +4,7 @@ How to put Cumulus on Cloudflare for one group of your own, named by the host's 
 
 > [!WARNING]
 >
-> Nobody has done this yet. The settings below have been through `wrangler deploy --dry-run` and `wrangler dev`, where the host starts and answers for itself, and what a group does on it is tested in a sandbox. A deploy, the real PLC directory and real PDSes have not been tried.
+> Nobody has done this yet. The settings below have been through `cf deploy --dry-run` and `cf dev`, where the host starts and answers for itself, and what a group does on it is tested in a sandbox. A deploy, the real PLC directory and real PDSes have not been tried.
 
 ## What can't be undone
 
@@ -34,14 +34,16 @@ yarn install
 git rev-parse HEAD
 ```
 
-**2. Write the settings.** Copy the example and fill in the four places that name something: the Worker (`name`), its address (`routes` and `PUBLIC_URL`, the same name in both), the first admin (`GROUP_FOUNDERS`) and the bucket (`bucket_name`). Git ignores the copy.
+**2. Write the settings.** The Worker is described in `cloudflare.config.ts`, which you leave as it is; what is yours goes in a file beside it. Copy the example and fill in the four places that name something: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at) and the first admin (`GROUP_FOUNDERS`). Git ignores the copy.
 
 ```bash
-cp wrangler.single-group.example.jsonc wrangler.deploy.jsonc
-yarn wrangler deploy --config wrangler.deploy.jsonc --dry-run
+cp cumulus.deployment.example.ts cumulus.deployment.ts
+yarn cf deploy --dry-run
 ```
 
-_To check:_ the dry run lists `GROUP`, `HOST`, `BLOBS` and your variables, and sends nothing. Every `wrangler` command from here on needs `--config wrangler.deploy.jsonc`: without it, it reads `wrangler.jsonc`, which has none of these settings, and would act on another Worker.
+_To check:_ the dry run lists `GROUP`, `HOST`, `BLOBS` and your variables, and sends nothing. If your variables aren't there, the file isn't named `cumulus.deployment.ts` or isn't beside `cloudflare.config.ts`: a deploy would then make another Worker, called `cumulus`, with none of these settings. The dry run doesn't list the address: that is `domains` in what it built, `.cloudflare/output/v1/workers/default/worker.config.json`.
+
+[`cf`](https://developers.cloudflare.com/cf/) is Cloudflare's command-line tool, which `yarn install` brought with the project. `cf deploy` and `cf dev` read your settings by themselves. The commands below that ask about the Worker once it is there take its name instead, which is `<name>` in them.
 
 **3. Make the keys, and keep a copy of them before going on.**
 
@@ -54,17 +56,19 @@ Put all three in your password manager now, each under its name, and read them b
 **4. Sign in to Cloudflare and make the bucket.**
 
 ```bash
-yarn wrangler login
-yarn wrangler whoami
-yarn wrangler r2 bucket create <bucket_name>
+yarn cf auth login
+yarn cf accounts list
+yarn cf r2 buckets create --name <bucket>
 ```
 
-_To check:_ `whoami` names the account the domain is in. If you have more than one, set `account_id` in `wrangler.deploy.jsonc`.
+A sign-in to Wrangler doesn't count: `cf` keeps its own.
+
+_To check:_ `accounts list` names the account the domain is in. If you have more than one, set `accountId` in `cumulus.deployment.ts` before you make the bucket.
 
 **5. Deploy, with the keys.** The host answers every request with an error until it has them, so they go with the first version.
 
 ```bash
-yarn wrangler deploy --config wrangler.deploy.jsonc --secrets-file cumulus.secrets.json
+yarn cf deploy --secrets-file cumulus.secrets.json
 rm cumulus.secrets.json
 ```
 
@@ -74,7 +78,7 @@ _To check_, once the certificate is made, which can take some minutes:
 curl https://group.example.com/xrpc/_health
 curl https://group.example.com/.well-known/did.json
 curl https://group.example.com/xrpc/com.atproto.server.describeServer
-yarn wrangler secret list --config wrangler.deploy.jsonc
+yarn cf workers secrets list --worker <name>
 ```
 
 `_health` gives a version. `did.json` has `did:web:` and your name as its `id`, and your address as each `serviceEndpoint`. `describeServer` gives the same `did`, with `inviteCodeRequired` true and no `availableUserDomains`. The secrets are listed by name. `https://group.example.com/.well-known/atproto-did` is `404` until there is a group. If anything here is wrong, put it right and deploy again: nothing is final yet.
@@ -96,9 +100,9 @@ The document's `alsoKnownAs` is `at://` and your name, and its `#atproto_pds` se
 
 ## What is logged
 
-As the example has it, the host logs its errors, which Cloudflare keeps for seven days at most, and no request. Say so in the settings and don't leave it out: Cloudflare turns logs on for a new Worker that says nothing of them, and its log of each request can hold the caller's IP address and headers. An error can name a group, a space or an account it happened to. The domain's own analytics are Cloudflare's, and are set for the zone.
+The host logs its errors, which Cloudflare keeps for seven days at most, and no request. `cloudflare.config.ts` says so for every deploy (`observability`), as Cloudflare turns logs on for a new Worker that says nothing of them, and its log of each request can hold the caller's IP address and headers. An error can name a group, a space or an account it happened to. The domain's own analytics are Cloudflare's, and are set for the zone.
 
-`yarn wrangler tail` shows requests as they come, addresses among them, to whoever runs it, and keeps none.
+`yarn cf observability tail --worker <name>` shows what is logged as it comes, so errors and no request. `cf` has no command that shows requests which aren't logged; Cloudflare's dashboard can, under the Worker's live logs, addresses among them, to whoever opens it.
 
 ## When it is down
 
@@ -108,11 +112,11 @@ Members keep their accounts and their own records, which are at their own PDSes.
 
 **What there is.** The group is one Durable Object, of class `GroupDO`, named by the group's DID; the host's registry is another, of class `HostDO`, named `host`; its files are in the R2 bucket. Cloudflare keeps 30 days of each object's past.
 
-**Taking a copy.** Cloudflare's [`cf` command](https://developers.cloudflare.com/durable-objects/observability/export-database/) (1.0 or later) downloads an object as a SQLite file, as it is or as it was at a time in those 30 days:
+**Taking a copy.** [`cf`](https://developers.cloudflare.com/durable-objects/observability/export-database/) downloads an object as a SQLite file, as it is or, with `--timestamp`, as it was at a time in those 30 days:
 
 ```bash
-cf durable-objects export --worker <name> --class GroupDO --name <the group's DID>
-cf durable-objects export --worker <name> --class HostDO --name host
+yarn cf durable-objects export --worker <name> --class GroupDO --name <the group's DID>
+yarn cf durable-objects export --worker <name> --class HostDO --name host
 ```
 
 Look at `incomplete` in what it answers. The file has everything in it: who is in the group, who asked, and what its moderators wrote; and its private keys, readable unless `KEY_ENCRYPTION_KEY` is set. Someone the group [forgets](./api.md#moderation) later is in it still, so delete copies when they have done their work. This hasn't been tried with this host.
@@ -123,13 +127,22 @@ Look at `incomplete` in what it answers. The file has everything in it: who is i
 
 ```bash
 git pull && yarn install
-yarn wrangler deploy --config wrangler.deploy.jsonc --dry-run
-yarn wrangler deploy --config wrangler.deploy.jsonc
+yarn cf deploy --dry-run
+yarn cf deploy
 ```
 
-Take a copy first, and compare `wrangler.single-group.example.jsonc` with your settings for what is new. Secrets stay as they are. Each object brings its own tables up to date when it next starts, in place; there is nothing to run. A new Durable Object class would come as another entry in `migrations`, which has to be copied to your settings, as it is and in its order.
+Take a copy first, and compare `cumulus.deployment.example.ts` with your settings for what is new. Secrets stay as they are. Each object brings its own tables up to date when it next starts, in place; there is nothing to run.
 
-**Going back** is `yarn wrangler rollback --config wrangler.deploy.jsonc`, or deploying the commit you noted. Tables stay as the newer version left them, so go back only over versions you know read the same ones, and never past a new entry in `migrations`, which Cloudflare refuses. [Keys](./keys.md#going-back-to-an-earlier-version) says what else to finish first.
+**Durable Object classes** are declared in `cloudflare.config.ts`, under `exports`, and come with the code: there is nothing to copy to your settings. Each deploy, Cloudflare compares the classes listed there with those it keeps objects for, and does what the difference says. A new entry makes a class. One renamed or deleted stays listed, marked `renamed` or `deleted`, until that is done, and `deleted` deletes every object of it with what it holds. So before you deploy, look at what an upgrade changes there: `git diff <the commit you noted> -- cloudflare.config.ts`. Only `cf deploy` makes such a change, not a version uploaded without deploying it. [Cloudflare's page on it](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) has the rest.
+
+**Going back** is deploying the commit you noted, or giving every request to a version Cloudflare still has. `cf` has no `rollback` of its own, as Wrangler does: find the version in the list of deployments, the latest first, and deploy it by its id.
+
+```bash
+yarn cf workers deployments list --worker <name>
+yarn cf workers deployments create --worker <name> --strategy percentage --versions '[{"version_id":"<the version's id>","percentage":100}]'
+```
+
+Tables stay as the newer version left them, so go back only over versions you know read the same ones, and never past a change to the Durable Object classes, to a version from before it, which Cloudflare refuses. [Keys](./keys.md#going-back-to-an-earlier-version) says what else to finish first.
 
 ## Changing keys
 
@@ -137,4 +150,4 @@ Take a copy first, and compare `wrangler.single-group.example.jsonc` with your s
 
 ## Ending it
 
-A group can't be deleted by request here yet. It can be switched off, by an app signed in as it (`com.atproto.server.deactivateAccount`), or taken down by an operator; either way it says so to the network and stops answering for its spaces, and what it holds stays. Only when nothing in it is wanted: `yarn wrangler delete --config wrangler.deploy.jsonc` deletes the Worker and the group with it, and the bucket is deleted by itself. Its DID stays in the directory, pointing at a host that is gone, unless you end it with a rotation key first.
+A group can't be deleted by request here yet. It can be switched off, by an app signed in as it (`com.atproto.server.deactivateAccount`), or taken down by an operator; either way it says so to the network and stops answering for its spaces, and what it holds stays. Only when nothing in it is wanted: `yarn cf workers delete <name>` deletes the Worker and the group with it, and the bucket, once it is empty, is deleted by itself (`yarn cf r2 buckets delete <bucket>`). Its DID stays in the directory, pointing at a host that is gone, unless you end it with a rotation key first.

@@ -66,7 +66,7 @@ It asks `test.cumulus.resealGroupKeys`, a page of groups to a call ([What the ho
 
 1. Have every request answered by a version of the Worker that seals (no gradual deployment under way), as one from before can't read a sealed key.
 2. Make a key, and keep a copy of it before going on: `openssl rand -hex 32`.
-3. Set it: `npx wrangler secret put KEY_ENCRYPTION_KEY`, which deploys the Worker again with it.
+3. Set it: `yarn cf workers secrets update KEY_ENCRYPTION_KEY --worker <name>`, as a `secret_text`. `<name>` is the Worker's, which is deployed again with it.
 4. `yarn cumulus group-keys store <host>`, then again with `--check` until it says `done`. Keep the id it gives as `storing` with the copy.
 
 Once this is done, go back to an earlier version only as [below](#going-back-to-an-earlier-version).
@@ -74,9 +74,9 @@ Once this is done, go back to an earlier version only as [below](#going-back-to-
 ## Changing the key
 
 1. Make a new key, and keep a copy of it, and the copy of the one in use.
-2. Set both **at once**: the one in use as `KEY_ENCRYPTION_KEY_PREVIOUS` and the new one as `KEY_ENCRYPTION_KEY`. `npx wrangler secret bulk <file>` takes both from a JSON file, which you then delete. Set one at a time, the previous one goes first; between the two the host refuses to start (it is told one key as both), and nothing stored is touched.
+2. Set both **at once**: the one in use as `KEY_ENCRYPTION_KEY_PREVIOUS` and the new one as `KEY_ENCRYPTION_KEY`. `yarn cf workers secrets bulk-edit --worker <name> --file <file>`, `<name>` being the Worker's, takes both from a JSON file, which you then delete: `{"secrets":{"KEY_ENCRYPTION_KEY_PREVIOUS":{"type":"secret_text","name":"KEY_ENCRYPTION_KEY_PREVIOUS","text":"<the one in use>"},"KEY_ENCRYPTION_KEY":{"type":"secret_text","name":"KEY_ENCRYPTION_KEY","text":"<the new one>"}}}`. Set one at a time, the previous one goes first; between the two the host refuses to start (it is told one key as both), and nothing stored is touched.
 3. `yarn cumulus group-keys store <host>`, then `--check`. Groups work throughout, whichever key theirs are under, and one made meanwhile is sealed under the new key.
-4. Only when `--check` says `done`, and `stored` names the new key's id alone: `npx wrangler secret delete KEY_ENCRYPTION_KEY_PREVIOUS`. Then `--check` once more.
+4. Only when `--check` says `done`, and `stored` names the new key's id alone: `yarn cf workers secrets delete KEY_ENCRYPTION_KEY_PREVIOUS --worker <name>`. Then `--check` once more.
 5. Keep the copy of the old key for 30 days more.
 
 ## Turning it off
@@ -186,7 +186,7 @@ By itself it reads nothing that is stored: not the groups' private keys, nor wha
 3. Make the new one, `openssl rand -hex 32`, and keep a copy of it somewhere that isn't Cloudflare, before it is set.
 4. If the key got out with the host's other secrets, those need changing too: [the key-encryption key](#changing-the-key), then [the groups' own keys](#giving-groups-new-keys), after this one.
 
-**Doing it.** Set both **at once**: the one in use as `PLC_ROTATION_KEY_PREVIOUS` and the new one as `PLC_ROTATION_KEY`. `npx wrangler secret bulk <file>` takes both from a JSON file, which you then delete. Set one at a time, the previous one goes first; between the two the host refuses to start (it is told one key as both), and nothing is changed. Then, signed in as for the commands above (`OPERATOR_PDS`, `OPERATOR` and `OPERATOR_PASSWORD`):
+**Doing it.** Set both **at once**: the one in use as `PLC_ROTATION_KEY_PREVIOUS` and the new one as `PLC_ROTATION_KEY`. `yarn cf workers secrets bulk-edit --worker <name> --file <file>`, `<name>` being the Worker's, takes both from a JSON file, which you then delete: `{"secrets":{"PLC_ROTATION_KEY_PREVIOUS":{"type":"secret_text","name":"PLC_ROTATION_KEY_PREVIOUS","text":"<the one in use>"},"PLC_ROTATION_KEY":{"type":"secret_text","name":"PLC_ROTATION_KEY","text":"<the new one>"}}}`. Set one at a time, the previous one goes first; between the two the host refuses to start (it is told one key as both), and nothing is changed. Then, signed in as for the commands above (`OPERATOR_PDS`, `OPERATOR` and `OPERATOR_PASSWORD`):
 
 ```bash
 yarn cumulus rotation-key change https://groups.example.com --check
@@ -243,7 +243,7 @@ It may be stopped at any point and run again: a group already changed is left al
 
 If the key got out, `done` does not mean that nobody took a group: see [Groups elsewhere](#groups-elsewhere). Nor does it mean that nobody can still: someone may have put a rotation key of their own in a group's document and left the rest as it was, which the change keeps, at its rank, as it keeps a steward's. So have every key of the groups in `others` confirmed by their stewards, at their own accounts and not through the group's: see [Others' rotation keys](#others-rotation-keys). And look for groups whose documents were given keys that aren't theirs: `yarn cumulus group-keys change <host> --before 2000-01-01T00:00:00Z --check` calls them `astray`, and [the same without `--check`](#giving-groups-new-keys) puts them right. It lists as `elsewhere` every group whose document names another host, whichever rotation keys it lists, where `rotation-key change` lists only those that list neither of the host's.
 
-**When to delete the previous one.** Only when `--check` says `done`, and says it again some minutes later, as a request begun before the new key was set may have made a group with the one before: `npx wrangler secret delete PLC_ROTATION_KEY_PREVIOUS`. Then `--check` once more.
+**When to delete the previous one.** Only when `--check` says `done`, and says it again some minutes later, as a request begun before the new key was set may have made a group with the one before: `yarn cf workers secrets delete PLC_ROTATION_KEY_PREVIOUS --worker <name>`. Then `--check` once more.
 
 Where any group in `others` lists a key above the host's, some minutes are too few: keep the previous secret until 72 hours after the last group was changed, then run `--check` again, and delete it only if that says `done`. Until then the holder of that key can undo the change, which puts the previous key back in force, whoever has a copy; the group then shows as `previous`, and only a host that still has the previous secret can change it again, from when another 72 hours count.
 
@@ -349,7 +349,7 @@ If it was the host's key that was stolen, putting the host's key back in the doc
 
 1. Note the key the document names now, the `publicKeyMultibase` in `https://groups.example.com/.well-known/did.json`.
 2. Make a new one, `openssl rand -hex 32`, and keep a copy of it.
-3. Set it: `npx wrangler secret put SIGNING_KEY`, which deploys the Worker again with it.
+3. Set it: `yarn cf workers secrets update SIGNING_KEY --worker <name>`, as a `secret_text`. `<name>` is the Worker's, which is deployed again with it.
 
 **How to know it is finished.** The document names another `publicKeyMultibase`, and is otherwise as it was. If it names the one noted, the version with the new secret isn't the one answering yet. If the host answers every request with an error, what was set is no key: the log says so.
 
