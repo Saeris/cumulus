@@ -213,6 +213,90 @@ describe("cf, as cumulus deploy runs it", () => {
     }
   }, 120_000);
 
+  it("leaves a deploy that went up while this one was asking after its own, as Cloudflare lists it: two pull requests merged close together are two builds, and the first must not undo the second", async () => {
+    await using checkout = await startCheckout();
+    await using cloudflare = await startCloudflare();
+    const root = checkout.path;
+    const secrets = join(root, "secrets.json");
+    const { publicKeys } = await newKeys(secrets);
+    const second = "the-second-push";
+
+    await writeFile(
+      join(root, "cumulus.deployment.ts"),
+      `export default ${JSON.stringify({
+        name: "maple",
+        accountId: "account",
+        bucket: "maple-blobs",
+        vars: { PUBLIC_URL: `https://${HOST}`, SINGLE_GROUP: "true" }
+      })};`
+    );
+    vi.stubEnv("CLOUDFLARE_API_BASE_URL", cloudflare.url);
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", TOKEN);
+    vi.stubEnv("CF_SEND_TELEMETRY", "false");
+
+    try {
+      const host: typeof fetch = async (input) => {
+        const { pathname } = new URL(new Request(input).url);
+        const said = answerAs(
+          cloudflare.uploads.at(-1),
+          pathname,
+          publicKeys.SIGNING_KEY
+        );
+
+        if (cloudflare.uploads.length < 2) {
+          return Response.json(said);
+        }
+
+        // The first time the host is asked after the later upload, the other build's is there already.
+        if (cloudflare.serving?.versions[0]?.version_id !== second) {
+          await fetch(
+            `${cloudflare.url}/accounts/account/workers/scripts/maple/deployments`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                versions: [{ version_id: second, percentage: 100 }]
+              })
+            }
+          );
+        }
+
+        return Response.json(
+          pathname.endsWith("_health")
+            ? { version: manifest.version, commit: null, build: "f".repeat(16) }
+            : said
+        );
+      };
+      const run = async (given: { secrets?: string }): Promise<DeployReport> =>
+        deploy(
+          {
+            deployment: undefined,
+            check: false,
+            waitMs: 500,
+            firstWaitMs: 500,
+            ...given
+          },
+          { root, cf: cfIn(root), fetcher: host, pollMs: 20 }
+        );
+
+      await expect(run({ secrets })).resolves.toMatchObject({
+        outcome: "deployed"
+      });
+      await expect(run({})).resolves.toMatchObject({
+        outcome: "failed",
+        done: false,
+        why: expect.stringMatching(
+          /^version the-second-push serves now, .*: another deploy went up meanwhile, and is left as it is$/u
+        )
+      });
+      expect(cloudflare.serving?.versions).toMatchObject([
+        { version_id: second }
+      ]);
+      expect(cloudflare.unknown).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 120_000);
+
   /**
    * docs/deploying-from-a-repository.md has a push deploy the host with `yarn cumulus deploy`, and all that tells a build of its success is how the command exits: one that ended `rolled-back` or `failed` and exited 0 would be a green build over a host that runs something else. And the token such a build has can read no zone and no DNS record, which a first deploy asks for.
    */

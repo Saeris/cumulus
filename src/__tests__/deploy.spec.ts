@@ -277,6 +277,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
   let faults: Error[] = [];
   /** Every request sent to the host. */
   let asked: string[] = [];
+  /** What happens elsewhere as `cf` is run with a command, before it answers. */
+  let meanwhile: ((said: string) => Promise<void>) | undefined;
 
   /** A file by itself, as a module is read once however it changes. */
   const write = async (contents: string, kind = "ts"): Promise<string> => {
@@ -318,7 +320,11 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       { deployment, check: false, waitMs: 400, firstWaitMs: 800, ...options },
       {
         root,
-        cf: cloudflare.cf,
+        cf: async (args, env) => {
+          await meanwhile?.(args.join(" "));
+
+          return cloudflare.cf(args, env);
+        },
         fetcher: async (input, init) => {
           const { url } = new Request(input);
 
@@ -398,6 +404,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
     cloudflare = new Cloudflare(root, sandbox);
     faults = [];
     asked = [];
+    meanwhile = undefined;
   });
 
   afterAll(async () => {
@@ -684,6 +691,117 @@ describe("deploying a host", { timeout: 60_000 }, () => {
 
       expect(report).toMatchObject({ outcome: "failed", done: false });
       expect(report.why).toContain("was put back, but");
+    });
+
+    describe("with another deploy at the same time", () => {
+      const theirs = "c".repeat(16);
+      /** Another deploy, of a build of its own, once `cf` has been asked `times` times what serves since this one's upload. */
+      const overtakeAfter = (times: number): void => {
+        let since = -1;
+
+        meanwhile = async (said) => {
+          if (said.startsWith("deploy --prebuilt")) {
+            since = 0;
+          } else if (
+            since >= 0 &&
+            said.startsWith("workers deployments list")
+          ) {
+            if (since === times) {
+              await cloudflare.put({ ...own.secrets, BUILD: theirs });
+            }
+
+            since += 1;
+          }
+        };
+      };
+
+      it.each([
+        ["while it is asked whether it runs", 1, ["uploading", "verifying"]],
+        [
+          "right before it would have gone back",
+          2,
+          ["uploading", "verifying", "returning"]
+        ]
+      ])(
+        "leaves one that went up %s as it is, though its own never answered: going back would undo a deploy that may have been said to be done",
+        async (_what, times, steps) => {
+          const before = await already();
+
+          cloudflare.broken = { SIGNING_KEY: "" };
+          overtakeAfter(times);
+
+          const report = await run();
+
+          expect(report).toMatchObject({
+            outcome: "failed",
+            first: false,
+            done: false,
+            why: `version version-3 serves now, which is neither this deploy's (version-2) nor the one before it (${before}): another deploy went up meanwhile, and is left as it is`
+          });
+          expect(
+            report.steps.map(({ step }) => step).slice(-steps.length)
+          ).toEqual(steps);
+          expect(cloudflare.serving).toEqual([
+            { version_id: "version-3", percentage: 100 }
+          ]);
+          expect(cloudflare.changes).toEqual([
+            `deploy --prebuilt --message ${MESSAGE} --no-provision`
+          ]);
+          await expect(health()).resolves.toMatchObject({ build: theirs });
+        }
+      );
+
+      it("says so of a first deploy as well: that the host didn't answer as this build would send someone looking for a fault there isn't", async () => {
+        cloudflare.broken = { SIGNING_KEY: "" };
+        overtakeAfter(1);
+
+        await expect(run({ secrets: own.file })).resolves.toMatchObject({
+          outcome: "failed",
+          first: true,
+          why: "version version-2 serves now, which is not this deploy's (version-1): another deploy went up meanwhile, and is left as it is"
+        });
+      });
+
+      it.each([
+        [
+          "couldn't say which version its own is",
+          () => failed("try again later")
+        ],
+        [
+          "named the one before as serving still",
+          (before: string) =>
+            answered({
+              deployments: [
+                { versions: [{ version_id: before, percentage: 100 }] }
+              ]
+            })
+        ]
+      ])(
+        "goes back all the same where Cloudflare %s: a host that doesn't answer isn't left so on a guess",
+        async (_what, answer) => {
+          const before = await already();
+          let uploaded = false;
+
+          cloudflare.broken = { SIGNING_KEY: "" };
+          meanwhile = async (said) => {
+            cloudflare.refuses.clear();
+
+            if (uploaded) {
+              cloudflare.refuses.set(
+                "workers deployments list",
+                answer(before)
+              );
+            }
+
+            uploaded = said.startsWith("deploy --prebuilt");
+          };
+
+          await expect(run()).resolves.toMatchObject({
+            outcome: "rolled-back"
+          });
+          expect(cloudflare.serving[0]?.version_id).toBe(before);
+        }
+      );
     });
 
     it("is refused in the middle of a gradual deployment, which leaves no one version to go back to", async () => {
