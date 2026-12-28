@@ -17,7 +17,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 **`GET /.well-known/atproto-did`**. Anyone. At a group's address, the group's DID; on a host that holds one group (`SINGLE_GROUP`), at the host's own name once it holds it, and not found before.
 
-**`GET /xrpc/_health`**. Anyone. `{ version, commit }`.
+**`GET /xrpc/_health`**. Anyone. `{ version, commit }`: the commit it was built from, with `-dirty` after it where the code was changed since, or `null` where the build had no git to ask.
 
 **`GET com.atproto.server.describeServer`, `com.atproto.identity.resolveHandle`**. Anyone. As a PDS answers them, for the groups here; and `resolveHandle`, to a person, for anyone's handle, which the host asks the handle's own server or DNS, as the reference does. `describeServer`'s `availableUserDomains` is `HANDLE_DOMAIN`, or none on a host that holds one group, whose handle is the host's own name, under no domain.
 

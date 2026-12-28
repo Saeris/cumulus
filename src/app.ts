@@ -235,7 +235,8 @@ const paged = <T extends object>(
   cursor === undefined ? body : { ...body, cursor };
 
 const queries: Readonly<Record<string, Method>> = {
-  _health: (c) => c.json({ version: manifest.version, commit: null }),
+  _health: (c, { commit = null }) =>
+    c.json({ version: manifest.version, commit }),
 
   "com.atproto.server.describeServer": (c, config) =>
     c.json({

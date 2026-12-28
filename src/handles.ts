@@ -1,6 +1,6 @@
 import { isHandle } from "@atcute/lexicons/syntax";
 import type { Config } from "./config";
-import { XrpcError } from "./core/xrpc-error";
+import { XrpcError } from "./core/xrpc-error.ts";
 
 /**
  * Groups' handles: one label under the host's handle domain, kept in lower case, as the reference host gives them; or, on a host that holds one group (`SINGLE_GROUP`), the host's own name.

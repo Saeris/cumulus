@@ -201,6 +201,15 @@ describe("the settings an operator copies to deploy a host for one group", () =>
     expect(deployed.domains).toEqual([new URL(config.publicUrl).host]);
   });
 
+  it("can't say which commit the Worker was built from: only the build does", () => {
+    expect(
+      worker(
+        { ...example, vars: { ...example.vars, COMMIT: "theirs" } },
+        "its own"
+      ).env
+    ).toMatchObject({ COMMIT: { value: "its own" } });
+  });
+
   it("name the Worker its own objects are in and its bucket, so that it is not left with another's", () => {
     expect(deployed.name).toBe(example.name);
     expect(deployed.env).toMatchObject({

@@ -1,10 +1,11 @@
 /**
- * The Worker, as `cf` builds, runs and deploys it: the one place its objects, its bucket and its settings are declared. A deployment's own part of it (`Deployment`: its name, its address, its bucket and its variables) is in `cumulus.deployment.ts` beside it, which git leaves alone; docs/deploying.md says how to write one.
+ * The Worker, as `cf` builds, runs and deploys it: the one place its objects, its bucket and its settings are declared. A deployment's own part of it (`Deployment`: its name, its address, its bucket and its variables) is in `cumulus.deployment.ts` beside it, which git leaves alone; docs/deploying.md says how to write one. `CUMULUS_DEPLOYMENT` names another file to take it from, so that one checkout can deploy more than one host.
  */
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bindings, defineConfig, exports, type WorkerConfig } from "cf/config";
+import { commitOf } from "./scripts/commit.ts";
 
 /** What a deployment says for itself. Nothing in it is secret: the host's keys are set as secrets, never written there. */
 export interface Deployment {
@@ -12,7 +13,7 @@ export interface Deployment {
   readonly name: string;
   /** The Cloudflare account it is in: needed only by someone who has more than one. */
   readonly accountId?: string;
-  /** Where the groups' files are kept: a bucket of this host's own, made before the first deploy. */
+  /** Where the groups' files are kept: a bucket of this host's own, which the first deploy makes. */
   readonly bucket: string;
   /** The host's variables, as the README lists them. The Worker answers at the name in `PUBLIC_URL`. */
   readonly vars: Readonly<Record<string, string>> & {
@@ -20,8 +21,11 @@ export interface Deployment {
   };
 }
 
-/** The Worker as `deployment` has it, or as it is without one: under its own name, at no address, with no variables. */
-export const worker = (deployment?: Deployment): WorkerConfig => {
+/** The Worker as `deployment` has it, or as it is without one: under its own name, at no address, with no variables. `commit` is the one it is built from, where that is known, for `_health` to say. */
+export const worker = (
+  deployment?: Deployment,
+  commit?: string
+): WorkerConfig => {
   const name = deployment?.name ?? "cumulus";
 
   return {
@@ -48,7 +52,8 @@ export const worker = (deployment?: Deployment): WorkerConfig => {
           key,
           bindings.text(value)
         ])
-      )
+      ),
+      ...(commit !== undefined && { COMMIT: bindings.text(commit) })
     },
 
     // The errors the host logs, for a week, and no request: a request's log holds the caller's IP address and headers, and Cloudflare keeps one of each unless told not to.
@@ -60,11 +65,20 @@ export const worker = (deployment?: Deployment): WorkerConfig => {
   };
 };
 
-/** The settings in `cumulus.deployment.ts`, where there is one. */
+/** The settings in the file `CUMULUS_DEPLOYMENT` names, which has to be there; or in `cumulus.deployment.ts`, where there is one. */
 const ownDeployment = async (): Promise<Deployment | undefined> => {
-  const file = join(import.meta.dirname, "cumulus.deployment.ts");
+  const named = process.env["CUMULUS_DEPLOYMENT"];
+  const file =
+    named === undefined
+      ? join(import.meta.dirname, "cumulus.deployment.ts")
+      : resolve(named);
 
   if (!existsSync(file)) {
+    // Built without it, it would be another Worker, at no address.
+    if (named !== undefined) {
+      throw new Error(`CUMULUS_DEPLOYMENT names no file: ${file}`);
+    }
+
     return undefined;
   }
 
@@ -82,6 +96,6 @@ export default defineConfig(async ({ mode }) => {
     ...(deployment?.accountId !== undefined && {
       accountId: deployment.accountId
     }),
-    worker: worker(deployment)
+    worker: worker(deployment, commitOf(import.meta.dirname))
   };
 });
