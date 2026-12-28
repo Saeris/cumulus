@@ -20,7 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # With all of its history, which alone says which commit gave the storage generation its number (scripts/storage-floor.ts).
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       # Node runs cumulus's toolchain, tests and command, and the Worker runs on none: one version, the LTS it's developed on.
       - uses: voidzero-dev/setup-vp@v1.22.0
@@ -57,10 +60,30 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build
 
+      # The oldest code of this storage generation (src/storage.ts), checked out beside this and built as its own lockfile has it, for the test that runs each on what the other stored (src/__tests__/storage-floor.spec.ts). None where this commit is what gave the generation its number: the test then says so, and passes on that alone.
+      - id: floor
+        env:
+          FLOOR: ${{ runner.temp }}/storage-floor
+        run: |
+          commit="$(node scripts/storage-floor.ts)"
+
+          if [ -z "$commit" ]; then
+            echo "No older code of this storage generation"
+            exit 0
+          fi
+
+          echo "The oldest code of this storage generation is $commit"
+          git worktree add --detach "$FLOOR" "$commit"
+          cd "$FLOOR"
+          yarn install --immutable
+          yarn build
+          echo "path=$FLOOR" >> "$GITHUB_OUTPUT"
+
       # Everything: the unit tests, the host in a sandbox, the console's pages, and the reference's two example apps end to end.
       - run: yarn test:all --reporter=default --reporter=junit --outputFile.junit=reports/junit.xml
         env:
           CUMULUS_GROUP_CONSOLE: ${{ runner.temp }}/group-host/web/build
+          CUMULUS_STORAGE_FLOOR: ${{ steps.floor.outputs.path }}
 
       # Each failure with its output and what its sandbox saw go wrong, per test. The sandboxes keep no logs on disk: they live in memory and go with the test.
       - if: failure()

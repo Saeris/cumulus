@@ -24,6 +24,7 @@ import {
   it
 } from "vite-plus/test";
 import { accountEvent } from "../events";
+import { STORAGE } from "../storage";
 import createGroupLexicon from "../../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../../lexicons/org/atgrp/internal/defs.json";
 import describeServerLexicon from "../../lexicons/upstream/com/atproto/server/describeServer.json";
@@ -624,7 +625,9 @@ describe("the host", () => {
         version: "0.0.0",
         // As it was built: null where there was no git to ask.
         commit: commit?.type === "text" ? commit.value : null,
-        build: build?.type === "text" ? build.value : "none"
+        build: build?.type === "text" ? build.value : "none",
+        // Said by the code itself, as it is what reads what is stored.
+        storage: STORAGE
       });
     });
 

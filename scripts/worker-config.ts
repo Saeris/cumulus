@@ -15,6 +15,7 @@ import {
   type ConfigContext,
   type WorkerConfig
 } from "cf/config";
+import { STORAGE } from "../src/storage.ts";
 import { commitOf } from "./commit.ts";
 
 /** What a deployment says for itself. Nothing in it is secret: the host's keys are set as secrets, never written there. */
@@ -70,7 +71,11 @@ export const worker = (deployment?: Deployment, of?: BuildOf): WorkerConfig => {
         ])
       ),
       ...(of?.commit !== undefined && { COMMIT: bindings.text(of.commit) }),
-      ...(of !== undefined && { BUILD: bindings.text(of.build) })
+      // The generation is in the Worker's own code. It is here too for `cumulus deploy` to read off the build, as the `cumulus` run may be of another version than the project's.
+      ...(of !== undefined && {
+        BUILD: bindings.text(of.build),
+        STORAGE: bindings.text(String(STORAGE))
+      })
     },
 
     // The errors the host logs, for a week, and no request: a request's log holds the caller's IP address and headers, and Cloudflare keeps one of each unless told not to.

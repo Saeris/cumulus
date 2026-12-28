@@ -23,6 +23,7 @@ import { serveControl } from "../../e2e/harness";
 import type { DeployReport } from "../../scripts/deploy";
 import { askHost } from "../../scripts/host";
 import { newKeys } from "../../scripts/host-keys";
+import { STORAGE } from "../storage";
 import { startCloudflare } from "./cloudflare";
 import { RUN_MS, runNode, type Ran } from "./run-node";
 import { createGroup, HOST, HOST_URL, startSandbox } from "./sandbox";
@@ -400,7 +401,8 @@ describe("the package, in a project of an operator's own", () => {
         ).resolves.toEqual({
           version: manifest.version,
           commit: null,
-          build: stamp
+          build: stamp,
+          storage: STORAGE
         });
 
         const { code, stdout } = await cumulus(["status"], project, {
@@ -519,7 +521,8 @@ describe("the package, in a project of an operator's own", () => {
           commit: null,
           build: stamp,
           did: `did:web:${HOST}`,
-          signingKey: sandbox.signingKey
+          signingKey: sandbox.signingKey,
+          storage: STORAGE
         });
         // In both kinds of object.
         expect(

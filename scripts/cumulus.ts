@@ -182,7 +182,7 @@ const app = command(
   command(
     name("deploy"),
     description(
-      "Deploy the host from this project, check that it answers, and go back to the version before if it doesn't. Cloudflare is reached as cf reaches it: by CLOUDFLARE_API_TOKEN, or signed in with cf auth login"
+      "Deploy the host from this project, check that it answers, and go back to the version before if it doesn't and that one can run on what the new one stored. Cloudflare is reached as cf reaches it: by CLOUDFLARE_API_TOKEN, or signed in with cf auth login"
     ),
     deployment,
     option(
