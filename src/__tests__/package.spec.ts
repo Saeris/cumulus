@@ -236,7 +236,9 @@ describe("the package, in a project of an operator's own", () => {
           "package.json",
           "cloudflare.config.ts",
           "cumulus.deployment.ts",
-          "src/index.ts"
+          "src/index.ts",
+          ".gitignore",
+          ".yarnrc.yml"
         ],
         done: true
       });
@@ -252,6 +254,14 @@ describe("the package, in a project of an operator's own", () => {
         devDependencies: manifest.peerDependencies
       });
       expect(Object.keys(own.devDependencies)).toEqual(["cf", "wrangler"]);
+      // The file `keys new` writes there holds the host's private keys: a project put in git mustn't take it along.
+      await expect(
+        readFile(join(project, ".gitignore"), "utf8")
+      ).resolves.toMatch(/^cumulus\.secrets\.json$/mu);
+      // Without it, under Yarn, `cf build` finds no wrangler to build with.
+      await expect(
+        readFile(join(project, ".yarnrc.yml"), "utf8")
+      ).resolves.toBe("nodeLinker: node-modules\n");
       await install(project, Object.keys(own.devDependencies));
     }
   );

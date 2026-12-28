@@ -34,12 +34,11 @@ Your settings and Cumulus's code come together in a project, which is a director
 >
 > `@saeris/cumulus` is not published yet, so none of this works today: go on to [From a checkout](#from-a-checkout), which does. This will be the way to do it once it is. It has been tried with the package as it would be published, on one machine.
 
-**1. Make the project.** This fills in your settings and writes four files in a directory that is new or empty, over nothing that is there. It installs nothing and runs nothing: `next`, in what it prints, says what to run.
+**1. Make the project.** This fills in your settings and writes six files in a directory that is new or empty, over nothing that is there. It installs nothing and runs nothing: `next`, in what it prints, says what to run.
 
 ```bash
 yarn dlx @saeris/cumulus init my-host --url https://group.example.com --founders <the first admin's DID>
 cd my-host
-yarn config set nodeLinker node-modules
 yarn install
 ```
 
@@ -49,13 +48,14 @@ yarn install
 | `cloudflare.config.ts`  | the Worker as the package describes it: leave it as it is                                                                                                                     |
 | `cumulus.deployment.ts` | your settings: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at), the first admin (`GROUP_FOUNDERS`), and any others you add |
 | `src/index.ts`          | the host, from the package, for you to wrap if you want it to answer something else ([below](#changing-what-it-answers))                                                      |
+| `.gitignore`            | keeps what is installed and built out of git, and `cumulus.secrets.json`, the file your keys are made in                                                                      |
+| `.yarnrc.yml`           | has Yarn install into `node_modules`, where `cf` looks for `wrangler`                                                                                                         |
 
-`--name` and `--bucket` name the Worker and its bucket, which are otherwise made from the address, and `--check` only says what would be written. `--handle-domain .groups.example.com` makes the settings of a host for many groups, which needs more than this page covers. `yarn config` is there as `cf` finds no `wrangler` where Yarn keeps packages by default, without a `node_modules`.
+`--name` and `--bucket` name the Worker and its bucket, which are otherwise made from the address, and `--check` only says what would be written. `--handle-domain .groups.example.com` makes the settings of a host for many groups, which needs more than this page covers. `.yarnrc.yml` is there as `cf` finds no `wrangler` where Yarn keeps packages by default, without a `node_modules`.
 
-**2. Keep it in git**, if you like: the host then says which commit of your project it runs. Nothing the four files hold is secret, and whether your settings are in it is up to you. What must never be is the file step 3 makes, so ignore it, and what is built, before the first commit:
+**2. Keep it in git**, if you like: the host then says which commit of your project it runs. Nothing these files hold is secret, and whether your settings are in it is up to you. What must never be is the file step 3 makes, `cumulus.secrets.json`, which the project's `.gitignore` names, with what is installed and built: leave that line where it is.
 
 ```bash
-printf '%s\n' node_modules .yarn/install-state.gz .cloudflare .wrangler .dev.vars cumulus.secrets.json > .gitignore
 yarn cumulus deploy --check
 ```
 

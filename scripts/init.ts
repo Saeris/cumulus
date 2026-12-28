@@ -102,6 +102,19 @@ ${Object.entries(vars)
 export default deployment;
 `;
 
+/** What git leaves out of the project: above all the file `cumulus keys new` writes, which holds the host's private keys, and what is installed and built. */
+const IGNORED = `node_modules
+.yarn/install-state.gz
+.cloudflare
+.wrangler
+.dev.vars*
+cumulus.secrets.json
+`;
+
+/** Yarn's setting for the project. `cf` finds the wrangler it builds with in a \`node_modules\` alone, which Yarn makes only when told to. Other package managers take no notice of the file. */
+const YARN = `nodeLinker: node-modules
+`;
+
 /** Refuses a directory with anything in it, but for a repository just made: what is there is somebody's, and a project written among it would be neither. */
 const expectEmpty = async (dir: string): Promise<void> => {
   let there: string[];
@@ -155,7 +168,9 @@ export const init = async ({
     "package.json": packageOf(name),
     [CONFIG_FILE]: CONFIG,
     [SETTINGS_FILE]: settingsFile(deployment),
-    "src/index.ts": ENTRY
+    "src/index.ts": ENTRY,
+    ".gitignore": IGNORED,
+    ".yarnrc.yml": YARN
   };
 
   if (!check) {
@@ -173,8 +188,6 @@ export const init = async ({
     files: Object.keys(files),
     deployment,
     next: [
-      // Where `cf` looks for the wrangler that builds for it: it finds none in Yarn's own Plug'n'Play.
-      "yarn config set nodeLinker node-modules",
       "yarn install",
       "yarn cumulus deploy --check",
       "yarn cumulus keys new",
