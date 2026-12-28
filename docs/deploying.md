@@ -32,7 +32,9 @@ Your settings and Cumulus's code come together in a project, which is a director
 
 > [!NOTE]
 >
-> `@saeris/cumulus` is on npm from 0.1.0, its first release. This has been tried with the package as it is published, built and installed from its file on one machine, and not yet from the registry.
+> `@saeris/cumulus` is on npm from 0.1.0, its first release. This has been done from the registry's copy of 0.1.0 as far as the rehearsal, on one machine, with Yarn 4.19.0 on Windows: `init`, `yarn install`, and `yarn cumulus deploy --check` as far as it goes without a Cloudflare account.
+>
+> Yarn leaves a version alone for its first day, by default (`npmMinimalAgeGate`). On the day 0.1.0 came out, `yarn dlx @saeris/cumulus` failed with `The version for tag "latest" is quarantined, and no lower version is available`. What it does on the day of a later release, with an older one there, hasn't been seen: wait the day.
 
 **1. Make the project.** This fills in your settings and writes six files in a directory that is new or empty, over nothing that is there. It installs nothing and runs nothing: `next`, in what it prints, says what to run.
 
@@ -185,6 +187,8 @@ yarn cumulus deploy
 ```
 
 In a checkout, `git pull && yarn install` takes the place of `yarn up`.
+
+Yarn leaves a version alone for its first day, by default (`npmMinimalAgeGate`, 1440 minutes in Yarn 4.19), so that a release found to be bad can be taken down before it reaches you. `status` names a release as soon as it is out, so for a day it can name one that `yarn up` won't take. Wait the day. What `yarn up` says meanwhile has been seen only where the version in hand was that new too, when it failed with `The version for tag "latest" is quarantined`. The gate is on choosing a version and not on installing one already chosen: `yarn install --immutable` installs what `yarn.lock` names, however new, which was seen with 0.1.0 on the day it came out.
 
 `status` says what the host runs (`host`) and what your project has (`project`): the version of Cumulus, and the commit where there is git. It exits 0 when they are the same, and 1 when they aren't, or when files git tracks were changed since the commit. That is as far as it can tell. A stamp is made with each build, so your project has none to hold against the host's; settings git doesn't have aren't seen; and in a project without git, only the version is compared. When in doubt, deploy. It needs no sign-in. Note the version and the commit the host runs before you update.
 
