@@ -76,7 +76,7 @@ This is what Cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terra
 
 > [!WARNING]
 >
-> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `cf dev`.
+> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `cf dev`. `yarn cumulus keys new` makes a host's keys, `yarn cumulus deploy` puts it up and checks that it answers, going back to the version before where a later one doesn't, and `yarn cumulus status` says what it runs: tested against a stand-in for Cloudflare alone.
 
 ## 🎛 Configuration
 
