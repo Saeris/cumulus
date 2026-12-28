@@ -175,7 +175,7 @@ Look at `incomplete` in what it answers. The file has everything in it: who is i
 
 ## Upgrading
 
-In a project from npm, update the package, by hand or by a pull request of Dependabot's or Renovate's, and deploy:
+In a project from npm, update the package and deploy, as here. [Deploying from a repository](./deploying-from-a-repository.md) has Cloudflare do it instead, whenever you merge a pull request that Dependabot opens. By hand:
 
 ```bash
 yarn cumulus status

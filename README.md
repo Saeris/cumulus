@@ -150,6 +150,7 @@ Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the re
 - [What the host answers](./docs/api.md): every route and method, who may call it, and what it does.
 - [Architecture](./docs/architecture.md): the Worker, its Durable Objects, the firehose's hand-over and roles, for anyone reading or changing the code.
 - [Deploying a host for one group](./docs/deploying.md): from the settings to a group, what can't be undone, and copies, upgrades and going back.
+- [Deploying from a repository](./docs/deploying-from-a-repository.md): having a push deploy the host, new releases as pull requests, and a host with changes of your own.
 - [Keys](./docs/keys.md): the `cumulus` command, sealing groups' keys, changing the key they are sealed under, turning it off again, giving groups new keys, and changing the host's own.
 - [Conformance](./docs/conformance.md): where it stands against the spec and the reference host, how that is checked, and the known gaps.
 - [Contributing](./CONTRIBUTING.md): the toolchain, the tests and what they need, and keeping the vendored spec and examples in step.
