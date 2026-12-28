@@ -54,6 +54,16 @@ const takeover = async (): Promise<Record<string, unknown>> => ({
   ]
 });
 
+/** Rotation keys others hold, `count` of them, as `did:key`s. */
+const others = async (count: number): Promise<string[]> =>
+  Promise.all(
+    Array.from({ length: count }, async () =>
+      (await Secp256k1PrivateKeyExportable.createKeypair()).exportPublicKey(
+        "did"
+      )
+    )
+  );
+
 describe("a PLC operation the host signed for a group", () => {
   let sandbox: Sandbox;
   let alice: Account;
@@ -67,6 +77,10 @@ describe("a PLC operation the host signed for a group", () => {
         new Request(`https://plc.directory/${did}/log/audit`)
       )
     ).json<Audited[]>();
+
+  /** The rotation keys `did` lists, the highest rank first, as the directory has them. */
+  const lists = async (did: string): Promise<unknown> =>
+    (await audit(did)).at(-1)?.operation["rotationKeys"];
 
   /** `operation` posted to the directory by whoever holds it, as anyone may: its status and what it says. */
   const post = async (
@@ -122,6 +136,34 @@ describe("a PLC operation the host signed for a group", () => {
     }
 
     return got.value;
+  };
+
+  /** A group listing `keys`, and a session as it. */
+  const listing = async (
+    handle: string,
+    keys: string[]
+  ): Promise<{
+    group: Group;
+    session: Awaited<ReturnType<typeof groupSession>>;
+  }> => {
+    const group = await makeGroup(sandbox, "alice", handle);
+    const session = await groupSession(sandbox, alice, group.did, MOVING);
+
+    // An operation that stays here is signed exactly as asked: the keys named, in the order named.
+    expect(
+      (await post(group.did, await signed(session, { rotationKeys: keys })))
+        .status
+    ).toBe(200);
+    await expect(lists(group.did)).resolves.toEqual(keys);
+
+    return { group, session };
+  };
+
+  const services = {
+    atproto_pds: {
+      type: "AtprotoPersonalDataServer",
+      endpoint: "https://elsewhere.test"
+    }
   };
 
   beforeAll(async () => {
@@ -439,5 +481,112 @@ describe("a PLC operation the host signed for a group", () => {
     });
     // Two withdrawn, by the host's own two operations; the third still handed out, so nothing else was sent.
     await expect(audit(group.did)).resolves.toHaveLength(3);
+  });
+
+  it("of a group others hold rotation keys to, keeps them as it moves by the standard flow, above its new host's, though that names its own alone, so its stewards can take it back from there as from here", async () => {
+    const steward = await Secp256k1PrivateKeyExportable.createKeypair();
+    const above = await steward.exportPublicKey("did");
+    const [below = ""] = await others(1);
+    const { group, session } = await listing("keyholders", [
+      above,
+      sandbox.rotationKey,
+      below
+    ]);
+    const moved = await move(
+      { from: sandbox, to: elsewhere },
+      group,
+      session,
+      `keyholders${elsewhere.handleDomain}`,
+      "activated"
+    );
+    const { rotationKeys } = moved.answers.get(
+      "com.atproto.identity.getRecommendedDidCredentials"
+    ) as { rotationKeys: string[] };
+
+    expect(rotationKeys).toHaveLength(1);
+    expect(rotationKeys).not.toContain(sandbox.rotationKey);
+    await expect(lists(group.did)).resolves.toEqual([
+      above,
+      below,
+      ...rotationKeys
+    ]);
+  });
+
+  it("of a group others hold rotation keys to that stays here, is signed as asked, a key it leaves out taken off", async () => {
+    const [gone = "", stays = ""] = await others(2);
+    const { group, session } = await listing("leavers", [
+      gone,
+      stays,
+      sandbox.rotationKey
+    ]);
+    const [first] = await audit(group.did);
+
+    // Its services named, as they are, is staying too.
+    expect(
+      (
+        await post(
+          group.did,
+          await signed(session, {
+            rotationKeys: [stays, sandbox.rotationKey],
+            services: first?.operation["services"]
+          })
+        )
+      ).status
+    ).toBe(200);
+    await expect(lists(group.did)).resolves.toEqual([
+      stays,
+      sandbox.rotationKey
+    ]);
+  });
+
+  it("of a group others hold rotation keys to, lists a key the mover names once, where they named it, those left out ahead in the rank they had, and this host's gone", async () => {
+    const [first = "", second = "", third = "", next = ""] = await others(4);
+    const { session } = await listing("orderly", [
+      first,
+      second,
+      sandbox.rotationKey,
+      third
+    ]);
+
+    await expect(
+      signed(session, { services, rotationKeys: [next, second] })
+    ).resolves.toMatchObject({
+      rotationKeys: [first, third, next, second]
+    });
+    // One that names no PDS at all is no more here than one that names another.
+    await expect(
+      signed(session, { services: {}, rotationKeys: [next] })
+    ).resolves.toMatchObject({
+      rotationKeys: [first, second, third, next]
+    });
+  });
+
+  it("of a group others hold rotation keys to, is refused where keeping them makes more than the directory takes, none dropped, until some are taken off", async () => {
+    const held = await others(9);
+    const named = await others(2);
+    const { session } = await listing("crowded", [
+      ...held,
+      sandbox.rotationKey
+    ]);
+    const answer = await asGroup(
+      sandbox,
+      session,
+      "com.atproto.identity.signPlcOperation",
+      { body: { services, rotationKeys: named } }
+    );
+
+    expect(answer).toMatchObject({
+      status: 400,
+      body: {
+        error: "InvalidRequest",
+        message: expect.stringContaining(
+          "names 2 rotation keys, and 9 more that others hold"
+        ) as unknown
+      }
+    });
+    // Ten, the most it takes, are kept whole.
+    await expect(
+      signed(session, { services, rotationKeys: named.slice(0, 1) })
+    ).resolves.toMatchObject({ rotationKeys: [...held, named[0]] });
   });
 });

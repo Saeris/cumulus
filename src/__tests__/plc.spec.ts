@@ -155,6 +155,7 @@ describe("moving a group's DID to another host", () => {
   /** The sandbox's PLC directory, which checks each operation as plc.directory does: its signature by a rotation key the last operation lists, and its `prev`. */
   let terrarium: Terrarium;
   const PLC = "https://plc.directory";
+  const HERE = "https://host.test";
 
   beforeAll(async () => {
     terrarium = await createTerrarium();
@@ -186,7 +187,7 @@ describe("moving a group's DID to another host", () => {
       signingKey: await keys.signing.exportPublicKey("did"),
       kemKey: await keys.kem.exportPublicKey("did"),
       handle: "riders.groups.test",
-      pds: "https://host.test",
+      pds: HERE,
       rotationKey: keys.rotation
     });
 
@@ -219,7 +220,8 @@ describe("moving a group's DID to another host", () => {
       PLC,
       did,
       await held(keys.rotation),
-      moved
+      moved,
+      HERE
     );
     const ours = await keys.rotation.exportPublicKey("did");
     const [genesisEntry] = await (
@@ -244,9 +246,13 @@ describe("moving a group's DID to another host", () => {
       submit(
         PLC,
         did,
-        await updateOperation(PLC, did, await held(keys.rotation), {
-          alsoKnownAs: ["at://taken.groups.test"]
-        })
+        await updateOperation(
+          PLC,
+          did,
+          await held(keys.rotation),
+          { alsoKnownAs: ["at://taken.groups.test"] },
+          HERE
+        )
       )
     ).rejects.toMatchObject({
       status: 400,
@@ -266,12 +272,18 @@ describe("moving a group's DID to another host", () => {
         await submit(
           PLC,
           did,
-          await updateOperation(PLC, did, ours, {
-            rotationKeys: [
-              ours.current.did,
-              await steward.exportPublicKey("did")
-            ]
-          })
+          await updateOperation(
+            PLC,
+            did,
+            ours,
+            {
+              rotationKeys: [
+                ours.current.did,
+                await steward.exportPublicKey("did")
+              ]
+            },
+            HERE
+          )
         );
       }
 
@@ -290,16 +302,20 @@ describe("moving a group's DID to another host", () => {
 
     // The input's verification methods and services are anything a caller sends: what isn't an operation's is refused here, not signed.
     await expect(
-      updateOperation(PLC, did, await held(keys.rotation), {
-        verificationMethods: { atproto: "not a key" }
-      })
+      updateOperation(
+        PLC,
+        did,
+        await held(keys.rotation),
+        { verificationMethods: { atproto: "not a key" } },
+        HERE
+      )
     ).rejects.toMatchObject({ status: 400, error: "InvalidRequest" });
 
     await expect(tombstone(PLC, did, await held(keys.rotation))).resolves.toBe(
       true
     );
     await expect(
-      updateOperation(PLC, did, await held(keys.rotation), {})
+      updateOperation(PLC, did, await held(keys.rotation), {}, HERE)
     ).rejects.toMatchObject({
       status: 400,
       error: "InvalidRequest",
