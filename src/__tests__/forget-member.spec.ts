@@ -294,10 +294,14 @@ describe("forgetting someone", () => {
 
   it("leaves someone who came back in the three days a member, with what they did since", async () => {
     const space = await forum("back");
+    const read = readerFor(sandbox, members, carol);
 
     await admit(sandbox, alice, group.did, [bob]);
     await note(bob, space);
     ok(await forget(alice, bob.did));
+
+    const gone = await sync(read);
+
     await admit(sandbox, alice, group.did, [bob]);
     await note(bob, space);
     await expect(
@@ -307,6 +311,11 @@ describe("forgetting someone", () => {
     ).resolves.toBe(true);
 
     await threeDaysOn();
+    // The op that let them back in is there to read still: an app that last read while they were gone hears of it without reading the group whole
+    expect((await sync(read, gone.head)).got).toMatchObject({
+      type: "changes",
+      changes: [{ type: "put", collection: MEMBERSHIP, rkey: bob.did }]
+    });
     await expect(roster(carol)).resolves.toContain(bob.did);
     await expect(writers(sandbox, space, carol)).resolves.toContain(bob.did);
 
