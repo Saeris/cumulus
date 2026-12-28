@@ -1,6 +1,6 @@
 // A deployment for one group, to copy and fill in: docs/deploying.md says how. Copied to cumulus.deployment.ts, git leaves it alone, and cloudflare.config.ts takes it up.
 // Nothing here is secret. The two keys the host needs are set as secrets, never written here.
-import type { Deployment } from "./cloudflare.config.ts";
+import type { Deployment } from "./scripts/worker-config.ts";
 
 const deployment: Deployment = {
   // The Worker's name, which every `cf` command about it takes. Changing it later makes another Worker, with none of the group.

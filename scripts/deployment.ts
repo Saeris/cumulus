@@ -2,9 +2,12 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as v from "valibot";
-import type { Deployment } from "../cloudflare.config.ts";
+import type { Deployment } from "./worker-config.ts";
 import { configFrom, didWeb, type Env } from "../src/config.ts";
 import { SECRET_NAMES, type HostSecrets } from "./host-keys.ts";
+
+/** The file a project's settings are in, unless another is named. */
+export const SETTINGS_FILE = "cumulus.deployment.ts";
 
 /** A deployment's settings, read and found to be ones a host runs with. */
 export interface Settings {
@@ -32,25 +35,13 @@ const STAND_INS: HostSecrets = {
   SIGNING_KEY: "2".repeat(64)
 };
 
-/** The settings in `path`, or in `cumulus.deployment.ts` in `root`: refused where there are none, or where the host would not start with them and `secrets`, by its own reading of them (`configFrom`). */
-export const readDeployment = async (
-  root: string,
-  path: string | undefined,
+/** `written`, which `file` has or is to have, as settings: refused where it is none, or where the host would not start with it and `secrets`, by its own reading of them (`configFrom`). */
+export const settingsOf = (
+  file: string,
+  written: unknown,
   secrets: HostSecrets = STAND_INS
-): Promise<Settings> => {
-  const file =
-    path === undefined ? join(root, "cumulus.deployment.ts") : resolve(path);
-
-  if (!existsSync(file)) {
-    throw new Error(
-      `there is no deployment at ${file}: copy cumulus.deployment.example.ts to cumulus.deployment.ts and fill it in, or name another file with --deployment`
-    );
-  }
-
-  const module: { readonly default?: unknown } = await import(
-    pathToFileURL(file).href
-  );
-  const parsed = v.safeParse(deploymentSchema, module.default);
+): Settings => {
+  const parsed = v.safeParse(deploymentSchema, written);
 
   if (!parsed.success) {
     throw new Error(
@@ -88,4 +79,25 @@ export const readDeployment = async (
   }
 
   return { file, deployment, url: publicUrl, hostname, did: serviceDid };
+};
+
+/** The settings in `path`, or in `cumulus.deployment.ts` in `root`: refused where there are none, or as `settingsOf` refuses them. */
+export const readDeployment = async (
+  root: string,
+  path: string | undefined,
+  secrets?: HostSecrets
+): Promise<Settings> => {
+  const file = path === undefined ? join(root, SETTINGS_FILE) : resolve(path);
+
+  if (!existsSync(file)) {
+    throw new Error(
+      `there is no deployment at ${file}: write one, as cumulus init does for a new project, or in a checkout by copying cumulus.deployment.example.ts to ${SETTINGS_FILE}; or name another file with --deployment`
+    );
+  }
+
+  const module: { readonly default?: unknown } = await import(
+    pathToFileURL(file).href
+  );
+
+  return settingsOf(file, module.default, secrets);
 };

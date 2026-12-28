@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import * as v from "valibot";
@@ -17,19 +19,40 @@ export type Cf = (
   env?: Readonly<Record<string, string>>
 ) => Promise<Ran>;
 
+const manifestSchema = v.object({ bin: v.object({ cf: v.string() }) });
+
+/** The script of the `cf` installed for the project in `root`, wherever its package manager put it. */
+const scriptOf = (root: string): string => {
+  let manifest: string;
+
+  try {
+    manifest = createRequire(join(root, "package.json")).resolve(
+      "cf/package.json"
+    );
+  } catch {
+    // oxlint-disable-next-line eslint/preserve-caught-error -- it lists where Node looked, which says no more
+    throw new Error(
+      `cf, Cloudflare's CLI, isn't installed in ${root}: it belongs in the devDependencies of its package.json, with wrangler; install them first`
+    );
+  }
+
+  const { bin } = v.parse(
+    manifestSchema,
+    JSON.parse(readFileSync(manifest, "utf8"))
+  );
+
+  return join(manifest, "..", bin.cf);
+};
+
 /** The project's own `cf`, run from `root`. It is given no terminal, so it asks nothing: what it would ask, it answers by its defaults or gives up on. It finds its credentials by itself, in this process's environment or where `cf auth login` left them. */
 export const cfIn =
   (root: string): Cf =>
   async (args, env = {}) => {
-    using child = spawn(
-      process.execPath,
-      [join(root, "node_modules/cf/bin/cf"), ...args],
-      {
-        cwd: root,
-        env: { ...process.env, ...env },
-        stdio: ["ignore", "pipe", "pipe"]
-      }
-    );
+    using child = spawn(process.execPath, [scriptOf(root), ...args], {
+      cwd: root,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     const [stdout, stderr, [code]] = await Promise.all([
       text(child.stdout),
       text(child.stderr),

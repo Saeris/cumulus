@@ -26,7 +26,7 @@ import {
   type MiniflareOptions,
   type Request as WorkerRequest
 } from "miniflare";
-import { inject } from "vite-plus/test";
+import { inject, type ProvidedContext } from "vite-plus/test";
 import { genesis } from "../plc";
 import { MAIN } from "./build";
 
@@ -148,6 +148,11 @@ export interface SandboxOptions {
   readonly admins?: readonly string[];
   /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another, which the global setup bundles (`build.ts`). */
   readonly entry?: string;
+  /** The Worker as another build has it, in place of this suite's: its bundled script and its config, as `cf build` wrote them. */
+  readonly built?: {
+    readonly script: string;
+    readonly worker: ProvidedContext["worker"];
+  };
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
   /** Whether the host holds one group, named by the host's own name (`SINGLE_GROUP`), with no `HANDLE_DOMAIN`, which would contradict it: as many as come, under `HANDLE_DOMAIN`, when left out. */
@@ -160,11 +165,12 @@ export const startSandbox = async ({
   founders,
   admins,
   entry = MAIN,
+  built,
   groupHost,
   singleGroup = false
 }: SandboxOptions): Promise<Sandbox> => {
   // Bundled once per run, by the global setup.
-  const script = inject("bundles")[entry];
+  const script = built?.script ?? inject("bundles")[entry];
 
   if (script === undefined) {
     throw new Error(`${entry} is not an entry the global setup bundles`);
@@ -190,7 +196,7 @@ export const startSandbox = async ({
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
-  const worker = inject("worker");
+  const worker = built?.worker ?? inject("worker");
   const contents = await readFile(script, "utf8");
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
   const rotationHex = await rotation.exportPrivateKey("rawHex");

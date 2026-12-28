@@ -18,6 +18,7 @@ import {
 import type { Cf, Ran } from "../../scripts/cf";
 import { deploy, type DeployReport } from "../../scripts/deploy";
 import { newKeys, readSecrets } from "../../scripts/host-keys";
+import { MAIN } from "./build";
 import {
   HANDLE_DOMAIN,
   HOST,
@@ -36,6 +37,9 @@ import {
 const NAME = "maple";
 const BUCKET = "maple-blobs";
 const COMMIT = { before: "a".repeat(40), now: "b".repeat(40) };
+const BUILD = { before: "a".repeat(16), now: "b".repeat(16) };
+/** What a version is deployed as, for a person going back later to find it by. */
+const MESSAGE = `cumulus 0.0.0 at ${COMMIT.now} build ${BUILD.now}`;
 
 const answered = (result: unknown): Ran => ({
   code: 0,
@@ -56,7 +60,7 @@ const failed = (message: string, code?: number): Ran => ({
 
 interface Version {
   readonly id: string;
-  /** What the host is started with to be this version: its commit and its secrets. */
+  /** What the host is started with to be this version: its commit, its stamp and its secrets. */
   readonly vars: Readonly<Record<string, string>>;
 }
 
@@ -73,6 +77,8 @@ class Cloudflare {
   serving: { version_id: string; percentage: number }[] = [];
   /** The commit `cf build` builds. */
   commit: string | undefined = COMMIT.now;
+  /** The stamp it gives it. */
+  stamp: string | undefined = BUILD.now;
   /** What the versions uploaded from now on are given in place of what they are deployed with. */
   broken: Readonly<Record<string, string>> = {};
   /** What a command answers instead of doing anything, by how it begins. */
@@ -151,7 +157,7 @@ class Cloudflare {
     )) as { default: { name: string; vars: Record<string, string> } };
     const out = join(this.#root, ".cloudflare/output/v1");
     const { env, ...worker } = inject("worker");
-    const { COMMIT: _, ...bindings } = env ?? {};
+    const { COMMIT: _, BUILD: __, ...bindings } = env ?? {};
 
     await mkdir(join(out, "workers/default/bundle"), { recursive: true });
     await writeFile(
@@ -172,7 +178,8 @@ class Cloudflare {
           ...Object.fromEntries(
             Object.entries({
               ...deployment.vars,
-              ...(this.commit !== undefined && { COMMIT: this.commit })
+              ...(this.commit !== undefined && { COMMIT: this.commit }),
+              ...(this.stamp !== undefined && { BUILD: this.stamp })
             }).map(([name, value]) => [name, { type: "text", value }])
           )
         },
@@ -218,11 +225,14 @@ class Cloudflare {
       this.buckets.add(BUCKET);
     }
 
+    const { COMMIT: _, BUILD: __, ...kept } = this.versions.at(-1)?.vars ?? {};
+
     // The secrets a Worker has stay, as `keep_bindings` asks.
     await this.put({
-      ...this.versions.at(-1)?.vars,
+      ...kept,
       ...secrets,
-      COMMIT: env["COMMIT"]?.value ?? "",
+      ...(env["COMMIT"] !== undefined && { COMMIT: env["COMMIT"].value }),
+      BUILD: env["BUILD"]?.value ?? "",
       ...this.broken
     });
 
@@ -364,7 +374,18 @@ describe("deploying a host", { timeout: 60_000 }, () => {
     dir = await mkdtempDisposable(join(tmpdir(), "cumulus-deploy-"));
     root = join(dir.path, "checkout");
     await mkdir(root);
-    sandbox = await startSandbox({ accounts: [] });
+
+    // The Worker without a commit or a stamp but those each version is given.
+    const { env, ...worker } = inject("worker");
+    const { COMMIT: _, BUILD: __, ...bindings } = env ?? {};
+
+    sandbox = await startSandbox({
+      accounts: [],
+      built: {
+        script: inject("bundles")[MAIN]!,
+        worker: { ...worker, env: bindings }
+      }
+    });
     [own, others] = await Promise.all(
       ["own", "others"].map(async (name) =>
         readSecrets((await newKeys(join(dir.path, `${name}.json`))).file)
@@ -393,6 +414,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
     return cloudflare.put({
       ...own.secrets,
       COMMIT: COMMIT.before,
+      BUILD: BUILD.before,
       ...over
     });
   };
@@ -406,7 +428,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
         first: true,
         url: HOST_URL,
         did: SERVICE_DID,
-        release: { version: "0.0.0", commit: COMMIT.now },
+        release: { version: "0.0.0", commit: COMMIT.now, build: BUILD.now },
         done: true
       });
       expect(report.steps.map(({ step }) => step)).toEqual([
@@ -417,9 +439,9 @@ describe("deploying a host", { timeout: 60_000 }, () => {
         "uploading",
         "verifying"
       ]);
-      // The keys go by the file they are in. The message is what a person going back later finds a version by.
+      // The keys go by the file they are in.
       expect(cloudflare.changes).toEqual([
-        `deploy --prebuilt --message cumulus 0.0.0 at ${COMMIT.now} --secrets-file ${own.file}`
+        `deploy --prebuilt --message ${MESSAGE} --secrets-file ${own.file}`
       ]);
       expect(cloudflare.calls[0]).toEqual({
         args: ["build"],
@@ -427,7 +449,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       });
       await expect(health()).resolves.toEqual({
         version: "0.0.0",
-        commit: COMMIT.now
+        commit: COMMIT.now,
+        build: BUILD.now
       });
     });
 
@@ -504,7 +527,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
         done: true
       });
       expect(cloudflare.changes).toEqual([
-        `deploy --prebuilt --message cumulus 0.0.0 at ${COMMIT.now} --no-provision`
+        `deploy --prebuilt --message ${MESSAGE} --no-provision`
       ]);
       await expect(health()).resolves.toMatchObject({ commit: COMMIT.now });
     });
@@ -536,7 +559,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
 
       expect(report).toMatchObject({ outcome: "deployed", first: false });
       expect(cloudflare.changes).toEqual([
-        `deploy --prebuilt --message cumulus 0.0.0 at ${COMMIT.now} --no-provision`
+        `deploy --prebuilt --message ${MESSAGE} --no-provision`
       ]);
       expect(
         report.steps.find(({ step }) => step === "comparing")?.says
@@ -572,15 +595,33 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       await expect(health()).resolves.toMatchObject({ commit: COMMIT.before });
     });
 
-    it("goes back where the host answers, and still as the version before: a deploy nobody sees is none", async () => {
-      await already();
-      cloudflare.broken = { COMMIT: COMMIT.before };
+    it("goes back where the host answers, and still as the version before, though both are of one commit: a deploy nobody sees is none, and the same code deployed with other settings is another version", async () => {
+      await already({ COMMIT: COMMIT.now });
+      cloudflare.broken = { BUILD: BUILD.before };
 
       const report = await run();
 
       expect(report.outcome).toBe("rolled-back");
-      expect(report.why).toContain(`its commit is ${COMMIT.before}`);
+      expect(report.why).toContain(`its build is ${BUILD.before}`);
     });
+
+    it.each([
+      ["the commit that runs already", COMMIT.now],
+      ["no commit, as a project without git has none", undefined]
+    ])(
+      "deploys a build of %s, which its own stamp tells from the one before",
+      async (_what, commit) => {
+        await already(commit === undefined ? {} : { COMMIT: commit });
+        cloudflare.commit = commit;
+
+        await expect(run()).resolves.toMatchObject({
+          outcome: "deployed",
+          release: { commit: commit ?? null, build: BUILD.now },
+          done: true
+        });
+        await expect(health()).resolves.toMatchObject({ build: BUILD.now });
+      }
+    );
 
     it("goes back where the upload failed with the new version serving already", async () => {
       const before = await already();
@@ -796,9 +837,9 @@ describe("deploying a host", { timeout: 60_000 }, () => {
             cf: async (args, env) => {
               const ran = await cf(args, env);
 
-              // Another build, while Cloudflare is asked.
+              // Another build, while Cloudflare is asked: of the same code, as its stamp alone says.
               if (args[0] === "workers") {
-                cloudflare.commit = "c".repeat(40);
+                cloudflare.stamp = "c".repeat(16);
                 await cloudflare.build(deployment);
               }
 
@@ -813,9 +854,9 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       );
     });
 
-    it("refuses a build of no commit, as nothing would tell it from the version before", async () => {
-      cloudflare.commit = undefined;
-      await expectRefused(run({ secrets: own.file }), "which commit");
+    it("refuses a build with no stamp, which cumulus's own config gives every one: nothing would tell it from the version before", async () => {
+      cloudflare.stamp = undefined;
+      await expectRefused(run({ secrets: own.file }), "is not of");
     });
   });
 

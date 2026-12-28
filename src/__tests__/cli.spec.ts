@@ -1,5 +1,12 @@
-import { execFile } from "node:child_process";
-import { mkdtempDisposable, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  writeFile
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
@@ -7,6 +14,8 @@ import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { serveControl } from "../../e2e/harness";
 import manifest from "../../package.json" with { type: "json" };
+import { readDeployment } from "../../scripts/deployment";
+import { RUN_MS, runNode, type Ran } from "./run-node";
 import { SERVICE_DID, startSandbox, type Sandbox } from "./sandbox";
 import { makeGroup, type Group } from "./spec/groups";
 
@@ -17,41 +26,15 @@ import { makeGroup, type Group } from "./spec/groups";
  */
 
 const ROOT = join(import.meta.dirname, "../..");
-const RUN_MS = 60_000;
 
-interface Ran {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-/** `cumulus`, by the file `package.json` names as it, with `args`, and `env` for all it is told of the operator. */
+/** `cumulus`, from its source, with `args`, and `env` for all it is told of the operator. */
 const cumulus = async (
   args: readonly string[],
   env: Readonly<Record<string, string>> = {},
-  nodeArgs: readonly string[] = []
+  nodeArgs: readonly string[] = [],
+  cwd = ROOT
 ): Promise<Ran> =>
-  new Promise((resolve) => {
-    const child = execFile(
-      process.execPath,
-      [...nodeArgs, join(ROOT, manifest.bin), ...args],
-      {
-        cwd: ROOT,
-        env: {
-          ...Object.fromEntries(
-            Object.entries(process.env).filter(
-              ([name]) => !/^(?:CUMULUS|OPERATOR|TERRARIUM|VITEST)/u.test(name)
-            )
-          ),
-          ...env
-        },
-        timeout: RUN_MS
-      },
-      (_error, stdout, stderr) => {
-        resolve({ code: child.exitCode ?? -1, stdout, stderr });
-      }
-    );
-  });
+  runNode([...nodeArgs, join(ROOT, "scripts/cumulus.ts"), ...args], cwd, env);
 
 const OPERATOR = {
   OPERATOR_PDS: "https://pds.example",
@@ -78,7 +61,27 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
   it.each([
     [
       [],
-      ["deploy", "status", "keys", "group-keys", "rotation-key", "--version"]
+      [
+        "init",
+        "deploy",
+        "status",
+        "keys",
+        "group-keys",
+        "rotation-key",
+        "--version"
+      ]
+    ],
+    [
+      ["init"],
+      [
+        "DIR",
+        "--url",
+        "--founders",
+        "--handle-domain",
+        "--name",
+        "--bucket",
+        "--check"
+      ]
     ],
     [
       ["deploy"],
@@ -221,6 +224,163 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
     }
   });
 
+  describe("making a project for a host", () => {
+    const FOUNDER = "did:plc:ewvi7nxzyoun6zhxrhs64oiz";
+    const OTHER = "did:web:founder.example.com";
+    /** Asked for one in `dir`, with `options` beside an address and a founder, or in place of them. */
+    const asked = (
+      dir: string,
+      options: Readonly<Record<string, string>> = {},
+      ...more: readonly string[]
+    ): string[] => [
+      "init",
+      dir,
+      ...Object.entries({
+        url: "https://group.example.com",
+        founders: FOUNDER,
+        ...options
+      }).map(([name, value]) => `--${name}=${value}`),
+      ...more
+    ];
+
+    it("writes one whose settings the host starts with, for one group or for many, and with --check only says so", async () => {
+      await using dir = await mkdtempDisposable(
+        join(tmpdir(), "cumulus-init-")
+      );
+      const one = join(dir.path, "one");
+      const checked = await cumulus(asked(one, {}, "--check"));
+
+      expect(checked).toMatchObject({ code: 0, stderr: "" });
+      await expect(stat(one)).rejects.toThrow("ENOENT");
+
+      const written = await cumulus(asked(one));
+
+      expect(written).toMatchObject({ code: 0, stderr: "" });
+      // What was said is what is done.
+      expect(JSON.parse(written.stdout)).toEqual({
+        ...(JSON.parse(checked.stdout) as object),
+        outcome: "written"
+      });
+      expect(JSON.parse(checked.stdout)).toMatchObject({
+        outcome: "checked",
+        dir: one,
+        done: true
+      });
+      // Read back as a deploy reads them. The Worker's name is made from its address, so that a second host in an account isn't deployed over the first.
+      await expect(readDeployment(one, undefined)).resolves.toMatchObject({
+        url: "https://group.example.com",
+        deployment: {
+          name: "group-example-com",
+          bucket: "group-example-com-blobs",
+          vars: {
+            PUBLIC_URL: "https://group.example.com",
+            SINGLE_GROUP: "true",
+            GROUP_FOUNDERS: FOUNDER
+          }
+        }
+      });
+
+      const many = join(dir.path, "many");
+      const ran = await cumulus(
+        asked(many, {
+          "handle-domain": ".groups.example.com",
+          founders: `${FOUNDER}, ${OTHER}`,
+          name: "maple",
+          bucket: "maple-files"
+        })
+      );
+
+      expect(ran).toMatchObject({ code: 0, stderr: "" });
+      expect((await readDeployment(many, undefined)).deployment).toEqual({
+        name: "maple",
+        bucket: "maple-files",
+        vars: {
+          PUBLIC_URL: "https://group.example.com",
+          HANDLE_DOMAIN: ".groups.example.com",
+          GROUP_FOUNDERS: `${FOUNDER},${OTHER}`
+        }
+      });
+    });
+
+    it("never writes over a file, nor among somebody's, but takes a repository just made", async () => {
+      await using dir = await mkdtempDisposable(
+        join(tmpdir(), "cumulus-init-")
+      );
+      const settings = join(dir.path, "cumulus.deployment.ts");
+
+      await mkdir(join(dir.path, ".git"));
+      await writeFile(settings, "theirs");
+
+      for (const more of [[], ["--check"]]) {
+        expectRefused(
+          // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+          await cumulus(asked(dir.path, {}, ...more)),
+          [dir.path, "cumulus.deployment.ts is there"]
+        );
+      }
+
+      await expect(readFile(settings, "utf8")).resolves.toBe("theirs");
+      await expect(readdir(dir.path)).resolves.toEqual([
+        ".git",
+        "cumulus.deployment.ts"
+      ]);
+
+      await rm(settings);
+      await expect(cumulus(asked(dir.path))).resolves.toMatchObject({
+        code: 0
+      });
+    });
+
+    it.each([
+      ["no address and no founder", ["init", "none"], ["url: ", "founders: "]],
+      [
+        "a founder by handle, whom the host wouldn't know",
+        asked("none", { founders: `${FOUNDER},alice.example.com` }),
+        ["founders"]
+      ],
+      [
+        "an address the host can't be at",
+        asked("none", { url: "https://group.example.com/path" }),
+        ["PUBLIC_URL is no origin"]
+      ],
+      [
+        "a name no group can have, for one group",
+        asked("none", { url: "https://localhost" }),
+        ["is no handle"]
+      ],
+      [
+        "a domain no handle can be under",
+        asked("none", { "handle-domain": ".-" }),
+        ["handle-domain"]
+      ],
+      [
+        "a name Cloudflare wouldn't take",
+        asked("none", { name: "My host" }),
+        ["name: "]
+      ],
+      [
+        "a bucket's name too long, made from the Worker's",
+        asked("none", { name: "m".repeat(60) }),
+        ["--bucket"]
+      ]
+    ])("refuses %s, and writes nothing", async (_what, args, says) => {
+      expectRefused(await cumulus(args), says);
+      await expect(stat(join(ROOT, "none"))).rejects.toThrow("ENOENT");
+    });
+  });
+
+  it("deploys nothing outside a project, and says that it is in none, rather than take wherever its own code is for one", async () => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "cumulus-none-"));
+
+    for (const command of ["deploy", "status"]) {
+      expectRefused(
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+        await cumulus([command], {}, [], dir.path),
+        ["no cloudflare.config.ts", dir.path, "cumulus init"]
+      );
+    }
+  });
+
   it("deploys nothing, and asks no host, where the deployment it is given isn't there", async () => {
     for (const command of ["deploy", "status"]) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
@@ -352,7 +512,7 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
       await sandbox?.dispose();
     });
 
-    it("says what the host runs and who it is, and that this checkout would deploy something else, to anyone", async () => {
+    it("says what the host runs and who it is, and that it isn't what is here, to anyone, and doesn't fail for want of a registry to ask for a newer release", async () => {
       await using dir = await mkdtempDisposable(
         join(tmpdir(), "cumulus-status-")
       );
@@ -367,7 +527,11 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
         })};`
       );
       // From long ago.
-      await sandbox.restart(false, { ...secrets, COMMIT: "0".repeat(40) });
+      await sandbox.restart(false, {
+        ...secrets,
+        COMMIT: "0".repeat(40),
+        BUILD: "1".repeat(16)
+      });
 
       // Nothing of an operator's: neither who they are nor Cloudflare's token.
       const { code, stdout, stderr } = await cumulus(
@@ -376,16 +540,20 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
         ["--import", "@saeris/terrarium/register"]
       );
 
-      expect(stderr).toBe("");
+      // The sandbox's own words, as it reaches no registry: the command says nothing of it.
+      expect(stderr).toBe(
+        "Terrarium refused a request to https://registry.npmjs.org, which it doesn't own.\n"
+      );
       expect(JSON.parse(stdout)).toMatchObject({
         url: sandbox.url,
         host: {
           version: manifest.version,
           commit: "0".repeat(40),
+          build: "1".repeat(16),
           did: SERVICE_DID,
           signingKey: sandbox.signingKey
         },
-        checkout: { version: manifest.version },
+        project: { version: manifest.version },
         differs: true,
         newerRelease: null,
         done: false

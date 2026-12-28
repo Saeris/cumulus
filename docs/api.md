@@ -17,7 +17,7 @@ Methods are named by their NSID, and a list of methods after the first names the
 
 **`GET /.well-known/atproto-did`**. Anyone. At a group's address, the group's DID; on a host that holds one group (`SINGLE_GROUP`), at the host's own name once it holds it, and not found before.
 
-**`GET /xrpc/_health`**. Anyone. `{ version, commit }`: the commit it was built from, with `-dirty` after it where the code was changed since, or `null` where the build had no git to ask.
+**`GET /xrpc/_health`**. Anyone. `{ version, commit, build }`: the version of Cumulus; the commit the project it was built in was at, with `-dirty` after it where a file was changed since, or `null` where the build had no git to ask; and the build's own stamp, 16 hex digits no other build has, by which `cumulus deploy` knows the new version from the one before, or `null` where the Worker is run without what `cf build` gives it, as in a sandbox.
 
 **`GET com.atproto.server.describeServer`, `com.atproto.identity.resolveHandle`**. Anyone. As a PDS answers them, for the groups here; and `resolveHandle`, to a person, for anyone's handle, which the host asks the handle's own server or DNS, as the reference does. `describeServer`'s `availableUserDomains` is `HANDLE_DOMAIN`, or none on a host that holds one group, whose handle is the host's own name, under no domain.
 

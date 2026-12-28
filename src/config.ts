@@ -13,8 +13,10 @@ export interface Env {
   readonly BLOBS: R2Bucket;
   /** Its origin, with no trailing slash. Required: a Worker has no port to default to. */
   readonly PUBLIC_URL?: string;
-  /** The commit it was built from, which the build itself sets (`cloudflare.config.ts`): not a setting. */
+  /** The commit it was built from, which the build itself sets (`scripts/worker-config.ts`): not a setting. */
   readonly COMMIT?: string;
+  /** The stamp of the build it is, which no other build has, set as the commit is. */
+  readonly BUILD?: string;
   /** Its own DID: `did:web:` of the public URL's host unless set. */
   readonly SERVICE_DID?: string;
   /** The PLC directory its groups' identities are published to. */
@@ -60,6 +62,8 @@ export interface Config {
   readonly serviceDid: string;
   /** The commit it was built from, where the build knew one. */
   readonly commit: string | undefined;
+  /** The stamp of the build it is, where it was built with one. */
+  readonly build: string | undefined;
   readonly plcUrl: string;
   readonly handleDomain: string;
   /** In lower case. */
@@ -247,6 +251,7 @@ export const configFrom = (env: Env): Config => {
     publicUrl,
     serviceDid: env.SERVICE_DID ?? didWeb(host),
     commit: env.COMMIT,
+    build: env.BUILD,
     plcUrl: (env.PLC_URL ?? "https://plc.directory").replace(/\/+$/u, ""),
     handleDomain: handleDomain.toLowerCase(),
     reservedAddresses: reservedAddresses.map((label) => label.toLowerCase()),

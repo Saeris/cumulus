@@ -40,7 +40,7 @@ export interface DeployOptions {
 
 /** What a deploy is done with: tests stand in for each. */
 export interface DeployTools {
-  /** The checkout deployed. */
+  /** The project deployed. */
   readonly root: string;
   readonly cf: Cf;
   readonly fetcher: typeof fetch;
@@ -332,7 +332,9 @@ const settles = async (
       const host = await askHost(settings.url, fetcher);
       const other = v
         .parse(
-          v.array(v.picklist(["version", "commit", "did", "signingKey"])),
+          v.array(
+            v.picklist(["build", "version", "commit", "did", "signingKey"])
+          ),
           Object.keys(expected)
         )
         .find((name) => host[name] !== expected[name]);
@@ -362,7 +364,7 @@ const readBuilt = async (root: string, settings: Settings): Promise<Built> => {
   const { bundleDir, config } = (await readBuildOutput(root)).workers.default;
   const mainModule = config.manifest?.mainModule;
   const env = v.safeParse(
-    v.object({ PUBLIC_URL: text, COMMIT: v.optional(text) }),
+    v.object({ PUBLIC_URL: text, COMMIT: v.optional(text), BUILD: text }),
     config.env
   );
 
@@ -376,15 +378,13 @@ const readBuilt = async (root: string, settings: Settings): Promise<Built> => {
     throw new Error(`what cf built in ${root} is not of ${settings.file}`);
   }
 
-  // By this alone is the new version told from the one before it.
-  if (env.output.COMMIT === undefined) {
-    throw new Error(
-      `git doesn't say which commit ${root} is at, so nothing would tell this version from another: deploy from a checkout of the repository`
-    );
-  }
-
   return {
-    release: { version: manifest.version, commit: env.output.COMMIT.value },
+    release: {
+      // First, as by this alone the new version is told from any other: the same version of the same commit may be deployed again, with other settings.
+      build: env.output.BUILD.value,
+      version: manifest.version,
+      commit: env.output.COMMIT?.value ?? null
+    },
     digest: createHash("sha256")
       .update(JSON.stringify(config))
       .update(await readFile(join(bundleDir, mainModule)))
@@ -392,8 +392,12 @@ const readBuilt = async (root: string, settings: Settings): Promise<Built> => {
   };
 };
 
-const named = ({ version, commit }: Release): string =>
-  `cumulus ${version} at ${String(commit)}`;
+const named = ({ version, commit, build }: Release): string =>
+  [
+    `cumulus ${version}`,
+    ...(commit === null ? [] : [`at ${commit}`]),
+    ...(build === null ? [] : [`build ${build}`])
+  ].join(" ");
 
 /** Cloudflare's code for a bucket the account doesn't have. */
 const NO_BUCKET = 10_006;
@@ -668,15 +672,9 @@ const advance = async (
       );
 
       if (why === undefined) {
-        const same =
-          before?.host?.version === built.release.version &&
-          before.host.commit === built.release.commit;
-
         return {
           next: { at: "deployed", given, built, first },
-          says: same
-            ? "the host answers, as the release that ran before too: nothing it says tells the new version from that"
-            : "the host answers as what was deployed"
+          says: "the host answers as the build that was deployed"
         };
       }
 
