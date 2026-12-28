@@ -1,17 +1,11 @@
 /**
- * Changes a host's keys, by the kind of key named first. docs/keys.md says when each is done, and what it ends.
+ * What the commands that change a host's keys do (`cumulus.ts`), each a page of groups at a time until there are no more:
  *
- * `groups` gives every group whose keys were made before a time new ones, or only says how they stand (`--check`), page by page until there are no more (`test.cumulus.changeGroupKeys`):
+ * - `cumulus group-keys change` gives every group whose keys were made before a time new ones, or only says how they stand (`test.cumulus.changeGroupKeys`).
+ * - `cumulus rotation-key change` puts the host's rotation key (`PLC_ROTATION_KEY`) in the place of the one before it (`PLC_ROTATION_KEY_PREVIOUS`) in the DID document of every group that lists that still, or only says which list which (`test.cumulus.changeRotationKey`).
  *
- *     OPERATOR_PDS=https://pds.example OPERATOR=me.example OPERATOR_PASSWORD=… node scripts/change-keys.ts groups https://groups.example --before 2026-12-26T12:00:00Z [--group did:plc:…] [--check]
- *
- * `rotation` puts the host's rotation key (`PLC_ROTATION_KEY`) in the place of the one before it (`PLC_ROTATION_KEY_PREVIOUS`) in the DID document of every group that lists that still, or only says which list which (`--check`), page by page as well (`test.cumulus.changeRotationKey`):
- *
- *     OPERATOR_PDS=… OPERATOR=… OPERATOR_PASSWORD=… node scripts/change-keys.ts rotation https://groups.example [--check]
- *
- * Run by one of the host's operators (`HOST_ADMINS`), who signs in at their own PDS (an app password will do), which signs them service auth for the one method. Either may be stopped and run again, `groups` with the same `--before`: what is done stays done. It exits 1 unless it is done: every group's keys made since, and those its DID document names; or no group needing the rotation key before any more.
+ * The operator signs in at their own PDS, which signs them service auth for the one method. Either may be stopped and run again, the first with the same time: what is done stays done.
  */
-import { parseArgs } from "node:util";
 import type { Operator } from "./group-keys.ts";
 
 const CHANGE_KEYS = "test.cumulus.changeGroupKeys";
@@ -222,77 +216,3 @@ export const changeRotation = async (
     check
   );
 };
-
-const USAGE = `usage: node scripts/change-keys.ts groups <host> --before <datetime> [--group <did>] [--check]
-       node scripts/change-keys.ts rotation <host> [--check]`;
-
-/** What each kind of key's arguments run: its report, and whether it is done. */
-const COMMANDS: Readonly<
-  Record<
-    string,
-    (
-      args: readonly string[],
-      operator: Operator
-    ) => Promise<{ readonly done: boolean }>
-  >
-> = {
-  async groups(args, operator) {
-    const {
-      positionals: [host = "", ...rest],
-      values: { before = "", group, check = false }
-    } = parseArgs({
-      args: [...args],
-      allowPositionals: true,
-      options: {
-        before: { type: "string" },
-        group: { type: "string" },
-        check: { type: "boolean" }
-      }
-    });
-
-    if (!URL.canParse(host) || before === "" || rest.length > 0) {
-      throw new Error(USAGE);
-    }
-
-    return changeGroups(host, { before, group, check }, operator);
-  },
-  async rotation(args, operator) {
-    const {
-      positionals: [host = "", ...rest],
-      values: { check = false }
-    } = parseArgs({
-      args: [...args],
-      allowPositionals: true,
-      options: { check: { type: "boolean" } }
-    });
-
-    if (!URL.canParse(host) || rest.length > 0) {
-      throw new Error(USAGE);
-    }
-
-    return changeRotation(host, check, operator);
-  }
-};
-
-if (import.meta.main) {
-  const [kind = "", ...args] = process.argv.slice(2);
-  const {
-    OPERATOR_PDS: pds = "",
-    OPERATOR: identifier = "",
-    OPERATOR_PASSWORD: password = ""
-  } = process.env;
-  const command = COMMANDS[kind];
-
-  if (command === undefined) {
-    throw new Error(USAGE);
-  }
-
-  if (pds === "" || identifier === "" || password === "") {
-    throw new Error("OPERATOR_PDS, OPERATOR and OPERATOR_PASSWORD are needed");
-  }
-
-  const report = await command(args, { pds, identifier, password });
-
-  process.stdout.write(`${JSON.stringify(report, undefined, 2)}\n`);
-  process.exitCode = report.done ? 0 : 1;
-}

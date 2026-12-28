@@ -1,6 +1,6 @@
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { everyGroup, run, type Report } from "../../scripts/group-keys";
+import { everyGroup, storeKeys, type Report } from "../../scripts/group-keys";
 import type { Resealed } from "../group-keys";
 import { keyId, open, seal, under } from "../sealed-keys";
 import { startSandbox, type Sandbox } from "./sandbox";
@@ -145,7 +145,7 @@ describe("a host's key-encryption key", { timeout: 120_000 }, () => {
     return answer.body as unknown as Resealed;
   };
 
-  /** Every group, by the script an operator runs, a group to a page so that it pages. */
+  /** Every group, by the command an operator runs, a group to a page so that it pages. */
   const all = async (check: boolean): Promise<Report> =>
     everyGroup(async (input) => reseal({ ...input, limit: 1 }), check);
 
@@ -402,7 +402,7 @@ describe("a host's key-encryption key", { timeout: 120_000 }, () => {
     await expect(all(true)).resolves.toMatchObject({ done: true });
   });
 
-  it("is run by the script the runbook names, signed in at the operator's own PDS", async () => {
+  it("is run by the command the runbook names, signed in at the operator's own PDS", async () => {
     const secrets = {
       pds: oscar.endpoint,
       identifier: oscar.handle,
@@ -410,7 +410,7 @@ describe("a host's key-encryption key", { timeout: 120_000 }, () => {
     };
 
     await expect(
-      run(sandbox.url, true, secrets, async (input, init) =>
+      storeKeys(sandbox.url, true, secrets, async (input, init) =>
         sandbox.terrarium.fetch(new Request(input, init))
       )
     ).resolves.toEqual({

@@ -49,6 +49,7 @@ Most files in `src/` open with a comment saying what they do and which part of t
 | `src/migration.ts`, `src/plc.ts`, `src/rotation-keys.ts`          | a group leaving or arriving by the standard account migration flow, its PLC operations, and which host key signs them       |
 | `src/recovery.ts`, `src/recovery-keys.ts`                         | the rotation keys a group's stewards hold, as the directory lists them, and what the group's object notes of who added each |
 | `src/sealed-keys.ts`, `src/group-keys.ts`, `src/change-keys.ts`   | how a group's private keys are stored, storing every group's again, and giving every group new ones or another rotation key |
+| `scripts/cumulus.ts`                                              | the `cumulus` command, by which an operator asks those of every group ([Keys](./keys.md#asking-it-of-every-group))          |
 | `src/absent.ts`                                                   | the reference console's methods for what this host doesn't have                                                             |
 | `src/repo/`                                                       | the repo engine and block storage, adapted from [Cirrus](https://github.com/ascorbic/cirrus) (see [NOTICE](../NOTICE))      |
 

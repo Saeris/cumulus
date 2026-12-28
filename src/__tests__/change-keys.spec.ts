@@ -143,7 +143,7 @@ const ask = async (
   who = oscar
 ): Promise<Answer> => call(sandbox, who, CHANGE, { body });
 
-/** Every group, as the script an operator runs asks, a few to a page so that it pages. */
+/** Every group, as the command an operator runs asks, a few to a page so that it pages. */
 const all = async (before: string, check: boolean): Promise<Report> =>
   everyGroup(
     async (input) => {
@@ -895,7 +895,7 @@ describe("new keys for a host's groups", () => {
         await works(group.did);
       });
 
-      it("are asked of every group by the script the runbook names, signed in at the operator's own PDS, which says what is left to do", async () => {
+      it("are asked of every group by the command the runbook names, signed in at the operator's own PDS, which says what is left to do", async () => {
         const before = now();
         const secrets = {
           pds: oscar.endpoint,
