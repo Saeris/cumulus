@@ -27,6 +27,7 @@ const PROCEDURES = [
   "org.atgrp.cancelJoinRequest",
   "org.atgrp.leaveGroup",
   "org.atgrp.denyJoinRequest",
+  "test.cumulus.forgetMember",
   "org.atgrp.mod.submitReport",
   "org.atgrp.mod.submitAppeal",
   "org.atgrp.mod.updateSubject",

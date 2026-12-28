@@ -122,6 +122,7 @@ import { decapsulated } from "./kem";
 import { Moderation } from "./moderation";
 import { didRkey } from "./core/member-writes";
 import { MEMBER_RECORD } from "./core/space-policy";
+import { Erasures } from "./erasures";
 import { PublicWrites } from "./public-writes";
 import {
   Spaces,
@@ -364,7 +365,8 @@ export class GroupDO extends DurableObject<Env> {
       },
       new Moderation(ctx.storage.sql),
       this.#activity,
-      new PublicWrites(ctx.storage.sql)
+      new PublicWrites(ctx.storage.sql),
+      new Erasures(ctx.storage.sql)
     );
     ctx.storage.sql.exec(arrivalTable("arrival"));
 
@@ -458,11 +460,17 @@ export class GroupDO extends DurableObject<Env> {
     );
   }
 
-  /** Takes back the invites lapsed by now, and lets back into the writer sets whoever a label lapsed by now held out of them, one write at a time with the rest, and sets the alarm for the next to lapse. */
+  /** Takes back the invites lapsed by now, lets back into the writer sets whoever a label lapsed by now held out of them, and drops the last of whoever was forgotten three days ago, one write at a time with the rest, and sets the alarm for the next to lapse. */
   async #sweepLapsed(): Promise<void> {
     await this.#serially(async () => {
       await this.#group.sweepInvites(Date.now());
       this.#group.holdTakenDown();
+
+      const now = Date.now();
+
+      this.#group.dropForgotten(now, (did) => {
+        this.#credentials.forgetWordOf(did, now);
+      });
     });
 
     const next = this.#group.nextLapse();
@@ -652,7 +660,7 @@ export class GroupDO extends DurableObject<Env> {
     return done;
   }
 
-  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, goes on with a change of keys the directory may have taken, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite or takedown to lapse. */
+  /** Ends an arrival lapsed, withdraws a PLC operation handed out that is due, goes on with a change of keys the directory may have taken, takes back the invites lapsed, lets back in whom a takedown lapsed held out of the writer sets, drops the last of whoever was forgotten, hands the outbox over, deletes the files owed deletion, sends the word owed, and sets itself for the next upload, invite, takedown or wait of someone forgotten to lapse. */
   override async alarm(): Promise<void> {
     await this.#lapseArrival(Date.now());
     await this.#withdrawDue(Date.now());
@@ -3590,6 +3598,25 @@ export class GroupDO extends DurableObject<Env> {
       this.#group.denyJoinRequest(by, member, (aud) =>
         forHost(serviceDid, aud)
       );
+
+      return undefined;
+    });
+  }
+
+  async forgetMember(
+    by: string,
+    member: string,
+    serviceDid: string
+  ): Promise<Answer<undefined>> {
+    return this.#changing(async () => {
+      await this.#group.forgetMember(by, member, (aud) =>
+        forHost(serviceDid, aud)
+      );
+      this.ctx.storage.transactionSync(() => {
+        this.#recovery.forgetPerson(member);
+        this.#grants.forgetPerson(member);
+        this.#endGrantReads();
+      });
 
       return undefined;
     });

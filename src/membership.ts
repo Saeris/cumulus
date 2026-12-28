@@ -208,6 +208,30 @@ export const denyJoinRequest = async (
   return {};
 };
 
+/** `test.cumulus.forgetMember`, a method of this host's own: the spec has none by which a host forgets someone. */
+export const forgetMember = async (
+  asking: Asking,
+  sent: Sent
+): Promise<Record<string, never>> => {
+  const lxm = "test.cumulus.forgetMember";
+
+  const {
+    did,
+    me,
+    sent: body
+  } = await doing(asking, "POST", lxm, () => checked(lxm, sent));
+
+  await answered(
+    groupObject(asking.env, did).forgetMember(
+      me,
+      text(body, "member") ?? "",
+      asking.config.serviceDid
+    )
+  );
+
+  return {};
+};
+
 export const listJoinRequests = async (
   asking: Asking,
   sent: Sent<Record<string, unknown>>

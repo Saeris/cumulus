@@ -84,6 +84,11 @@ export class PublicWrites {
     );
   }
 
+  /** Forgets the writes counted of `did`. */
+  forgetPerson(did: string): void {
+    this.#sql.exec("DELETE FROM public_write WHERE did = ?", did);
+  }
+
   /** Forgets every write counted: the group is gone. */
   forget(): void {
     this.#sql.exec("DELETE FROM public_write");

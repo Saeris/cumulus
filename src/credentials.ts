@@ -1,6 +1,7 @@
 /**
  * What a group keeps as the authority of its spaces, beside the spaces themselves (`spaces.ts`), as the reference group host keeps it (`authority.rs`, `store.rs`): the credentials it issued to each user (so a member put out has theirs revoked) and those revoked, until they would have lapsed anyway; the delegation tokens it signed for a grant (`getDelegationToken`), and the credentials those bought, which end with the grant or with its member's reading; the syncers registered to hear of a space's changes, while their credential lasts; and the word it owes others, kept until it is delivered or given up: `notifySpaceUpdate` to a syncer, `notifyCredentialsRevoked` to a writer's PDS, and, as a writer itself in a space elsewhere (an invitee's inbox), `notifyRepoUpdate` to that space's authority.
  */
+import { names } from "./activity";
 import { integer, text } from "./sql";
 
 /** The table of word owed, as `name`: each notice's kind one of `Notice["kind"]`, and its state one of `Notice["state"]`, a lease while, and only while, it is being sent. */
@@ -567,6 +568,22 @@ export class Credentials {
     const at = row?.["at"];
 
     return typeof at === "number" ? at : undefined;
+  }
+
+  /** Gives up the word owed that names `did` (of a write or a space of theirs, or to their host) and should have landed by `now`, without waiting for the try that would. */
+  forgetWordOf(did: string, now: number): void {
+    for (const row of this.#sql
+      .exec(
+        "SELECT id, space, target, body FROM notice WHERE deliver_by <= ?",
+        now
+      )
+      .toArray()) {
+      if (
+        ["space", "target", "body"].some((key) => names(text(row[key]), did))
+      ) {
+        this.#sql.exec("DELETE FROM notice WHERE id = ?", integer(row["id"]));
+      }
+    }
   }
 
   /** Forgets everything here: the group is gone. */

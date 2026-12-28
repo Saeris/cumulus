@@ -34,13 +34,14 @@ export const TIERS = [
   "authParticipate"
 ] as const;
 
-/** The action each of the host's methods a permission set lists asks of the member who signed the app in: the spec's methods alone, as its sets list no other. */
+/** The action each of the host's methods an app acting as the group calls asks of the member who signed the app in: the spec's, which its permission sets list, and this host's own, which none does, so an app asks for it by name. */
 export const ASKS: ReadonlyMap<string, Action> = new Map([
   [`${NS}.listJoinRequests`, "admit"],
   [`${NS}.denyJoinRequest`, "admit"],
   [`${NS}.mod.querySubjects`, "mod.read"],
   [`${NS}.mod.querySubjectHistory`, "mod.read"],
-  [`${NS}.mod.updateSubject`, "mod.resolve"]
+  [`${NS}.mod.updateSubject`, "mod.resolve"],
+  ["test.cumulus.forgetMember", "mod.resolve"]
 ]);
 
 /** One of the group's spaces, and what the approving member's roles may do in it. */
@@ -59,7 +60,7 @@ export interface Holding {
   readonly group: string;
   /** The actions their roles carry. */
   readonly actions: ReadonlySet<Action>;
-  /** The spec's methods a group session calls ({@link ASKS}) that their roles' own `rpc:` permissions let them call at this host. */
+  /** The methods a group session calls ({@link ASKS}) that their roles' own `rpc:` permissions let them call at this host. */
   readonly calls: ReadonlySet<string>;
   /** What their roles' own records let them write in the public repo, by collection (`*` for every one). */
   readonly repo: Writes;
@@ -359,7 +360,7 @@ const writing = (scope: string): boolean => {
  * - another app's permission set, read as `sets` holds it, as far as the roles grant its parts, each judged as the same scope asked for alone is below (a collection as `repo:C`, a method as `rpc:M`, a space permission as `space:`): the whole set when they grant every part, else the parts they grant;
  * - `repo:C`, for roles whose own records' grants hold each write it asks of `C`, by `repo:C` or `repo:*`: a space's policy grants nothing beyond its space;
  * - `transition:generic` and `transition:chat.bsky`, for roles with `repo:*`;
- * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks or an `rpc:` permission for it, checked again at each call;
+ * - `rpc:M`, a method of another service, for roles with `repo:*`; or one of the spec's own, or this host's, a group session calls ({@link ASKS}), for this host or any, for roles holding the action it asks or an `rpc:` permission for it, checked again at each call;
  * - `rpc:*`, every method of one service named by its DID and `#fragment`, neither this host nor the group itself, for roles with `repo:*` (from the reference's v0.16.0);
  * - `space:T?…&manage=…`, managing spaces, for roles whose own permissions cover all it names, or, naming one space, by that space's own policy ({@link manages}). One that names records too is decided as two, the records and the managing;
  * - `space:org.atgrp.inbox?…`, people's inboxes, for roles that may invite, as far as it asks for invites;
@@ -433,7 +434,7 @@ export const narrow = (
       );
     } else if (rpc !== null) {
       keep = rpc.lxm.every((lxm) => {
-        if (lxm.startsWith(`${NS}.`)) {
+        if (lxm.startsWith(`${NS}.`) || ASKS.has(lxm)) {
           return (
             mayGive(lxm, actions, calls) &&
             (rpc.aud === "*" || held.forHost(rpc.aud))

@@ -5,6 +5,7 @@
  */
 import { fromBase16, fromBase64Url, toBase64Url } from "@atcute/multibase";
 import { decodeUtf8From, encodeUtf8 } from "@atcute/uint8array";
+import { names } from "./activity";
 import type { Config } from "./config";
 import { hmac, random } from "./dpop";
 import { integer, text } from "./sql";
@@ -368,6 +369,26 @@ export class Grants {
   revokeMember(member: string): void {
     this.#sql.exec("DELETE FROM grant_token WHERE member = ?", member);
     this.#sql.exec("DELETE FROM oauth_code WHERE member = ?", member);
+  }
+
+  /** Ends every grant, and forgets every code, whose scope names `did`: a token for their inbox, lapsed or not, kept as what the group wrote there with. */
+  forgetPerson(did: string): void {
+    for (const table of ["grant_token", "oauth_code"]) {
+      this.#sql.exec(
+        `DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(
+          this.#sql
+            .exec(`SELECT rowid AS at, scope FROM ${table}`)
+            .toArray()
+            .filter((row) =>
+              [did, encodeURIComponent(did)].some((name) =>
+                names(text(row["scope"]), name)
+              )
+            )
+            .map((row) => integer(row["at"]))
+        )
+      );
+    }
   }
 
   /** Ends every grant, and every code an approval left: the group is taken down. What was spent stays spent. */

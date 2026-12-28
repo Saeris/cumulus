@@ -100,6 +100,7 @@ import {
   caller,
   cancelJoinRequest,
   denyJoinRequest,
+  forgetMember,
   declineInvite,
   getActorGroups,
   getActorInvites,
@@ -941,6 +942,9 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.denyJoinRequest": async (c, config) =>
     c.json(await denyJoinRequest(asking(c, config), await input(c))),
+
+  "test.cumulus.forgetMember": async (c, config) =>
+    c.json(await forgetMember(asking(c, config), await input(c))),
 
   "org.atgrp.mod.submitReport": async (c, config) =>
     c.json(await submitReport(asking(c, config), await input(c))),
