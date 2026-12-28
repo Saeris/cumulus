@@ -54,6 +54,21 @@ export default defineConfig({
       "examples/examples.lock.json"
     ]
   },
+  // ── The package (tsdown) ────────────────────────────────────────────
+  // What a host's own project has of Cumulus: the Worker, which `cf build` bundles there; what describes it (`cloudflare.config.ts`); and the command, as JavaScript, as Node runs no TypeScript in node_modules.
+  pack: {
+    entry: {
+      index: "src/index.ts",
+      config: "scripts/worker-config.ts",
+      cumulus: "scripts/cumulus.ts"
+    },
+    clean: true,
+    format: ["esm"],
+    dts: { sourcemap: false },
+    outDir: "./dist",
+    // The runtime's own module, which no package has, is left to it. Nothing from node_modules is taken into the bundle: what is used belongs in `dependencies`, and packing fails where it isn't there.
+    deps: { neverBundle: [/^cloudflare:/u], onlyBundle: [] }
+  },
   // ── Testing (Vitest) ────────────────────────────────────────────────
   test: {
     // The examples' end-to-end runs (`e2e/`), slow and browser-driven, only when asked: `yarn test:examples` runs them alone, `yarn test:all` with the rest.

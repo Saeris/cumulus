@@ -3,10 +3,34 @@
   "version": "0.0.0",
   "private": true,
   "description": "A group host for Atmosphere Groups (org.atgrp) on Cloudflare Workers and Durable Objects",
+  "homepage": "https://github.com/Saeris/cumulus#readme",
   "license": "MIT",
   "author": "Drake Costa <drake@saeris.io> (https://saeris.gg)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Saeris/cumulus.git"
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
   "type": "module",
-  "bin": "./scripts/cumulus.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "default": "./dist/index.mjs"
+    },
+    "./config": {
+      "types": "./dist/config.d.mts",
+      "default": "./dist/config.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "bin": "./dist/cumulus.mjs",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "engines": {
     "node": ">=24.0.0"
   },
@@ -29,6 +53,7 @@
     "@atcute/uint8array": "^1.2.1",
     "@atproto/oauth-scopes": "^0.6.0",
     "@bomb.sh/router": "0.8.0",
+    "@cloudflare/build-output-utils": "^1.0.5",
     "@getcirrus/oauth-provider": "0.8.0",
     "@saeris/valicon": "^0.5.0",
     "hono": "^5.0.0",
@@ -44,7 +69,6 @@
     "@atproto/pds": "^0.6.1",
     "@atproto/repo": "^0.12.0",
     "@atproto/space": "^0.1.0",
-    "@cloudflare/build-output-utils": "1.0.5",
     "@cloudflare/workers-types": "^5.20261119.1",
     "@getcirrus/space-conformance": "0.2.0",
     "@saeris/configs": "^1.7.0",
@@ -60,6 +84,10 @@
     "vitest": "catalog:",
     "wrangler": "4.177.0"
   },
+  "peerDependencies": {
+    "cf": "^1.4.0",
+    "wrangler": "^4.177.0"
+  },
   "resolutions": {
     "better-sqlite3": "^13.2.0",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
@@ -67,6 +95,8 @@
   },
   "scripts": {
     "build": "cf build",
+    "cumulus": "node scripts/cumulus.ts",
+    "prepack": "vp pack",
     "spec:sync": "node scripts/spec-sync.ts sync",
     "spec:check": "node scripts/spec-sync.ts check",
     "test:examples": "CUMULUS_EXAMPLES=only vp test run",

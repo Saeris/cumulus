@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { join } from "node:path";
 import {
   argument,
   cli,
@@ -24,6 +23,8 @@ import { changeGroups, changeRotation } from "./change-keys.ts";
 import { deploy } from "./deploy.ts";
 import { storeKeys, type Operator } from "./group-keys.ts";
 import { newKeys } from "./host-keys.ts";
+import { init, resourceName } from "./init.ts";
+import { projectAt } from "./project.ts";
 import { statusOf } from "./status.ts";
 
 /**
@@ -43,14 +44,11 @@ const check = toggle(
   description("Change nothing: only say how each group stands")
 );
 
-/** The checkout this is run from, which is what is deployed. */
-const ROOT = join(import.meta.dirname, "..");
-
 const deployment = option(
   name("deployment"),
   env("CUMULUS_DEPLOYMENT"),
   description(
-    "The file the deployment's settings are in (default cumulus.deployment.ts, in the checkout)"
+    "The file the deployment's settings are in (default cumulus.deployment.ts, in the project)"
   ),
   schema(v.optional(v.string()))
 );
@@ -113,9 +111,78 @@ const app = command(
   description("Look after an Atmosphere Groups host, as one of its operators."),
   version(manifest.version),
   command(
+    name("init"),
+    description(
+      "Make a project for a new host, with its settings filled in. It installs nothing and runs nothing, and says what to run next"
+    ),
+    argument(
+      name("dir"),
+      description(
+        "The directory to make it in: a new one, or an empty one (default this one)"
+      ),
+      schema(v.optional(v.string(), "."))
+    ),
+    option(
+      name("url"),
+      description(
+        "The host's address, for good, such as https://group.example.com"
+      ),
+      schema(v.pipe(v.string("the host's address is needed"), v.url()))
+    ),
+    option(
+      name("founders"),
+      description(
+        "Who may start a group: their DIDs, with commas between them"
+      ),
+      schema(
+        v.pipe(
+          v.string("the DID of whoever starts the group is needed"),
+          v.transform((given) => given.split(",").map((did) => did.trim())),
+          v.array(v.pipe(v.string(), valicon.did()))
+        )
+      )
+    ),
+    option(
+      name("handle-domain"),
+      description(
+        "Make a host for many groups, with handles under this domain, such as .groups.example.com (default a host for one group, with the host's own name)"
+      ),
+      schema(
+        v.optional(
+          v.pipe(
+            v.string(),
+            v.startsWith(".", "it starts with a dot"),
+            // As any group's handle under it would be.
+            v.transform((domain) => `group${domain}`),
+            valicon.handle(),
+            v.transform((handle) => handle.slice("group".length))
+          )
+        )
+      )
+    ),
+    option(
+      name("name"),
+      description(
+        "The Worker's name in the Cloudflare account (default the address's own, with dashes for its dots)"
+      ),
+      schema(v.optional(resourceName))
+    ),
+    option(
+      name("bucket"),
+      description(
+        "The R2 bucket for the groups' files (default the Worker's name, and -blobs)"
+      ),
+      schema(v.optional(resourceName))
+    ),
+    toggle(
+      name("check"),
+      description("Write nothing: only say what would be written")
+    )
+  ),
+  command(
     name("deploy"),
     description(
-      "Deploy the host from this checkout, check that it answers, and go back to the version before if it doesn't. Cloudflare is reached as cf reaches it: by CLOUDFLARE_API_TOKEN, or signed in with cf auth login"
+      "Deploy the host from this project, check that it answers, and go back to the version before if it doesn't. Cloudflare is reached as cf reaches it: by CLOUDFLARE_API_TOKEN, or signed in with cf auth login"
     ),
     deployment,
     option(
@@ -245,6 +312,10 @@ const reason = (error: unknown): string => {
     : `${error.message}: ${reason(error.cause)}`;
 };
 
+/** What `run` does in the project this is run in. */
+const inProject = async <T>(run: (root: string) => Promise<T>): Promise<T> =>
+  run(projectAt(process.cwd()));
+
 /** Prints what `run` reports. */
 const print = async (
   run: Promise<{ readonly done: boolean }>
@@ -283,25 +354,37 @@ if (!result.ok) {
       process.exitCode = 1;
       break;
     }
+    case "/init": {
+      const { model } = result;
+
+      await print(init({ ...model, handleDomain: model["handle-domain"] }));
+      break;
+    }
     case "/deploy": {
       const { model } = result;
 
       await print(
-        deploy(
-          {
-            deployment: model.deployment,
-            secrets: model.secrets,
-            check: model.check,
-            waitMs: model.wait * 1000,
-            firstWaitMs: model["first-wait"] * 1000
-          },
-          { root: ROOT, cf: cfIn(ROOT), fetcher: fetch, pollMs: 5000 }
+        inProject(async (root) =>
+          deploy(
+            {
+              deployment: model.deployment,
+              secrets: model.secrets,
+              check: model.check,
+              waitMs: model.wait * 1000,
+              firstWaitMs: model["first-wait"] * 1000
+            },
+            { root, cf: cfIn(root), fetcher: fetch, pollMs: 5000 }
+          )
         )
       );
       break;
     }
     case "/status": {
-      await print(statusOf(ROOT, result.model.deployment, fetch));
+      const { model } = result;
+
+      await print(
+        inProject(async (root) => statusOf(root, model.deployment, fetch))
+      );
       break;
     }
     case "/keys/new": {

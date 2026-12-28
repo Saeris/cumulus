@@ -1581,7 +1581,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@cloudflare/build-output-utils@npm:1.0.5, @cloudflare/build-output-utils@npm:^1.0.0":
+"@cloudflare/build-output-utils@npm:^1.0.0, @cloudflare/build-output-utils@npm:^1.0.5":
   version: 1.0.5
   resolution: "@cloudflare/build-output-utils@npm:1.0.5"
   dependencies:
@@ -3376,7 +3376,7 @@ __metadata:
     "@atproto/repo": "npm:^0.12.0"
     "@atproto/space": "npm:^0.1.0"
     "@bomb.sh/router": "npm:0.8.0"
-    "@cloudflare/build-output-utils": "npm:1.0.5"
+    "@cloudflare/build-output-utils": "npm:^1.0.5"
     "@cloudflare/workers-types": "npm:^5.20261119.1"
     "@getcirrus/oauth-provider": "npm:0.8.0"
     "@getcirrus/space-conformance": "npm:0.2.0"
@@ -3395,11 +3395,14 @@ __metadata:
     vite-plus: "catalog:"
     vitest: "catalog:"
     wrangler: "npm:4.177.0"
+  peerDependencies:
+    cf: ^1.4.0
+    wrangler: ^4.177.0
   dependenciesMeta:
     better-sqlite3:
       built: true
   bin:
-    cumulus: ./scripts/cumulus.ts
+    cumulus: ./dist/cumulus.mjs
   languageName: unknown
   linkType: soft
 
