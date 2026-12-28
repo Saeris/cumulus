@@ -17,7 +17,7 @@ import { askHost, type HostSays, type Release } from "./host.ts";
  *
  * - `reading` the deployment's settings and the secrets given, `building` the Worker, and `asking` Cloudflare what is there: a first deploy goes on to `clearing`, a later one to `comparing`.
  * - `clearing`: a first deploy needs the host's secrets, and an address nothing else is at.
- * - `comparing`: a later one finds out what the host answers now, and that the secrets given, if any, are its own.
+ * - `comparing`: a later one finds out what the host answers now, and that the secrets given, if any, are its own. They aren't sent again: the host keeps those it has.
  * - `uploading`, then `verifying`, which ends `deployed`; or `failed`, on a first deploy, which has nothing to go back to.
  * - `returning` to the version before, where a later deploy went wrong, then `reverifying`, which ends `rolled-back`; or `failed`, where that doesn't answer either.
  * - With `check`, `rehearsing` after `building`, which ends `checked`.
@@ -592,10 +592,16 @@ const advance = async (
 
       return {
         next: { at: "uploading", given, built, before: { version, host } },
-        says:
+        says: [
           host === undefined
             ? "the host doesn't answer"
-            : `the host runs ${named(host)}`
+            : `the host runs ${named(host)}`,
+          ...(given.secrets === undefined
+            ? []
+            : [
+                `the SIGNING_KEY in ${given.secrets.file} is its own, and nothing in the file is sent: it keeps the secrets it has`
+              ])
+        ].join("; ")
       };
     }
     case "uploading": {
@@ -617,9 +623,10 @@ const advance = async (
         named(built.release),
         // A first deploy makes the bucket, which `cf` does by itself. Later it is there, and one that isn't is a mistake in its name: an empty one in its place would look like every file lost.
         ...(first ? [] : ["--no-provision"]),
-        ...(given.secrets === undefined
-          ? []
-          : ["--secrets-file", given.secrets.file])
+        // Only a first deploy sends the keys. Later the host keeps those it has: a file given then was held to the host's signing key (`comparing`), which says nothing of the rest of it, and another rotation key sent in their place is one none of its groups list.
+        ...(first && given.secrets !== undefined
+          ? ["--secrets-file", given.secrets.file]
+          : [])
       ]);
 
       if (ran.code === 0) {

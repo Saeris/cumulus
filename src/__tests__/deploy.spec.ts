@@ -521,6 +521,28 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       });
     });
 
+    it("sends no secrets again, as a file with the host's signing key may hold another rotation key, which nothing could tell", async () => {
+      await already();
+
+      // Its own signing key, so it passes for the host's, with the rotation and encryption keys of another.
+      const mixed = await write(
+        JSON.stringify({
+          ...others.secrets,
+          SIGNING_KEY: own.secrets.SIGNING_KEY
+        }),
+        "json"
+      );
+      const report = await run({ secrets: mixed });
+
+      expect(report).toMatchObject({ outcome: "deployed", first: false });
+      expect(cloudflare.changes).toEqual([
+        `deploy --prebuilt --message cumulus 0.0.0 at ${COMMIT.now} --no-provision`
+      ]);
+      expect(
+        report.steps.find(({ step }) => step === "comparing")?.says
+      ).toContain("nothing in the file is sent");
+    });
+
     it("refuses secrets where the host doesn't answer, as nothing says whose they are", async () => {
       await already({ SIGNING_KEY: "" });
       await expectRefused(run({ secrets: own.file }), "leave out --secrets");

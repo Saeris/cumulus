@@ -121,7 +121,7 @@ const app = command(
     option(
       name("secrets"),
       description(
-        "The file cumulus keys new wrote: needed the first time. Later the host keeps the secrets it has"
+        "The file cumulus keys new wrote: needed the first time, and sent only then. Later the host keeps the secrets it has"
       ),
       schema(v.optional(v.string()))
     ),
