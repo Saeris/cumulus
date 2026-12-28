@@ -4,9 +4,15 @@ This is for someone about to read or change Cumulus's code: what runs where, wha
 
 ## The Worker and its bindings
 
-One Worker, on [Hono](https://hono.dev), routes each request by the host it asks for (`src/app.ts`): a group's address, one label under `HANDLE_DOMAIN`, or the host's own name. On a host that holds one group (`SINGLE_GROUP`), whose group's handle is the host's own name, that name stays the host's for every route, and only `/.well-known/atproto-did` and `resolveHandle` answer it with the group's DID, as they look the name up in the registry. Two kinds of SQLite-backed Durable Object hold everything, bound as `cloudflare.config.ts` declares them: `GROUP` (`GroupDO`) and `HOST` (`HostDO`), with an R2 bucket bound as `BLOBS` for files. Its settings are the Worker's variables and secrets, read by `src/config.ts` (the table is in the [README](../README.md#-configuration)).
+One Worker, on [Hono](https://hono.dev), routes each request by the host it asks for (`src/app.ts`): a group's address, one label under `HANDLE_DOMAIN`, or the host's own name. On a host that holds one group (`SINGLE_GROUP`), whose group's handle is the host's own name, that name stays the host's for every route, and only `/.well-known/atproto-did` and `resolveHandle` answer it with the group's DID, as they look the name up in the registry. Two kinds of SQLite-backed Durable Object hold everything, bound as `scripts/worker-config.ts` declares them: `GROUP` (`GroupDO`) and `HOST` (`HostDO`), with an R2 bucket bound as `BLOBS` for files. Its settings are the Worker's variables and secrets, read by `src/config.ts` (the table is in the [README](../README.md#-configuration)).
 
 Nothing uses the Cache API, Email Workers or anything else [celld](https://github.com/denoland/celld) lacks: only SQLite-backed Durable Objects, alarms, hibernating WebSockets and Durable Object RPC. It hasn't been run on celld yet.
+
+## The project it is built in
+
+`cf` builds and deploys a project: a directory with a `cloudflare.config.ts`, whose Worker's entry is its `src/index.ts`. This repository is one, and so is a project that has `@saeris/cumulus` from npm, as `cumulus init` makes it (`scripts/init.ts`), whose files take the same things from the package. It has three entries, bundled by `vp pack` (`pack`, in `vite.config.ts`): the Worker and its two classes (`src/index.ts`, as `@saeris/cumulus`), what describes it to `cf` (`scripts/worker-config.ts`, as `@saeris/cumulus/config`), and the `cumulus` command (`scripts/cumulus.ts`), compiled, as Node runs no TypeScript in `node_modules`. So `cumulus` never takes where its own code is for the project: it goes by the directory it is run in (`scripts/project.ts`), and runs the `cf` installed for that project.
+
+`hostConfig`, in `scripts/worker-config.ts`, gives each build a stamp of its own (`BUILD`) beside the project's commit (`COMMIT`), and `_health` answers both. The stamp is what a deploy is checked by: `cumulus deploy` reads it from what `cf build` left and is done only when the host answers with it.
 
 ## What each Durable Object keeps
 
@@ -37,20 +43,21 @@ Who may do what is read from the group's records alone, as the reference host re
 
 Most files in `src/` open with a comment saying what they do and which part of the reference host they answer as. A few to start from:
 
-| File                                                              | What it holds                                                                                                               |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`, `src/app.ts`                                      | the Worker's entry and its routes, by the host a request asks for                                                           |
-| `src/group-do.ts`, `src/group.ts`                                 | a group's Durable Object, and the group it keeps: its account, its spaces and what it holds in them                         |
-| `src/host-do.ts`, `src/requests.ts`                               | the host's Durable Object: the registry, the indexes and the firehose, and what signing in keeps before any group is named  |
-| `src/core/rbac.ts`, `src/core/member-writes.ts`                   | what a group's records let each person do, as pure functions, and writing roles and memberships as the group                |
-| `src/oauth.ts`, `src/core/narrow.ts`, `src/console.ts`            | the OAuth authorization server, what an app signed in as a group is given, and signing a person in to the console           |
-| `src/spaces.ts`, `src/space-reads.ts`, `src/core/space-policy.ts` | the group as its spaces' authority and repo host, and the policies it keeps them under                                      |
-| `src/space-index.ts`, `src/space-records.ts`                      | the index of a group's spaces, every writer's records in one place, how each writer's repo is read into it, and its listing |
-| `src/migration.ts`, `src/plc.ts`, `src/rotation-keys.ts`          | a group leaving or arriving by the standard account migration flow, its PLC operations, and which host key signs them       |
-| `src/recovery.ts`, `src/recovery-keys.ts`                         | the rotation keys a group's stewards hold, as the directory lists them, and what the group's object notes of who added each |
-| `src/sealed-keys.ts`, `src/group-keys.ts`, `src/change-keys.ts`   | how a group's private keys are stored, storing every group's again, and giving every group new ones or another rotation key |
-| `scripts/cumulus.ts`                                              | the `cumulus` command, by which an operator asks those of every group ([Keys](./keys.md)), and deploys a host (`deploy.ts`) |
-| `src/absent.ts`                                                   | the reference console's methods for what this host doesn't have                                                             |
-| `src/repo/`                                                       | the repo engine and block storage, adapted from [Cirrus](https://github.com/ascorbic/cirrus) (see [NOTICE](../NOTICE))      |
+| File                                                              | What it holds                                                                                                                 |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`, `src/app.ts`                                      | the Worker's entry and its routes, by the host a request asks for                                                             |
+| `src/group-do.ts`, `src/group.ts`                                 | a group's Durable Object, and the group it keeps: its account, its spaces and what it holds in them                           |
+| `src/host-do.ts`, `src/requests.ts`                               | the host's Durable Object: the registry, the indexes and the firehose, and what signing in keeps before any group is named    |
+| `src/core/rbac.ts`, `src/core/member-writes.ts`                   | what a group's records let each person do, as pure functions, and writing roles and memberships as the group                  |
+| `src/oauth.ts`, `src/core/narrow.ts`, `src/console.ts`            | the OAuth authorization server, what an app signed in as a group is given, and signing a person in to the console             |
+| `src/spaces.ts`, `src/space-reads.ts`, `src/core/space-policy.ts` | the group as its spaces' authority and repo host, and the policies it keeps them under                                        |
+| `src/space-index.ts`, `src/space-records.ts`                      | the index of a group's spaces, every writer's records in one place, how each writer's repo is read into it, and its listing   |
+| `src/migration.ts`, `src/plc.ts`, `src/rotation-keys.ts`          | a group leaving or arriving by the standard account migration flow, its PLC operations, and which host key signs them         |
+| `src/recovery.ts`, `src/recovery-keys.ts`                         | the rotation keys a group's stewards hold, as the directory lists them, and what the group's object notes of who added each   |
+| `src/sealed-keys.ts`, `src/group-keys.ts`, `src/change-keys.ts`   | how a group's private keys are stored, storing every group's again, and giving every group new ones or another rotation key   |
+| `scripts/cumulus.ts`                                              | the `cumulus` command, by which an operator asks those of every group ([Keys](./keys.md)), and deploys a host (`deploy.ts`)   |
+| `scripts/worker-config.ts`, `scripts/init.ts`                     | what describes the Worker to `cf`, in this repository and in a project that has it from npm, and the making of such a project |
+| `src/absent.ts`                                                   | the reference console's methods for what this host doesn't have                                                               |
+| `src/repo/`                                                       | the repo engine and block storage, adapted from [Cirrus](https://github.com/ascorbic/cirrus) (see [NOTICE](../NOTICE))        |
 
 `src/core/` is the `org.atgrp` logic that needs no Worker: what a group's records let each person do (`rbac.ts`, `member-writes.ts`), scopes and what an app signed in as a group or holding a group token is given (`scopes.ts`, `narrow.ts`, `group-tokens.ts`), the policies spaces are kept under (`space-policy.ts`), what an invite's inbox and a moderation subject are (`invites.ts`, `moderation.ts`), the refusal they throw (`xrpc-error.ts`) and JSON as a record holds it (`json.ts`). A module there imports only other modules there, runtime-neutral packages and the spec's own files in `spec/upstream`: nothing of Workers, Durable Objects, SQLite, Hono, the host's configuration or the network. The linter holds it to that (`no-restricted-imports` and `no-restricted-globals` for `src/core/**` in `vite.config.ts`), so `vp check` fails, here and in CI, when one does. What reads storage or answers a request stays outside and calls in: the invites and moderation queue keep their tables in `src/invites.ts` and `src/moderation.ts`, and `src/xrpc.ts` answers a refusal over HTTP.

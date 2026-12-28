@@ -38,7 +38,7 @@ Keep `PLC_ROTATION_KEY` and each key-encryption key somewhere that isn't Cloudfl
 
 ## Asking it of every group
 
-`cumulus` is the command a host's operators run against it, from a checkout of this repository on their own machine, after `yarn install`. What it does to a host's groups is run by one of the accounts `HOST_ADMINS` names, who signs in at their own PDS: its URL, their handle or DID, and their password there (an app password will do) are read from the environment, and never from the command's own arguments, which others on that machine can see. `yarn cumulus --help` lists what it does, and `--help` after any of those what that takes.
+`cumulus` is the command a host's operators run against it, on their own machine: from a checkout of this repository, or, once it is published, from a project that has `@saeris/cumulus` from npm ([Deploying](./deploying.md#setting-it-up) makes either), after `yarn install`. What it does to a host's groups is run by one of the accounts `HOST_ADMINS` names, who signs in at their own PDS: its URL, their handle or DID, and their password there (an app password will do) are read from the environment, and never from the command's own arguments, which others on that machine can see. `yarn cumulus --help` lists what it does, and `--help` after any of those what that takes.
 
 `cumulus group-keys store` stores every group's keys as the settings say now, and with `--check` only says how they are stored and that each one opens:
 

@@ -22,11 +22,46 @@ Read this before the first command. All else on this page can be done again or t
 - R2 turned on in the account.
 - The DID of whoever will be the group's first admin.
 - Somewhere that isn't Cloudflare to keep keys, such as a password manager.
-- Node 24 or newer, Yarn 4 and git.
+- Node 24 or newer, and Yarn 4; and git, for a checkout.
 
 ## Setting it up
 
-**1. Get the code, at a commit you note.** There are no releases yet, so what you deploy is a commit, which the host then says it runs, and going back means deploying an earlier one. Leave the code as it is: a commit you changed is said to be `-dirty`, and nothing tells one such build from another.
+Your settings and Cumulus's code come together in a project, which is a directory with a `cloudflare.config.ts`. There are two ways to have one, and everything after step 2 is the same in both.
+
+### From npm, in a project of your own
+
+> [!IMPORTANT]
+>
+> `@saeris/cumulus` is not published yet, so none of this works today: go on to [From a checkout](#from-a-checkout), which does. This will be the way to do it once it is. It has been tried with the package as it would be published, on one machine.
+
+**1. Make the project.** This fills in your settings and writes four files in a directory that is new or empty, over nothing that is there. It installs nothing and runs nothing: `next`, in what it prints, says what to run.
+
+```bash
+yarn dlx @saeris/cumulus init my-host --url https://group.example.com --founders <the first admin's DID>
+cd my-host
+yarn config set nodeLinker node-modules
+yarn install
+```
+
+| File                    | What it is                                                                                                                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `package.json`          | names `@saeris/cumulus`, and `cf` and `wrangler`, which build and deploy it                                                                                                   |
+| `cloudflare.config.ts`  | the Worker as the package describes it: leave it as it is                                                                                                                     |
+| `cumulus.deployment.ts` | your settings: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at), the first admin (`GROUP_FOUNDERS`), and any others you add |
+| `src/index.ts`          | the host, from the package, for you to wrap if you want it to answer something else ([below](#changing-what-it-answers))                                                      |
+
+`--name` and `--bucket` name the Worker and its bucket, which are otherwise made from the address, and `--check` only says what would be written. `--handle-domain .groups.example.com` makes the settings of a host for many groups, which needs more than this page covers. `yarn config` is there as `cf` finds no `wrangler` where Yarn keeps packages by default, without a `node_modules`.
+
+**2. Keep it in git**, if you like: the host then says which commit of your project it runs. Nothing the four files hold is secret, and whether your settings are in it is up to you. What must never be is the file step 3 makes, so ignore it, and what is built, before the first commit:
+
+```bash
+printf '%s\n' node_modules .yarn/install-state.gz .cloudflare .wrangler .dev.vars cumulus.secrets.json > .gitignore
+yarn cumulus deploy --check
+```
+
+### From a checkout
+
+**1. Get the code, at a commit you note.** There are no releases yet, so what you deploy is a commit, which the host then says it runs, and going back means deploying an earlier one. Leave the code as it is: a commit you changed is said to be `-dirty`, and says no more of what was changed.
 
 ```bash
 git clone https://github.com/Saeris/cumulus.git && cd cumulus
@@ -34,16 +69,18 @@ yarn install
 git rev-parse HEAD
 ```
 
-**2. Write the settings.** The Worker is described in `cloudflare.config.ts`, which you leave as it is; what is yours goes in a file beside it. Copy the example and fill in the four places that name something: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at) and the first admin (`GROUP_FOUNDERS`). Git ignores the copy.
+**2. Write the settings.** The Worker is described in `scripts/worker-config.ts`, which `cloudflare.config.ts` takes up and you leave as it is; what is yours goes in a file beside it. Copy the example and fill in the four places that name something: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at) and the first admin (`GROUP_FOUNDERS`). Git ignores the copy.
 
 ```bash
 cp cumulus.deployment.example.ts cumulus.deployment.ts
 yarn cumulus deploy --check
 ```
 
+### Then, in either
+
 _To check:_ `url`, `worker`, `bucket` and `did` in what it says are the ones you meant. It changes nothing. It refuses settings the host wouldn't start with, builds the Worker, and has `cf` go through deploying it without sending it. You haven't signed in yet, so it says under `unchecked` that it couldn't ask Cloudflare anything, and exits 1.
 
-`cumulus` is this project's own command: `yarn cumulus --help` lists what it does, and [Keys](./keys.md) says when to run the rest of it. To deploy more than one host from one checkout, give each a file of its own, and name it with `--deployment`, or in `CUMULUS_DEPLOYMENT`, which the plain `cf` commands go by too.
+`cumulus` is Cumulus's own command: `yarn cumulus --help` lists what it does, and [Keys](./keys.md) says when to run the rest of it. It works on the project it is run in: the nearest directory with a `cloudflare.config.ts`, that one or one above it. To deploy more than one host from one project, give each a file of its own, and name it with `--deployment`, or in `CUMULUS_DEPLOYMENT`, which the plain `cf` commands go by too.
 
 [`cf`](https://developers.cloudflare.com/cf/) is Cloudflare's command-line tool, which `yarn install` brought with the project, and which `cumulus deploy` runs. `cf deploy` and `cf dev` read your settings by themselves, but where there is no `cumulus.deployment.ts` they don't refuse: `cf deploy` would make another Worker, called `cumulus`, with none of these settings. The commands below that ask about the Worker once it is there take its name instead, which is `<name>` in them.
 
@@ -53,7 +90,7 @@ _To check:_ `url`, `worker`, `bucket` and `did` in what it says are the ones you
 yarn cumulus keys new
 ```
 
-This writes `cumulus.secrets.json`, which git ignores, and is the only copy (`onlyCopy`). It never writes over a file that is there. What it prints is safe to keep anywhere: the public half of each of the two signing keys, by which you can tell later which keys a host has.
+This writes `cumulus.secrets.json`, which git ignores in a checkout and in a project where you told it to, and is the only copy (`onlyCopy`). It never writes over a file that is there. What it prints is safe to keep anywhere: the public half of each of the two signing keys, by which you can tell later which keys a host has.
 
 Put all three in your password manager now, each under its name, and read them back from there. What each is for, and what losing it costs, is in [Keys](./keys.md). `KEY_ENCRYPTION_KEY` is optional, and best set from the first day: with it, a copy of what the host stores (below) holds no key anyone can use.
 
@@ -75,7 +112,7 @@ _To check:_ `accounts list` names the account the domain is in; if you have more
 yarn cumulus deploy --secrets cumulus.secrets.json
 ```
 
-It builds the Worker from your checkout, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it runs this commit, by the right DID and with the key in your file. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It is `deployed`, and exits 0, only when the host has answered.
+It builds the Worker from your project, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it is this very build, by the right DID and with the key in your file. Each build has a stamp of its own (`build`, in `release`), so that the same code deployed again with other settings is told from what ran before. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It is `deployed`, and exits 0, only when the host has answered.
 
 If it says `failed`, `why` says what the host answered last, and everything is left as it is: nothing is final yet, as there is no group. Put it right and run it again. If the Worker was made by then, it says so and has the keys: leave `--secrets` out. Once it is `deployed`, delete the file, having read your copy back:
 
@@ -94,7 +131,7 @@ curl https://group.example.com/xrpc/com.atproto.server.describeServer
 yarn cf workers secrets list --worker <name>
 ```
 
-`_health` gives the version and the commit you noted. `did.json` has `did:web:` and your name as its `id`, and your address as each `serviceEndpoint`; its `publicKeyMultibase` is what follows `did:key:` in the `SIGNING_KEY` that `keys new` printed. `describeServer` gives the same `did`, with `inviteCodeRequired` true and no `availableUserDomains`. The secrets are listed by name. `https://group.example.com/.well-known/atproto-did` is `404` until there is a group. If anything here is wrong, put it right and deploy again: nothing is final yet.
+`_health` gives the version of Cumulus, the commit your project was at (`null` without git) and the build's stamp, as `deploy` said them under `release`. `did.json` has `did:web:` and your name as its `id`, and your address as each `serviceEndpoint`; its `publicKeyMultibase` is what follows `did:key:` in the `SIGNING_KEY` that `keys new` printed. `describeServer` gives the same `did`, with `inviteCodeRequired` true and no `availableUserDomains`. The secrets are listed by name. `https://group.example.com/.well-known/atproto-did` is `404` until there is a group. If anything here is wrong, put it right and deploy again: nothing is final yet.
 
 **6. Start the group.** _This is the step that can't be undone._ The app or console you run the group with does it, signed in as the account `GROUP_FOUNDERS` names, by `org.atgrp.internal.createGroup` with the host's own name as `handle`. A second group is refused (`GroupLimitReached`).
 
@@ -113,7 +150,7 @@ The document's `alsoKnownAs` is `at://` and your name, and its `#atproto_pds` se
 
 ## What is logged
 
-The host logs its errors, which Cloudflare keeps for seven days at most, and no request. `cloudflare.config.ts` says so for every deploy (`observability`), as Cloudflare turns logs on for a new Worker that says nothing of them, and its log of each request can hold the caller's IP address and headers. An error can name a group, a space or an account it happened to. The domain's own analytics are Cloudflare's, and are set for the zone.
+The host logs its errors, which Cloudflare keeps for seven days at most, and no request. The Worker's description says so for every deploy (`observability`, in `scripts/worker-config.ts`), as Cloudflare turns logs on for a new Worker that says nothing of them, and its log of each request can hold the caller's IP address and headers. An error can name a group, a space or an account it happened to. The domain's own analytics are Cloudflare's, and are set for the zone.
 
 `yarn cf observability tail --worker <name>` shows what is logged as it comes, so errors and no request. `cf` has no command that shows requests which aren't logged; Cloudflare's dashboard can, under the Worker's live logs, addresses among them, to whoever opens it.
 
@@ -138,24 +175,30 @@ Look at `incomplete` in what it answers. The file has everything in it: who is i
 
 ## Upgrading
 
+In a project from npm, update the package, by hand or by a pull request of Dependabot's or Renovate's, and deploy:
+
 ```bash
 yarn cumulus status
-git pull && yarn install
+yarn up @saeris/cumulus
 yarn cumulus deploy --check
 yarn cumulus deploy
 ```
 
-`status` says what the host runs (`host`) and what your checkout would deploy (`checkout`), and exits 0 when they are the same. It needs no sign-in. Note the commit the host runs before you pull.
+In a checkout, `git pull && yarn install` takes the place of `yarn up`.
 
-`deploy` waits for the host to say that it runs the new commit, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that Cloudflare won't go back (below), and then the new version is still the one that serves.
+`status` says what the host runs (`host`) and what your project has (`project`): the version of Cumulus, and the commit where there is git. It exits 0 when they are the same, and 1 when they aren't, or when files git tracks were changed since the commit. That is as far as it can tell. A stamp is made with each build, so your project has none to hold against the host's; settings git doesn't have aren't seen; and in a project without git, only the version is compared. When in doubt, deploy. It needs no sign-in. Note the version and the commit the host runs before you update.
+
+`status` also asks the npm registry (`registry.npmjs.org`) for the latest version of `@saeris/cumulus`, and says it as `newerRelease` where it is newer than the one you have. The request says nothing of you or your host. Where the registry can't be asked, or has no such package, as today, `newerRelease` is `null` and nothing else changes. Nothing is ever updated by itself.
+
+`deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that Cloudflare won't go back (below), and then the new version is still the one that serves.
 
 `cf` may refuse the upload because the Worker was last changed by Cloudflare's API and not by a deploy, which setting a secret or going back may count as; nobody has seen whether they do. `why` then has `cf`'s own words, which end in `cf deploy --force`, and nothing was changed. If the change was yours, `yarn cf deploy --force` deploys over it, and `yarn cumulus status` says whether the host runs it.
 
-Take a copy first, and compare `cumulus.deployment.example.ts` with your settings for what is new. Secrets stay as they are, as `cf` asks Cloudflare to keep them, so leave `--secrets` out: only a first deploy sends them. Given the file anyway, `deploy` holds its `SIGNING_KEY` to the host's and refuses another host's, and sends nothing from it; a key is changed as [Keys](./keys.md) says, never by deploying. It doesn't make a bucket either: one your settings name that isn't there is taken for a mistake. Each object brings its own tables up to date when it next starts, in place; there is nothing to run.
+Take a copy first, and look for new settings: in the [README's table](../README.md#-configuration), or in a checkout by comparing `cumulus.deployment.example.ts` with yours. Secrets stay as they are, as `cf` asks Cloudflare to keep them, so leave `--secrets` out: only a first deploy sends them. Given the file anyway, `deploy` holds its `SIGNING_KEY` to the host's and refuses another host's, and sends nothing from it; a key is changed as [Keys](./keys.md) says, never by deploying. It doesn't make a bucket either: one your settings name that isn't there is taken for a mistake. Each object brings its own tables up to date when it next starts, in place; there is nothing to run.
 
-**Durable Object classes** are declared in `cloudflare.config.ts`, under `exports`, and come with the code: there is nothing to copy to your settings. Each deploy, Cloudflare compares the classes listed there with those it keeps objects for, and does what the difference says. A new entry makes a class. One renamed or deleted stays listed, marked `renamed` or `deleted`, until that is done, and `deleted` deletes every object of it with what it holds. So before you deploy, look at what an upgrade changes there: `git diff <the commit you noted> -- cloudflare.config.ts`. Only a deploy makes such a change, not a version uploaded without deploying it. [Cloudflare's page on it](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) has the rest.
+**Durable Object classes** are declared in `scripts/worker-config.ts`, under `exports`, and come with the code, in the package as in a checkout: there is nothing to copy to your project. Each deploy, Cloudflare compares the classes listed there with those it keeps objects for, and does what the difference says. A new entry makes a class. One renamed or deleted stays listed, marked `renamed` or `deleted`, until that is done, and `deleted` deletes every object of it with what it holds. So before you deploy, look at what an upgrade changes there: in a checkout, `git diff <the commit you noted> -- scripts/worker-config.ts`; from npm, that file in the repository, at the one version and the other. Only a deploy makes such a change, not a version uploaded without deploying it. [Cloudflare's page on it](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) has the rest.
 
-**Going back**, where the new version answers and you want the one before anyway, is deploying the commit you noted, or giving every request to a version Cloudflare still has. `cf` has no `rollback` of its own, as Wrangler does: find the version in the list of deployments, the latest first, and deploy it by its id.
+**Going back**, where the new version answers and you want the one before anyway, is deploying the version you noted (`yarn up @saeris/cumulus@<version>`, or that commit of a checkout), or giving every request to a version Cloudflare still has. `cf` has no `rollback` of its own, as Wrangler does: find the version in the list of deployments, the latest first, each with the version, commit and stamp `cumulus` deployed it as in its message, and deploy it by its id.
 
 ```bash
 yarn cf workers deployments list --worker <name>
@@ -163,6 +206,26 @@ yarn cf workers deployments create --worker <name> --strategy percentage --versi
 ```
 
 Tables stay as the newer version left them, so go back only over versions you know read the same ones, and never past a change to the Durable Object classes, to a version from before it, which Cloudflare refuses. [Keys](./keys.md#going-back-to-an-earlier-version) says what else to finish first.
+
+## Changing what it answers
+
+In a project of your own, `src/index.ts` is yours. As it is written it re-exports the host; to add a route, or do something before or after the host answers, wrap its default export:
+
+```ts
+import host from "@saeris/cumulus";
+
+export { GroupDO, HostDO } from "@saeris/cumulus";
+
+export default {
+  async fetch(request, env, ctx) {
+    return new URL(request.url).pathname === "/about"
+      ? new Response("Maple's own group host")
+      : host.fetch(request, env, ctx);
+  }
+} satisfies ExportedHandler<Env>;
+```
+
+Keep the two classes exported as they are: the groups are in objects of them. Everything else about the Worker, its objects and bindings among it, comes from the package, so an update that changes them reaches you with nothing to copy. Leave `/xrpc/_health`, `/.well-known/did.json` and `describeServer` to the host, as `cumulus deploy` asks them whether a deploy worked, and goes back when they don't answer as they should.
 
 ## Changing keys
 
