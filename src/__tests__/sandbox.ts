@@ -1,10 +1,11 @@
 /**
- * The host as it runs, inside a sandbox: bundled as `wrangler deploy` bundles it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
+ * The host as it runs, inside a sandbox: as `cf build` builds it, run under Miniflare on the real `workerd`, its requests to the network answered by Terrarium (an in-process PLC directory, real Cirrus PDSes, handles), and mounted at `https://cumulus.test` so the sandbox reaches it there. Nothing leaves this machine: anything Terrarium doesn't own is refused.
  */
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import { decode, decodeFirst } from "@atcute/cbor";
 import {
   P256PrivateKeyExportable,
@@ -20,9 +21,9 @@ import {
 } from "@saeris/terrarium";
 import { mount, outbound } from "@saeris/terrarium/miniflare";
 import {
-  convertV4MiniflareOptions,
   Miniflare,
   Response as WorkerResponse,
+  type MiniflareOptions,
   type Request as WorkerRequest
 } from "miniflare";
 import { inject } from "vite-plus/test";
@@ -46,6 +47,14 @@ const fromJson = (_key: string, value: unknown): unknown =>
   typeof value === "object" && value !== null && "__bytes" in value
     ? new Uint8Array((value as { __bytes: number[] }).__bytes)
     : value;
+
+/** Variables as a Worker's config has them. */
+const texts = (
+  vars: Readonly<Record<string, string>>
+): Record<string, { type: "text"; value: string }> =>
+  Object.fromEntries(
+    Object.entries(vars).map(([name, value]) => [name, { type: "text", value }])
+  );
 
 /** A Worker beside the host's that calls a method of one of its objects and answers what it answers, or its error's message. */
 const RPC_WORKER = `
@@ -181,82 +190,98 @@ export const startSandbox = async ({
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
-  const { modulesRules: _rules, ...workerOptions } = inject("workerOptions");
+  const worker = inject("worker");
+  const contents = await readFile(script, "utf8");
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
   const rotationHex = await rotation.exportPrivateKey("rawHex");
   const signingHex = await signing.exportPrivateKey("rawHex");
   const options = (
     single: boolean,
     secrets: Readonly<Record<string, string>> = {}
-  ): ReturnType<typeof convertV4MiniflareOptions> =>
-    convertV4MiniflareOptions({
-      workers: [
-        {
-          ...workerOptions,
-          name: "cumulus",
-          modules: true,
-          modulesRoot: dirname(script),
-          scriptPath: script,
-          bindings: {
-            ...(workerOptions.bindings as Record<string, unknown> | undefined),
-            PUBLIC_URL: HOST_URL,
-            ...(single ? { SINGLE_GROUP: "true" } : { HANDLE_DOMAIN }),
-            CONSOLE_URL,
-            PDS_CRAWLERS: RELAY,
-            // Anyone may start a group unless founders are named, as Terrarium runs a group host.
-            ...(founders === undefined
-              ? { INVITE_REQUIRED: "false" }
-              : {
-                  GROUP_FOUNDERS: founders
-                    .map((name) => accounts[name]?.did ?? name)
-                    .join(",")
-                }),
-            ...(admins !== undefined && {
-              HOST_ADMINS: admins
-                .map((name) => accounts[name]?.did ?? name)
-                .join(",")
-            }),
-            PLC_ROTATION_KEY: rotationHex,
-            SIGNING_KEY: signingHex,
-            ...secrets
+  ): MiniflareOptions => ({
+    workers: [
+      {
+        config: {
+          ...worker,
+          manifest: {
+            mainModule: basename(script),
+            modulesRoot: dirname(script),
+            modules: { [basename(script)]: { type: "esm", contents } }
           },
-          outboundService: async (request: WorkerRequest) => {
-            const url = new URL(request.url);
-
-            if (url.origin === RELAY) {
-              crawls.push({ path: url.pathname, body: await request.json() });
-
-              return new WorkerResponse("{}", {
-                headers: { "content-type": "application/json" }
-              });
-            }
-
-            const intercepted = await hooks.intercept?.(
-              new Request(request.url, { method: request.method })
-            );
-
-            if (intercepted !== undefined) {
-              return new WorkerResponse(await intercepted.text(), {
-                status: intercepted.status
-              });
-            }
-
-            return toSandbox(request);
+          env: {
+            ...worker.env,
+            ...texts({
+              PUBLIC_URL: HOST_URL,
+              ...(single ? { SINGLE_GROUP: "true" } : { HANDLE_DOMAIN }),
+              CONSOLE_URL,
+              PDS_CRAWLERS: RELAY,
+              // Anyone may start a group unless founders are named, as Terrarium runs a group host.
+              ...(founders === undefined
+                ? { INVITE_REQUIRED: "false" }
+                : {
+                    GROUP_FOUNDERS: founders
+                      .map((name) => accounts[name]?.did ?? name)
+                      .join(",")
+                  }),
+              ...(admins !== undefined && {
+                HOST_ADMINS: admins
+                  .map((name) => accounts[name]?.did ?? name)
+                  .join(",")
+              }),
+              PLC_ROTATION_KEY: rotationHex,
+              SIGNING_KEY: signingHex,
+              ...secrets
+            })
           }
         },
-        {
-          // Calls the host's objects over RPC for the tests, as the Worker does: Miniflare's own proxy can't.
-          name: "rpc",
-          modules: true,
-          script: RPC_WORKER,
-          compatibilityDate: "2026-09-01",
-          durableObjects: {
-            GROUP: { className: "GroupDO", scriptName: "cumulus" },
-            HOST: { className: "HostDO", scriptName: "cumulus" }
+        dev: {
+          outboundService: {
+            type: "fetcher",
+            handler: async (request: WorkerRequest) => {
+              const url = new URL(request.url);
+
+              if (url.origin === RELAY) {
+                crawls.push({ path: url.pathname, body: await request.json() });
+
+                return new WorkerResponse("{}", {
+                  headers: { "content-type": "application/json" }
+                });
+              }
+
+              const intercepted = await hooks.intercept?.(
+                new Request(request.url, { method: request.method })
+              );
+
+              if (intercepted !== undefined) {
+                return new WorkerResponse(await intercepted.text(), {
+                  status: intercepted.status
+                });
+              }
+
+              return toSandbox(request);
+            }
           }
         }
-      ]
-    });
+      },
+      {
+        // Calls the host's objects over RPC for the tests, as the Worker does: Miniflare's own proxy can't.
+        config: {
+          name: "rpc",
+          compatibilityDate: worker.compatibilityDate,
+          manifest: {
+            mainModule: "rpc.js",
+            modules: { "rpc.js": { type: "esm", contents: RPC_WORKER } }
+          },
+          // The host's own bindings to them.
+          env: Object.fromEntries(
+            Object.entries(worker.env ?? {}).filter(
+              ([, binding]) => binding.type === "durable-object"
+            )
+          )
+        }
+      }
+    ]
+  });
   const miniflare = new Miniflare(options(singleGroup));
   let rpc = await miniflare.getWorker("rpc");
   let local = await miniflare.ready;

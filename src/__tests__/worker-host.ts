@@ -2,14 +2,21 @@
  * The built bundle as a sandbox's group host: Terrarium's `groupHost.worker`, as the README's Getting started tells anyone to run it, at `https://groups.terrarium.test` with its groups' handles under `.groups.test`. The bundle is built once per run, by the global setup (`build.ts`).
  */
 import type { GroupHostClient, GroupHostWorker } from "@saeris/terrarium";
-import { BUNDLE } from "./build";
+import { inject } from "vite-plus/test";
+import { MAIN } from "./build";
 
-/** The host, as `wrangler.jsonc` declares its bindings. */
+const { compatibilityDate, env = {} } = inject("worker");
+
+/** The host, with the bindings its build has, as `cloudflare.config.ts` declares them. */
 export const WORKER: GroupHostWorker = {
-  script: BUNDLE,
-  compatibilityDate: "2026-09-01",
-  durableObjects: { GROUP: "GroupDO", HOST: "HostDO" },
-  r2Buckets: ["BLOBS"],
+  script: inject("bundles")[MAIN]!,
+  compatibilityDate,
+  durableObjects: Object.fromEntries(
+    Object.entries(env).flatMap(([name, binding]) =>
+      binding.type === "durable-object" ? [[name, binding.exportName]] : []
+    )
+  ),
+  r2Buckets: Object.keys(env).filter((name) => env[name]?.type === "r2"),
   secrets: ["PLC_ROTATION_KEY", "SIGNING_KEY"]
 };
 
