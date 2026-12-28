@@ -8,6 +8,8 @@ export interface Release {
   readonly commit: string | null;
   /** The build's own stamp, which no other build has. */
   readonly build: string | null;
+  /** The generation of what it stores (`src/storage.ts`). */
+  readonly storage: number;
 }
 
 /** What a host says of itself, to anyone. */
@@ -24,7 +26,9 @@ const did = v.pipe(v.string(), valicon.did());
 const health = v.object({
   version: v.string(),
   commit: v.nullable(v.string()),
-  build: v.nullable(v.string())
+  build: v.nullable(v.string()),
+  // A host from before it said so is of the first.
+  storage: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1)), 1)
 });
 const server = v.object({ did });
 const document = v.object({

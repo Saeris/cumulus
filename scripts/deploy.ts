@@ -20,6 +20,7 @@ import { askHost, type HostSays, type Release } from "./host.ts";
  * - `comparing`: a later one finds out what the host answers now, and that the secrets given, if any, are its own. They aren't sent again: the host keeps those it has.
  * - `uploading`, then `verifying`, which ends `deployed`; or `failed`, on a first deploy, which has nothing to go back to.
  * - `returning` to the version before, where a later deploy went wrong, then `reverifying`, which ends `rolled-back`; or `failed`, where that doesn't answer either.
+ * - Neither where the version before can't be trusted on what the new one may have stored (`mayGoBack`): `returning` then ends `failed`, with the new version still serving.
  * - Where another deploy went up since the upload, either ends `failed` with that left as it is: this one has no say over it.
  * - With `check`, `rehearsing` after `building`, which ends `checked`.
  *
@@ -121,6 +122,8 @@ interface Plan {
   readonly blocked: readonly string[];
   /** What couldn't be found out, and why. */
   readonly unchecked: readonly string[];
+  /** Whether the version before would be put back if the new one didn't answer: absent on a first deploy, which has none, and where `first` is. */
+  readonly goesBack?: boolean;
 }
 
 /** A step taken, and what came of it. */
@@ -146,6 +149,8 @@ export interface DeployReport {
   /** With `--check`: what would stop a deploy, and what couldn't be asked. */
   readonly blocked?: readonly string[];
   readonly unchecked?: readonly string[];
+  /** With `--check`, of a later deploy: whether it would put the version before back if the new one didn't answer. */
+  readonly goesBack?: boolean;
   /** It is deployed and answers as it should; or with `--check`, everything was asked and nothing would stop it. */
   readonly done: boolean;
 }
@@ -334,6 +339,39 @@ const expectOwn = (
   }
 };
 
+/** The generation of what the version before stores, as far as anyone can tell: a host that didn't answer is taken for one of the first, the lowest there is, as going back is safe only where nothing could have been raised. */
+const storageBefore = (host: HostSays | undefined): number =>
+  host?.storage ?? 1;
+
+/** Whether the version before runs on whatever `built` may have stored by the time it is put back, which it does within a generation (`src/storage.ts`). */
+const mayGoBack = (built: Built, host: HostSays | undefined): boolean =>
+  built.release.storage === storageBefore(host);
+
+/** Refuses code of a lower generation than the host's, which may not run on what is stored there, nor leave it as it should be. A host that doesn't answer is not refused, as deploying may be all that puts it right. */
+const expectReads = (
+  { settings }: Given,
+  { release }: Built,
+  host: HostSays | undefined
+): void => {
+  if (host !== undefined && release.storage < host.storage) {
+    throw new Error(
+      `what was built is of storage generation ${String(release.storage)}, and ${settings.url} is of ${String(host.storage)}: older code can't be trusted on what newer code has stored. Deploy a version of generation ${String(host.storage)} or later; docs/deploying.md says what a generation is`
+    );
+  }
+};
+
+/** What to say before anything is uploaded of a deploy that raises the generation, or may, and so couldn't be gone back from: nothing of any other. */
+const oneWay = (built: Built, host: HostSays | undefined): readonly string[] =>
+  built.release.storage <= storageBefore(host)
+    ? []
+    : [
+        `${
+          host === undefined
+            ? `nothing says which storage generation it is of, and this build is of ${String(built.release.storage)}`
+            : `it is of storage generation ${String(host.storage)}, and this build is of ${String(built.release.storage)}`
+        }, so there is no automatic way back from this deploy: take a copy first, as docs/deploying.md says`
+      ];
+
 /** What the host says now, or nothing where it doesn't answer as one. */
 const saysNow = async (
   { settings }: Given,
@@ -364,7 +402,14 @@ const settles = async (
       const other = v
         .parse(
           v.array(
-            v.picklist(["build", "version", "commit", "did", "signingKey"])
+            v.picklist([
+              "build",
+              "version",
+              "commit",
+              "storage",
+              "did",
+              "signingKey"
+            ])
           ),
           Object.keys(expected)
         )
@@ -389,13 +434,23 @@ const settles = async (
 };
 
 const text = v.object({ type: v.literal("text"), value: v.string() });
+const whole = v.object({
+  ...text.entries,
+  value: v.pipe(v.string(), v.regex(/^[1-9]\d*$/u), v.transform(Number))
+});
 
 /** What `cf build` left in `root`, refused where it isn't a build of `settings`. */
 const readBuilt = async (root: string, settings: Settings): Promise<Built> => {
   const { bundleDir, config } = (await readBuildOutput(root)).workers.default;
   const mainModule = config.manifest?.mainModule;
   const env = v.safeParse(
-    v.object({ PUBLIC_URL: text, COMMIT: v.optional(text), BUILD: text }),
+    v.object({
+      PUBLIC_URL: text,
+      COMMIT: v.optional(text),
+      BUILD: text,
+      // A project's Cumulus from before builds said so is of the first generation.
+      STORAGE: v.optional(whole)
+    }),
     config.env
   );
 
@@ -414,7 +469,8 @@ const readBuilt = async (root: string, settings: Settings): Promise<Built> => {
       // First, as by this alone the new version is told from any other: the same version of the same commit may be deployed again, with other settings.
       build: env.output.BUILD.value,
       version: manifest.version,
-      commit: env.output.COMMIT?.value ?? null
+      commit: env.output.COMMIT?.value ?? null,
+      storage: env.output.STORAGE?.value ?? 1
     },
     digest: createHash("sha256")
       .update(JSON.stringify(config))
@@ -445,6 +501,7 @@ const expectGiven = (secrets: SecretsFile | undefined): void => {
 /** What a deploy would do, asked of Cloudflare and the host as far as each can be. */
 const rehearse = async (
   given: Given,
+  built: Built,
   fetcher: typeof fetch
 ): Promise<Plan & { readonly says: string }> => {
   const { settings, secrets } = given;
@@ -478,12 +535,19 @@ const rehearse = async (
     await attempt(() => {
       expectOwn(given, host);
     });
+    await attempt(() => {
+      expectReads(given, built, host);
+    });
 
     return {
       first: false,
       blocked,
       unchecked,
-      says: `a later deploy: version ${asked.version} serves, ${host === undefined ? "and the host doesn't answer" : named(host)}`
+      goesBack: mayGoBack(built, host),
+      says: [
+        `a later deploy: version ${asked.version} serves, ${host === undefined ? "and the host doesn't answer" : named(host)}`,
+        ...oneWay(built, host)
+      ].join("; ")
     };
   }
 
@@ -590,7 +654,7 @@ const advance = async (
         throw new Error(`cf wouldn't deploy it: ${failureOf(ran).says}`);
       }
 
-      const plan = await rehearse(given, tools.fetcher);
+      const plan = await rehearse(given, built, tools.fetcher);
 
       return { next: { at: "checked", given, built, plan }, says: plan.says };
     }
@@ -624,6 +688,7 @@ const advance = async (
       const host = await saysNow(given, tools.fetcher);
 
       expectOwn(given, host);
+      expectReads(given, built, host);
 
       return {
         next: { at: "uploading", given, built, before: { version, host } },
@@ -631,6 +696,7 @@ const advance = async (
           host === undefined
             ? "the host doesn't answer"
             : `the host runs ${named(host)}`,
+          ...oneWay(built, host),
           ...(given.secrets === undefined
             ? []
             : [
@@ -758,6 +824,25 @@ const advance = async (
         };
       }
 
+      if (!mayGoBack(built, before.host)) {
+        const stays = `${now === undefined ? "The new version may still serve, as Cloudflare couldn't say which does" : "The new version still serves"}: version ${before.version} was not put back, as it ${
+          before.host === undefined
+            ? "didn't answer before this deploy, so nothing says which storage generation it is of"
+            : `is of storage generation ${String(before.host.storage)}`
+        }, and the new one is of ${String(built.release.storage)} and may have changed what is stored in ways the one before can't be trusted to run on`;
+
+        return {
+          next: {
+            at: "failed",
+            given,
+            built,
+            first: false,
+            why: `${why}\n${stays}. The way out is forward: deploy a version of generation ${String(built.release.storage)} or later that answers. What there is of before is the copy you took, or one of any moment of the last 30 days that Cloudflare still gives, to read and not to put back: docs/deploying.md, "Copies, and going back", says how`
+          },
+          says: stays
+        };
+      }
+
       const ran = await given.cf([
         "workers",
         "deployments",
@@ -837,13 +922,14 @@ const reportOf = (
   };
 
   if (ended.at === "checked") {
-    const { first, blocked, unchecked } = ended.plan;
+    const { first, blocked, unchecked, goesBack } = ended.plan;
 
     return {
       ...report,
       ...(first !== undefined && { first }),
       blocked,
       unchecked,
+      ...(goesBack !== undefined && { goesBack }),
       done: blocked.length === 0 && unchecked.length === 0
     };
   }

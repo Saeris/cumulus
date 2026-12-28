@@ -9,7 +9,7 @@ export interface Status {
   readonly url: string;
   readonly host: HostSays;
   /** What is here: the version of Cumulus installed, and the commit the project is at, where it has git. A build's stamp is made as it is built, so nothing here has one to compare. */
-  readonly project: Omit<Release, "build">;
+  readonly project: Omit<Release, "build" | "storage">;
   /** Whether the host runs another version than is here, or was built from another commit, or might have been: a project with changes not committed always might. Settings git doesn't have are not seen, and without git the version is all there is to go by. */
   readonly differs: boolean;
   /** The latest release of Cumulus, where it is newer than the one here: nothing where it isn't, or where that couldn't be found out. */

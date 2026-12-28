@@ -148,6 +148,7 @@ import {
   spaceRead
 } from "./space-reads";
 import { listSpaceRecords } from "./space-records";
+import { STORAGE } from "./storage";
 import {
   checkEncoding,
   failure,
@@ -236,7 +237,7 @@ const paged = <T extends object>(
 
 const queries: Readonly<Record<string, Method>> = {
   _health: (c, { commit = null, build = null }) =>
-    c.json({ version: manifest.version, commit, build }),
+    c.json({ version: manifest.version, commit, build, storage: STORAGE }),
 
   "com.atproto.server.describeServer": (c, config) =>
     c.json({

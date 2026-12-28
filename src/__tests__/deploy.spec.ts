@@ -18,6 +18,7 @@ import {
 import type { Cf, Ran } from "../../scripts/cf";
 import { deploy, type DeployReport } from "../../scripts/deploy";
 import { newKeys, readSecrets } from "../../scripts/host-keys";
+import { STORAGE } from "../storage";
 import { MAIN } from "./build";
 import {
   HANDLE_DOMAIN,
@@ -62,7 +63,15 @@ interface Version {
   readonly id: string;
   /** What the host is started with to be this version: its commit, its stamp and its secrets. */
   readonly vars: Readonly<Record<string, string>>;
+  /** The storage generation it says it is of: `unsaid` by a host from before any did. */
+  readonly storage: Generation;
 }
+
+type Generation = number | "unsaid";
+
+/** What each step of a deploy said, by the step. */
+const stepsOf = ({ steps }: DeployReport): Record<string, string> =>
+  Object.fromEntries(steps.map(({ step, says }) => [step, says]));
 
 class Cloudflare {
   readonly calls: {
@@ -79,6 +88,8 @@ class Cloudflare {
   commit: string | undefined = COMMIT.now;
   /** The stamp it gives it. */
   stamp: string | undefined = BUILD.now;
+  /** The storage generation of what it builds. */
+  storage: Generation = STORAGE;
   /** What the versions uploaded from now on are given in place of what they are deployed with. */
   broken: Readonly<Record<string, string>> = {};
   /** What a command answers instead of doing anything, by how it begins. */
@@ -157,7 +168,7 @@ class Cloudflare {
     )) as { default: { name: string; vars: Record<string, string> } };
     const out = join(this.#root, ".cloudflare/output/v1");
     const { env, ...worker } = inject("worker");
-    const { COMMIT: _, BUILD: __, ...bindings } = env ?? {};
+    const { COMMIT: _, BUILD: __, STORAGE: ___, ...bindings } = env ?? {};
 
     await mkdir(join(out, "workers/default/bundle"), { recursive: true });
     await writeFile(
@@ -179,7 +190,10 @@ class Cloudflare {
             Object.entries({
               ...deployment.vars,
               ...(this.commit !== undefined && { COMMIT: this.commit }),
-              ...(this.stamp !== undefined && { BUILD: this.stamp })
+              ...(this.stamp !== undefined && { BUILD: this.stamp }),
+              ...(this.storage !== "unsaid" && {
+                STORAGE: String(this.storage)
+              })
             }).map(([name, value]) => [name, { type: "text", value }])
           )
         },
@@ -193,10 +207,13 @@ class Cloudflare {
   }
 
   /** A version of the host there already, or put up beside this. */
-  async put(vars: Readonly<Record<string, string>>): Promise<string> {
+  async put(
+    vars: Readonly<Record<string, string>>,
+    storage: Generation = STORAGE
+  ): Promise<string> {
     const id = `version-${String(this.versions.length + 1)}`;
 
-    this.versions.push({ id, vars });
+    this.versions.push({ id, vars, storage });
     await this.#serve(id);
 
     return id;
@@ -228,13 +245,16 @@ class Cloudflare {
     const { COMMIT: _, BUILD: __, ...kept } = this.versions.at(-1)?.vars ?? {};
 
     // The secrets a Worker has stay, as `keep_bindings` asks.
-    await this.put({
-      ...kept,
-      ...secrets,
-      ...(env["COMMIT"] !== undefined && { COMMIT: env["COMMIT"].value }),
-      BUILD: env["BUILD"]?.value ?? "",
-      ...this.broken
-    });
+    await this.put(
+      {
+        ...kept,
+        ...secrets,
+        ...(env["COMMIT"] !== undefined && { COMMIT: env["COMMIT"].value }),
+        BUILD: env["BUILD"]?.value ?? "",
+        ...this.broken
+      },
+      env["STORAGE"] === undefined ? "unsaid" : Number(env["STORAGE"].value)
+    );
 
     return answered("");
   }
@@ -244,6 +264,24 @@ class Cloudflare {
 
     this.serving = [{ version_id: id, percentage: 100 }];
     await this.#sandbox.restart(false, version?.vars);
+  }
+
+  /** The host's answer as the version serving gives it: its generation is in its code, and every version here is the one Worker. */
+  async answered(url: string, response: Response): Promise<Response> {
+    if (!url.endsWith("/_health") || !response.ok) {
+      return response;
+    }
+
+    const { storage: _, ...body } =
+      await response.json<Record<string, unknown>>();
+    const said = this.versions.find(
+      ({ id }) => id === this.serving[0]?.version_id
+    )?.storage;
+
+    return Response.json({
+      ...body,
+      ...(said !== "unsaid" && { storage: said })
+    });
   }
 
   /** Everything `cf` was run with. */
@@ -344,7 +382,10 @@ describe("deploying a host", { timeout: 60_000 }, () => {
             throw new TypeError("fetch failed");
           }
 
-          return sandbox.terrarium.fetch(new Request(url, init));
+          return cloudflare.answered(
+            url,
+            await sandbox.terrarium.fetch(new Request(url, init))
+          );
         },
         pollMs: 20,
         say: (line) => said.push(line)
@@ -419,16 +460,20 @@ describe("deploying a host", { timeout: 60_000 }, () => {
 
   /** The host as it runs already, deployed with its own keys. */
   const already = async (
-    over: Readonly<Record<string, string>> = {}
+    over: Readonly<Record<string, string>> = {},
+    storage: Generation = STORAGE
   ): Promise<string> => {
     cloudflare.buckets.add(BUCKET);
 
-    return cloudflare.put({
-      ...own.secrets,
-      COMMIT: COMMIT.before,
-      BUILD: BUILD.before,
-      ...over
-    });
+    return cloudflare.put(
+      {
+        ...own.secrets,
+        COMMIT: COMMIT.before,
+        BUILD: BUILD.before,
+        ...over
+      },
+      storage
+    );
   };
 
   describe("for the first time", () => {
@@ -462,7 +507,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       await expect(health()).resolves.toEqual({
         version: "0.0.0",
         commit: COMMIT.now,
-        build: BUILD.now
+        build: BUILD.now,
+        storage: STORAGE
       });
     });
 
@@ -808,6 +854,149 @@ describe("deploying a host", { timeout: 60_000 }, () => {
           expect(cloudflare.serving[0]?.version_id).toBe(before);
         }
       );
+    });
+
+    /**
+     * Going back changes the code and not what is stored, which the new version may have changed as soon as its objects started. The version before is known to run on that within a storage generation (`src/storage.ts`) and not across one: put back all the same, it could fail on a group's tables, or write in them what neither version can read.
+     */
+    describe("across storage generations", () => {
+      it.each<[what: string, before: Generation, after: number]>([
+        ["raised by one", 1, 2],
+        ["raised by more, the releases between never deployed", 2, 4],
+        [
+          "raised from a host that says none, which is of the first",
+          "unsaid",
+          2
+        ]
+      ])(
+        "leaves the new version serving where the generation was %s, and says beforehand that it would",
+        async (_what, before, after) => {
+          const version = await already({}, before);
+
+          cloudflare.storage = after;
+          cloudflare.broken = { SIGNING_KEY: "" };
+
+          const report = await run();
+          const was = before === "unsaid" ? 1 : before;
+
+          expect(report).toMatchObject({
+            outcome: "failed",
+            first: false,
+            done: false
+          });
+          expect(report.why).toContain("answered 500");
+          expect(report.why).toContain(
+            `The new version still serves: version ${version} was not put back, as it is of storage generation ${String(was)}, and the new one is of ${String(after)}`
+          );
+          expect(report.why).toContain("Copies, and going back");
+          expect(stepsOf(report)["comparing"]).toContain(
+            "there is no automatic way back from this deploy: take a copy first"
+          );
+          expect(cloudflare.serving[0]?.version_id).toBe("version-2");
+          expect(cloudflare.changes).toEqual([
+            `deploy --prebuilt --message ${MESSAGE} --no-provision`
+          ]);
+        }
+      );
+
+      it("leaves it so where the upload failed and Cloudflare can't say what serves: it may have started the new version's objects", async () => {
+        await already();
+        cloudflare.storage = STORAGE + 1;
+        cloudflare.refuses.set("deploy --prebuilt", failed("no such domain"));
+        meanwhile = async (command) => {
+          if (command.startsWith("deploy --prebuilt")) {
+            cloudflare.refuses.set(
+              "workers deployments list",
+              failed("try again later")
+            );
+          }
+        };
+
+        const report = await run();
+
+        expect(report).toMatchObject({ outcome: "failed", done: false });
+        expect(report.why).toContain("no such domain");
+        expect(report.why).toContain("The new version may still serve");
+        expect(cloudflare.changes).toHaveLength(1);
+      });
+
+      it("deploys a version that raises it and answers, like any other", async () => {
+        await already();
+        cloudflare.storage = STORAGE + 1;
+        await expect(run()).resolves.toMatchObject({
+          outcome: "deployed",
+          release: { storage: STORAGE + 1 },
+          done: true
+        });
+      });
+
+      it("goes back within a generation later than the first, saying nothing of it", async () => {
+        const before = await already({}, 3);
+
+        cloudflare.storage = 3;
+        cloudflare.broken = { SIGNING_KEY: "" };
+
+        const report = await run();
+
+        expect(report.outcome).toBe("rolled-back");
+        expect(cloudflare.serving[0]?.version_id).toBe(before);
+        expect(JSON.stringify(report)).not.toContain("generation");
+      });
+
+      it("doesn't go back to a host that didn't answer before, whose generation nobody knows, unless what was built is of the first, which none is before", async () => {
+        const before = await already({ SIGNING_KEY: "" }, 2);
+
+        cloudflare.storage = 2;
+        cloudflare.broken = { SIGNING_KEY: "" };
+
+        const report = await run();
+
+        expect(report).toMatchObject({ outcome: "failed", done: false });
+        expect(report.why).toContain(
+          `version ${before} was not put back, as it didn't answer before this deploy, so nothing says which storage generation it is of`
+        );
+        expect(stepsOf(report)["comparing"]).toContain(
+          "nothing says which storage generation it is of"
+        );
+        expect(cloudflare.serving[0]?.version_id).toBe("version-2");
+      });
+
+      it("refuses code of a lower generation than the host's before anything is changed, as it may not run on what is stored, and spoil it if it does", async () => {
+        await already({}, 3);
+        cloudflare.storage = 2;
+        await expectRefused(run(), "generation 2", "is of 3", "older code");
+
+        // Code from before builds said theirs, as an old build retried has.
+        cloudflare.storage = "unsaid";
+        await expectRefused(run(), "generation 1", "is of 3");
+      });
+
+      it("is told by --check, in a field of its own: no reason not to deploy, but one to take a copy first", async () => {
+        await already();
+        await expect(run({ check: true })).resolves.toMatchObject({
+          goesBack: true,
+          done: true
+        });
+
+        cloudflare.storage = STORAGE + 1;
+
+        const raises = await run({ check: true });
+
+        expect(raises).toMatchObject({
+          goesBack: false,
+          blocked: [],
+          done: true
+        });
+        expect(stepsOf(raises)["rehearsing"]).toContain("take a copy first");
+
+        await already({}, STORAGE + 2);
+        await expect(run({ check: true })).resolves.toMatchObject({
+          goesBack: false,
+          blocked: [expect.stringContaining("older code can't be trusted")],
+          done: false
+        });
+        expect(cloudflare.changes).toEqual([]);
+      });
     });
 
     it("is refused in the middle of a gradual deployment, which leaves no one version to go back to", async () => {
