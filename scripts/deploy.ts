@@ -20,6 +20,7 @@ import { askHost, type HostSays, type Release } from "./host.ts";
  * - `comparing`: a later one finds out what the host answers now, and that the secrets given, if any, are its own. They aren't sent again: the host keeps those it has.
  * - `uploading`, then `verifying`, which ends `deployed`; or `failed`, on a first deploy, which has nothing to go back to.
  * - `returning` to the version before, where a later deploy went wrong, then `reverifying`, which ends `rolled-back`; or `failed`, where that doesn't answer either.
+ * - Where another deploy went up since the upload, either ends `failed` with that left as it is: this one has no say over it.
  * - With `check`, `rehearsing` after `building`, which ends `checked`.
  *
  * What goes wrong before `uploading` is thrown, as nothing was changed by then. From there on every way it can end is a report.
@@ -46,6 +47,8 @@ export interface DeployTools {
   readonly fetcher: typeof fetch;
   /** How long between one time of asking the host and the next, in milliseconds. */
   readonly pollMs: number;
+  /** Told of each step as it ends, in one line, so that whoever watches a deploy that waits for minutes knows what for. */
+  readonly say: (line: string) => void;
 }
 
 /** What was read: the settings, the secrets, and `cf` run with both in mind. */
@@ -74,7 +77,12 @@ interface Uploading {
   readonly before: Before | undefined;
 }
 
-interface Returning extends Uploading {
+interface Uploaded extends Uploading {
+  /** The version this deploy put up: absent where that couldn't be found out, or the upload failed. */
+  readonly own: string | undefined;
+}
+
+interface Returning extends Uploaded {
   readonly before: Before;
   /** What went wrong with the new version. */
   readonly why: string;
@@ -93,7 +101,7 @@ type Working =
       readonly version: string;
     }
   | ({ readonly at: "uploading" } & Uploading)
-  | ({ readonly at: "verifying" } & Uploading)
+  | ({ readonly at: "verifying" } & Uploaded)
   | ({ readonly at: "returning" } & Returning)
   | ({ readonly at: "reverifying" } & Returning);
 
@@ -235,6 +243,29 @@ const serving = async ({
 
   return version.version_id;
 };
+
+/** What `serving` says, or nothing where that can't be told. */
+const servingNow = async (given: Given): Promise<string | undefined> => {
+  try {
+    return await serving(given);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Says that `now` serves in the place of what this deploy put up, where another deploy put it there: nothing where it is this one's or the one before, or where either isn't known. */
+const overtakenBy = (
+  now: string | undefined,
+  { own, before }: Uploaded
+): string | undefined =>
+  now === undefined ||
+  own === undefined ||
+  now === own ||
+  now === before?.version
+    ? undefined
+    : `version ${now} serves now, which is ${before === undefined ? "not" : "neither"} this deploy's (${own})${
+        before === undefined ? "" : ` nor the one before it (${before.version})`
+      }: another deploy went up meanwhile, and is left as it is`;
 
 /** Refuses an address something else is at. `cf deploy` asks before it takes one over only where it has a terminal: here it has none, and would put the Worker in the place of whatever DNS record or other Worker is there without a word. */
 const expectClear = async ({ cf, settings }: Given): Promise<void> => {
@@ -634,8 +665,12 @@ const advance = async (
       ]);
 
       if (ran.code === 0) {
+        const now = await servingNow(given);
+        // The one before is never what was just put up: Cloudflare hasn't caught up, or someone went back already.
+        const own = now === before?.version ? undefined : now;
+
         return {
-          next: { at: "verifying", given, built, before },
+          next: { at: "verifying", given, built, before, own },
           says: "uploaded, and given every request"
         };
       }
@@ -650,12 +685,12 @@ const advance = async (
       }
 
       return {
-        next: { at: "returning", given, built, before, why },
+        next: { at: "returning", given, built, before, own: undefined, why },
         says: "failed"
       };
     }
     case "verifying": {
-      const { given, built, before } = state;
+      const { given, built, before, own } = state;
       const first = before === undefined;
       const { settings, secrets } = given;
       const signingKey =
@@ -678,19 +713,26 @@ const advance = async (
         };
       }
 
+      const overtaken = overtakenBy(await servingNow(given), state);
+
+      if (overtaken !== undefined) {
+        return {
+          next: { at: "failed", given, built, first, why: overtaken },
+          says: overtaken
+        };
+      }
+
       return first
         ? { next: { at: "failed", given, built, first, why }, says: why }
-        : { next: { at: "returning", given, built, before, why }, says: why };
+        : {
+            next: { at: "returning", given, built, before, own, why },
+            says: why
+          };
     }
     case "returning": {
-      const { given, built, before, why } = state;
-      let now: string | undefined;
-
-      try {
-        now = await serving(given);
-      } catch {
-        // Unknown, so it is put back whatever serves.
-      }
+      const { given, built, before, own, why } = state;
+      // Where this is unknown, the version before is put back whatever serves.
+      const now = await servingNow(given);
 
       // An upload refused left the version before where it was. To deploy it again would be one more change.
       if (now === before.version) {
@@ -703,6 +745,16 @@ const advance = async (
             why: `${why}\nNothing was changed: version ${now} serves as before`
           },
           says: `version ${now} still serves`
+        };
+      }
+
+      // Asked again right before going back, as one may have gone up since.
+      const overtaken = overtakenBy(now, state);
+
+      if (overtaken !== undefined) {
+        return {
+          next: { at: "failed", given, built, first: false, why: overtaken },
+          says: overtaken
         };
       }
 
@@ -734,7 +786,7 @@ const advance = async (
       }
 
       return {
-        next: { at: "reverifying", given, built, before, why },
+        next: { at: "reverifying", given, built, before, own, why },
         says: `version ${before.version} was given every request again`
       };
     }
@@ -817,6 +869,8 @@ export const deploy = async (
     const moved = await advance(state, options, tools);
 
     steps.push({ step: at, says: moved.says });
+    // What `cf` said can be many lines, which the report has as they were.
+    tools.say(`${at}: ${moved.says.replaceAll(/\s*\n\s*/gu, " ")}`);
     state = moved.next;
   }
 

@@ -30,7 +30,7 @@ import { statusOf } from "./status.ts";
 /**
  * `cumulus`: what a host's operators run against it, from their own machine. docs/deploying.md says how a host is put up and looked after with it, and docs/keys.md when its keys are changed, and what that ends.
  *
- * Each command prints its report as JSON, and exits 0 only when that says `done`. It exits 1 when there is more to do, and when it was asked wrongly or failed, which it says on stderr, with nothing on stdout.
+ * Each command prints its report as JSON, and exits 0 only when that says `done`. It exits 1 when there is more to do, and when it was asked wrongly or failed, which it says on stderr, with nothing on stdout. `deploy`, which can take minutes, also says there what each step came to as it ends.
  */
 
 const host = argument(
@@ -357,7 +357,13 @@ if (!result.ok) {
     case "/init": {
       const { model } = result;
 
-      await print(init({ ...model, handleDomain: model["handle-domain"] }));
+      await print(
+        init({
+          ...model,
+          handleDomain: model["handle-domain"],
+          userAgent: process.env["npm_config_user_agent"]
+        })
+      );
       break;
     }
     case "/deploy": {
@@ -373,7 +379,15 @@ if (!result.ok) {
               waitMs: model.wait * 1000,
               firstWaitMs: model["first-wait"] * 1000
             },
-            { root, cf: cfIn(root), fetcher: fetch, pollMs: 5000 }
+            {
+              root,
+              cf: cfIn(root),
+              fetcher: fetch,
+              pollMs: 5000,
+              say: (line) => {
+                console.error(line);
+              }
+            }
           )
         )
       );

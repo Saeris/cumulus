@@ -27,7 +27,10 @@ export const startCloudflare = async (zone = "example.com") => {
   const buckets: string[] = [];
   const domains: unknown[] = [];
   const unknown: string[] = [];
-  let serving: unknown[] = [];
+  const asked: string[] = [];
+  let serving: { versions: { version_id: string; percentage: number }[] }[] =
+    [];
+  let lastDeployedFrom: "wrangler" | "api" = "wrangler";
 
   const answer = (
     method: string,
@@ -44,7 +47,7 @@ export const startCloudflare = async (zone = "example.com") => {
     }
 
     if (path === `${worker}/deployments`) {
-      serving = [JSON.parse(body), ...serving];
+      serving = [JSON.parse(body) as (typeof serving)[number], ...serving];
 
       return { result: serving[0] };
     }
@@ -92,7 +95,11 @@ export const startCloudflare = async (zone = "example.com") => {
             result: {
               default_environment: {
                 environment: "production",
-                script: { tag: "tag", tags: [], last_deployed_from: "wrangler" }
+                script: {
+                  tag: "tag",
+                  tags: [],
+                  last_deployed_from: lastDeployedFrom
+                }
               }
             }
           };
@@ -145,6 +152,9 @@ export const startCloudflare = async (zone = "example.com") => {
         request.url ?? "/",
         "http://cloudflare"
       );
+
+      asked.push(pathname);
+
       const {
         status = 200,
         result = null,
@@ -178,8 +188,17 @@ export const startCloudflare = async (zone = "example.com") => {
     buckets,
     domains,
     unknown,
+    /** The path of each request, in order. */
+    asked,
     get serving() {
       return serving[0];
+    },
+    /** What it says the Worker was last changed by. */
+    get lastDeployedFrom() {
+      return lastDeployedFrom;
+    },
+    set lastDeployedFrom(by: "wrangler" | "api") {
+      lastDeployedFrom = by;
     },
     async [Symbol.asyncDispose](): Promise<void> {
       server.closeAllConnections();

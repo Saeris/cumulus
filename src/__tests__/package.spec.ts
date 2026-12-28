@@ -20,6 +20,8 @@ import {
   type ProvidedContext
 } from "vite-plus/test";
 import { serveControl } from "../../e2e/harness";
+import type { DeployReport } from "../../scripts/deploy";
+import { askHost } from "../../scripts/host";
 import { newKeys } from "../../scripts/host-keys";
 import { startCloudflare } from "./cloudflare";
 import { RUN_MS, runNode, type Ran } from "./run-node";
@@ -69,17 +71,40 @@ const link = async (name: string, dir: string): Promise<void> => {
   await symlink(join(ROOT, "node_modules", name), at, "junction");
 };
 
+/** The first block of `language` under `heading` in `docs/<doc>`: what an operator copies from there. */
+const blockIn = async (
+  doc: string,
+  heading: string,
+  language: string
+): Promise<string> => {
+  const [, section] = (await readFile(join(ROOT, "docs", doc), "utf8")).split(
+    `\n## ${heading}\n`
+  );
+  const [, block] =
+    section?.split(/^## /mu)[0]?.split(`\n\`\`\`${language}\n`) ?? [];
+
+  if (block === undefined) {
+    throw new Error(`docs/${doc} has no ${language} under ${heading}`);
+  }
+
+  return block.split(/^```$/mu)[0] ?? "";
+};
+
 /** The report, but for the stamp, which no two builds share. */
 const reported = ({ code, stdout, stderr }: Ran): unknown => {
-  expect(stderr).toBe("");
   expect(code).toBe(0);
 
-  const { build } = (JSON.parse(stdout) as { release: { build: string } })
-    .release;
+  const { release, steps } = JSON.parse(stdout) as DeployReport;
+  const { build } = release;
+
+  // A line for each step, apart from the report.
+  expect(stderr.trimEnd().split("\n")).toEqual(
+    steps.map(({ step, says }) => `${step}: ${says}`)
+  );
 
   expect(build).toMatch(/^[\da-f]{16}$/u);
 
-  return JSON.parse(stdout.replaceAll(build, "stamp"));
+  return JSON.parse(stdout.replaceAll(String(build), "stamp"));
 };
 
 describe("the package, in a project of an operator's own", () => {
@@ -407,12 +432,10 @@ describe("the package, in a project of an operator's own", () => {
       const before = await built();
 
       // What docs/deploying.md tells an operator to write.
-      const { example = "" } =
-        /^## Changing what it answers$[^]*?^```ts\n(?<example>[^]*?)^```$/mu.exec(
-          await readFile(join(ROOT, "docs/deploying.md"), "utf8")
-        )?.groups ?? {};
-
-      await writeFile(join(project, "src/index.ts"), example);
+      await writeFile(
+        join(project, "src/index.ts"),
+        await blockIn("deploying.md", "Changing what it answers", "ts")
+      );
       await expect(typesOf()).resolves.toMatchObject({ code: 0, stdout: "" });
       await expect(cf("build")).resolves.toMatchObject({ code: 0 });
 
@@ -453,4 +476,99 @@ describe("the package, in a project of an operator's own", () => {
       }
     }
   );
+
+  it(
+    "answers security.txt as docs/deploying-from-a-repository.md has it, and as the host everywhere else, by all that a deploy asks",
+    { timeout: 3 * RUN_MS },
+    async () => {
+      await writeFile(
+        join(project, "src/index.ts"),
+        await blockIn(
+          "deploying-from-a-repository.md",
+          "Changing the host",
+          "ts"
+        )
+      );
+      await expect(typesOf()).resolves.toMatchObject({ code: 0, stdout: "" });
+      await expect(cf("build")).resolves.toMatchObject({ code: 0 });
+
+      const { stamp, ...build } = await built();
+      const sandbox = await startSandbox({
+        accounts: ["alice"],
+        founders: ["alice"],
+        singleGroup: true,
+        built: build
+      });
+
+      try {
+        const security = await sandbox.fetch("/.well-known/security.txt");
+
+        expect(security.headers.get("content-type")).toBe(
+          "text/plain; charset=utf-8"
+        );
+        await expect(security.text()).resolves.toMatch(
+          /^Contact: mailto:.+\nExpires: .+Z\n$/u
+        );
+        // The build after would be put back if these weren't the host's own.
+        await expect(
+          askHost(HOST_URL, async (input) =>
+            sandbox.fetch(new URL(new Request(input).url).pathname)
+          )
+        ).resolves.toEqual({
+          version: manifest.version,
+          commit: null,
+          build: stamp,
+          did: `did:web:${HOST}`,
+          signingKey: sandbox.signingKey
+        });
+        // In both kinds of object.
+        expect(
+          (
+            await createGroup(sandbox, sandbox.accounts["alice"]!, {
+              handle: HOST,
+              displayName: "Maple"
+            })
+          ).status
+        ).toBe(200);
+      } finally {
+        await sandbox.dispose();
+      }
+    }
+  );
+
+  it("is kept up to date by the Dependabot file in the docs, which names all the project depends on: one it left out would stay as it is, and nobody be told", async () => {
+    const own = await readJson<{
+      dependencies: Record<string, string>;
+      devDependencies: Record<string, string>;
+    }>(join(project, "package.json"));
+    const file = await blockIn(
+      "deploying-from-a-repository.md",
+      "Keeping up to date",
+      "yaml"
+    );
+    const { allowed = "" } =
+      /^ {4}allow:\n(?<allowed>(?: {6}.*\n)+)/mu.exec(file)?.groups ?? {};
+
+    expect(
+      [...allowed.matchAll(/dependency-name: "(?<name>.+)"/gu)].map(
+        ({ groups }) => groups?.["name"]
+      )
+    ).toEqual(Object.keys({ ...own.dependencies, ...own.devDependencies }));
+  });
+
+  it("is deployed by the workflow in the docs for a push to main alone, one at a time, with the token in the deploy's own step: a pull request's code would run with it, and a deploy cancelled halfway has not been checked", async () => {
+    const workflow = await blockIn(
+      "deploying-from-a-repository.md",
+      "From GitHub Actions instead",
+      "yaml"
+    );
+    const [before, deploying] = workflow.split("- run: yarn cumulus deploy\n");
+
+    expect(workflow).toContain(
+      "\non:\n  push:\n    branches: [main]\n\npermissions:\n  contents: read\n"
+    );
+    expect(workflow).toContain("cancel-in-progress: false");
+    expect(before).not.toContain("secrets.");
+    expect(deploying).toContain("secrets.CLOUDFLARE_API_TOKEN");
+  });
 });

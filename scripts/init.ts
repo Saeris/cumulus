@@ -38,6 +38,8 @@ export interface InitOptions {
   readonly handleDomain?: string | undefined;
   readonly name?: string | undefined;
   readonly bucket?: string | undefined;
+  /** What runs it, as a package manager says in `npm_config_user_agent`, such as `yarn/4.1.0 npm/? node/v24.0.0 linux x64`. */
+  readonly userAgent?: string | undefined;
   /** Write nothing, and say what would be written. */
   readonly check: boolean;
 }
@@ -54,19 +56,23 @@ export interface InitReport {
   readonly done: boolean;
 }
 
-/** A project's `package.json`, with what `cf` builds it with at the versions this one is known to work with. */
-const packageOf = (name: string): string =>
-  `${JSON.stringify(
+/** A project's `package.json`, with what `cf` builds it with at the versions this one is known to work with, and the Yarn that made it, where one did: another machine may have another, which would write `yarn.lock` differently. */
+const packageOf = (name: string, userAgent = ""): string => {
+  const yarn = /^yarn\/(?<version>\S+)/u.exec(userAgent)?.groups?.["version"];
+
+  return `${JSON.stringify(
     {
       name,
       private: true,
       type: "module",
+      ...(yarn === undefined ? {} : { packageManager: `yarn@${yarn}` }),
       dependencies: { [manifest.name]: `^${manifest.version}` },
       devDependencies: manifest.peerDependencies
     },
     undefined,
     2
   )}\n`;
+};
 
 const CONFIG = `// The Worker, as ${manifest.name} describes it, for the deployment in ${SETTINGS_FILE}. What a new version changes of it, its Durable Object classes among it, comes with the package: leave this as it is.
 import { hostConfig } from "${manifest.name}/config";
@@ -146,6 +152,7 @@ export const init = async ({
   handleDomain,
   name = defaultName("name", new URL(url).hostname.replaceAll(".", "-")),
   bucket = defaultName("bucket", `${name}-blobs`),
+  userAgent,
   check
 }: InitOptions): Promise<InitReport> => {
   const dir = resolve(path);
@@ -165,7 +172,7 @@ export const init = async ({
   await expectEmpty(dir);
 
   const files = {
-    "package.json": packageOf(name),
+    "package.json": packageOf(name, userAgent),
     [CONFIG_FILE]: CONFIG,
     [SETTINGS_FILE]: settingsFile(deployment),
     "src/index.ts": ENTRY,

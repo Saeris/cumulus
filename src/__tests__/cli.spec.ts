@@ -302,6 +302,39 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
       });
     });
 
+    it.each([
+      [
+        "names the Yarn that made it, as a build with another would find `yarn.lock` out of date and stop",
+        { npm_config_user_agent: "yarn/4.1.0 npm/? node/v24.0.0 linux x64" },
+        "yarn@4.1.0"
+      ],
+      [
+        "names no Yarn where npm made it, as nothing says which there is",
+        {
+          npm_config_user_agent:
+            "npm/11.0.0 node/v24.0.0 linux x64 workspaces/false"
+        },
+        undefined
+      ],
+      ["names no Yarn where nothing says what made it", {}, undefined]
+    ])("%s", async (_what, env, packageManager) => {
+      await using dir = await mkdtempDisposable(
+        join(tmpdir(), "cumulus-init-")
+      );
+      const made = join(dir.path, "made");
+
+      await expect(cumulus(asked(made), env)).resolves.toMatchObject({
+        code: 0
+      });
+
+      const own = JSON.parse(
+        await readFile(join(made, "package.json"), "utf8")
+      ) as { packageManager?: string };
+
+      expect(own.packageManager).toBe(packageManager);
+      expect("packageManager" in own).toBe(packageManager !== undefined);
+    });
+
     it("never writes over a file, nor among somebody's, but takes a repository just made", async () => {
       await using dir = await mkdtempDisposable(
         join(tmpdir(), "cumulus-init-")

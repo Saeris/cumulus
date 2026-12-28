@@ -44,7 +44,7 @@ yarn install
 
 | File                    | What it is                                                                                                                                                                    |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`          | names `@saeris/cumulus`, and `cf` and `wrangler`, which build and deploy it                                                                                                   |
+| `package.json`          | names `@saeris/cumulus`, `cf` and `wrangler`, which build and deploy it, and the Yarn that made it (`packageManager`)                                                         |
 | `cloudflare.config.ts`  | the Worker as the package describes it: leave it as it is                                                                                                                     |
 | `cumulus.deployment.ts` | your settings: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at), the first admin (`GROUP_FOUNDERS`), and any others you add |
 | `src/index.ts`          | the host, from the package, for you to wrap if you want it to answer something else ([below](#changing-what-it-answers))                                                      |
@@ -112,7 +112,7 @@ _To check:_ `accounts list` names the account the domain is in; if you have more
 yarn cumulus deploy --secrets cumulus.secrets.json
 ```
 
-It builds the Worker from your project, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it is this very build, by the right DID and with the key in your file. Each build has a stamp of its own (`build`, in `release`), so that the same code deployed again with other settings is told from what ran before. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It is `deployed`, and exits 0, only when the host has answered.
+It builds the Worker from your project, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it is this very build, by the right DID and with the key in your file. Each build has a stamp of its own (`build`, in `release`), so that the same code deployed again with other settings is told from what ran before. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It says each step as it ends, on stderr, and then its report, on stdout. It is `deployed`, and exits 0, only when the host has answered.
 
 If it says `failed`, `why` says what the host answered last, and everything is left as it is: nothing is final yet, as there is no group. Put it right and run it again. If the Worker was made by then, it says so and has the keys: leave `--secrets` out. Once it is `deployed`, delete the file, having read your copy back:
 
@@ -175,7 +175,7 @@ Look at `incomplete` in what it answers. The file has everything in it: who is i
 
 ## Upgrading
 
-In a project from npm, update the package, by hand or by a pull request of Dependabot's or Renovate's, and deploy:
+In a project from npm, update the package and deploy, as here. [Deploying from a repository](./deploying-from-a-repository.md) has Cloudflare do it instead, whenever you merge a pull request that Dependabot opens. By hand:
 
 ```bash
 yarn cumulus status
@@ -190,7 +190,7 @@ In a checkout, `git pull && yarn install` takes the place of `yarn up`.
 
 `status` also asks the npm registry (`registry.npmjs.org`) for the latest version of `@saeris/cumulus`, and says it as `newerRelease` where it is newer than the one you have. The request says nothing of you or your host. Where the registry can't be asked, or has no such package, as today, `newerRelease` is `null` and nothing else changes. Nothing is ever updated by itself.
 
-`deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that Cloudflare won't go back (below), and then the new version is still the one that serves.
+`deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that Cloudflare won't go back (below), and then the new version is still the one that serves. Another is that a second deploy went up while this one was asking after its own: that one is left as it is.
 
 `cf` may refuse the upload because the Worker was last changed by Cloudflare's API and not by a deploy, which setting a secret or going back may count as; nobody has seen whether they do. `why` then has `cf`'s own words, which end in `cf deploy --force`, and nothing was changed. If the change was yours, `yarn cf deploy --force` deploys over it, and `yarn cumulus status` says whether the host runs it.
 
