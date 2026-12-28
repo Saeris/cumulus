@@ -20,7 +20,7 @@ It is early.
 
 **What is tested, and how.** What Cumulus does is tested in a sandbox, never on the network: the built Worker runs under Miniflare on the real `workerd`, with [Terrarium][terrarium] as its network, a PLC directory in the same process and real PDSes on two engines (Cirrus and the reference `@atproto/pds`), and nothing reaching the internet. The suite makes groups, joins and writes in them as members' apps do, reads them as any reader does, runs the reference host's two example apps end to end as they are, and draws the reference's console against it; it holds the host to the spec's lexicons and to a register of every sentence in the spec that binds a host (see [Compatibility](#-compatibility)). CI runs all of it on each push to `main` and each pull request.
 
-**What has never been done.** Cumulus has not been deployed, nor run with `wrangler dev`, nor on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has been tested is as a sandbox's group host, which [Getting started](#-getting-started) shows.
+**What has never been done.** Cumulus has not been deployed, nor has a group been made on it under `wrangler dev`, where it has only been seen to start and answer for itself, nor has it run on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has been tested is as a sandbox's group host, which [Getting started](#-getting-started) shows.
 
 > [!NOTE]
 >
@@ -75,7 +75,7 @@ This is what Cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terra
 
 > [!WARNING]
 >
-> Neither `wrangler dev` nor a deploy has been tried yet. `wrangler.jsonc` declares what a deploy would need (the `GROUP` and `HOST` Durable Objects and the `BLOBS` R2 bucket), but nothing on this page has been run outside a sandbox.
+> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `wrangler dev`.
 
 ## 🎛 Configuration
 
@@ -148,6 +148,7 @@ Cumulus is held to the [Atmosphere Groups spec][spec] itself, not only to the re
 
 - [What the host answers](./docs/api.md): every route and method, who may call it, and what it does.
 - [Architecture](./docs/architecture.md): the Worker, its Durable Objects, the firehose's hand-over and roles, for anyone reading or changing the code.
+- [Deploying a host for one group](./docs/deploying.md): from the settings to a group, what can't be undone, and copies, upgrades and going back.
 - [Keys](./docs/keys.md): the `cumulus` command, sealing groups' keys, changing the key they are sealed under, turning it off again, giving groups new keys, and changing the host's own.
 - [Conformance](./docs/conformance.md): where it stands against the spec and the reference host, how that is checked, and the known gaps.
 - [Contributing](./CONTRIBUTING.md): the toolchain, the tests and what they need, and keeping the vendored spec and examples in step.

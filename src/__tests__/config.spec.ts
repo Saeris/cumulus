@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { unstable_readConfig as readConfig } from "wrangler";
 import { configFrom, type Env } from "../config";
 
 /**
@@ -179,5 +180,36 @@ describe("the host's config", () => {
     ]
   ])("refuses to run with %s", (_why, over, message) => {
     expect(() => configFrom(env(over))).toThrow(message);
+  });
+});
+
+describe("the settings an operator copies to deploy a host for one group", () => {
+  const example = readConfig({ config: "wrangler.single-group.example.jsonc" });
+
+  it("are ones the host starts with, at the address it is routed at, its founder theirs to fill in", () => {
+    const config = configFrom(env(example.vars));
+
+    expect(config).toMatchObject({ singleGroup: true, inviteRequired: true });
+    expect(example.routes).toEqual([
+      { pattern: new URL(config.publicUrl).host, custom_domain: true }
+    ]);
+  });
+
+  it("give the host the objects and the bucket its own settings do, so a class added to one is not missing from a deploy", () => {
+    const own = readConfig({ config: "wrangler.jsonc" });
+
+    expect(example.durable_objects).toEqual(own.durable_objects);
+    expect(example.migrations).toEqual(own.migrations);
+    expect(example.compatibility_date).toBe(own.compatibility_date);
+    expect(own.r2_buckets).toMatchObject([{ binding: "BLOBS" }]);
+    expect(example.r2_buckets).toMatchObject([{ binding: "BLOBS" }]);
+  });
+
+  it("log no request, whose log would hold the caller's address, and answer at no second address", () => {
+    expect(example.observability).toMatchObject({
+      redact_query_string: true,
+      logs: { invocation_logs: false }
+    });
+    expect(example).toMatchObject({ workers_dev: false, preview_urls: false });
   });
 });
