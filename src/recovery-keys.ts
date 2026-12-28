@@ -69,6 +69,11 @@ export class RecoveryKeys {
     }
   }
 
+  /** Forgets that `member` added the keys they did, which the group's DID document lists still. */
+  forgetPerson(member: string): void {
+    this.#sql.exec("DELETE FROM recovery_key WHERE added_by = ?", member);
+  }
+
   /** Refuses another change at `now`, as `RateLimitExceeded`, once as many were made as `CHANGES_AT_MOST` allows, saying when to ask again. */
   mayChange(now: number): void {
     for (const [ms, most, per] of CHANGES_AT_MOST) {

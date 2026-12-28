@@ -7,6 +7,7 @@ import { toBase64 } from "@atcute/multibase";
 import { EMPTY_SPACE_REPO_HASH, LtHash } from "@atcute/space/lthash";
 import { MAX_RECORD_SIZE } from "@atcute/space/repo";
 import type { BlobRow } from "./blobs";
+import { didRkey } from "./core/member-writes";
 import { POLICY, spaceAt } from "./core/rbac";
 import { nextRev, type BlobKeeper } from "./repo/engine";
 import { checkPath, encodeRecord, type Made, type Write } from "./repo/records";
@@ -102,6 +103,10 @@ export const SCHEMA = `
   );
   ${writerTable("space_writer")}
   ${WRITER_INDEX}
+  CREATE TABLE IF NOT EXISTS space_dropped (
+    space TEXT PRIMARY KEY,
+    space_rev TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS join_request (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     did TEXT NOT NULL UNIQUE,
@@ -339,7 +344,8 @@ export class Spaces {
       "space_repo",
       "space_record",
       "space_op",
-      "space_writer"
+      "space_writer",
+      "space_dropped"
     ]) {
       this.#sql.exec(`DELETE FROM ${table} WHERE space = ?`, uri);
     }
@@ -639,11 +645,12 @@ export class Spaces {
     return { space, rev, data: hash.digestSync() };
   }
 
-  /** The revision the last change to `space`'s writer set was made at, if any was. */
+  /** The revision the last change to `space`'s writer set was made at, if any was: one whose writer was dropped since (`drop`) among them, so it never goes back. */
   spaceRev(space: string): string | undefined {
     const [row] = this.#sql
       .exec(
-        "SELECT MAX(space_rev) AS rev FROM space_writer WHERE space = ?",
+        "SELECT MAX(space_rev) AS rev FROM (SELECT space_rev FROM space_writer WHERE space = ? UNION ALL SELECT space_rev FROM space_dropped WHERE space = ?)",
+        space,
         space
       )
       .toArray();
@@ -1009,6 +1016,61 @@ export class Spaces {
     return { space, rev, data: hash.digestSync() };
   }
 
+  /** The spaces of `did`'s own the group has a repo in with nothing left in it (their inbox, once an invite to them is taken back). */
+  #emptied(did: string): string[] {
+    return this.elsewhere().filter(
+      (space) =>
+        spaceAt(space)?.authority === did && this.allRecords(space).length === 0
+    );
+  }
+
+  /** The latest revision of what is left here of `did`, neither a member nor a writer now: the ops on the records kept at their DID (their membership, their place in a published member list), their place in a writer set they were taken out of, and the group's empty repos in spaces of theirs. None, if nothing is. */
+  leftOf(did: string): string | undefined {
+    const revs = [
+      ...this.#sql
+        .exec(
+          "SELECT rev FROM space_op WHERE rkey IN (?, ?) UNION ALL SELECT space_rev AS rev FROM space_writer WHERE did = ? AND state = 'removed'",
+          did,
+          didRkey(did),
+          did
+        )
+        .toArray()
+        .map((row) => text(row["rev"])),
+      ...this.#emptied(did).map((space) => this.head(space)?.rev ?? "")
+    ];
+
+    return revs.toSorted().at(-1);
+  }
+
+  /**
+   * Drops what is left here of `did` (`leftOf`) up to the revision `rev`, as atproto lets a host drop it once it has been there to read for three days. The ops go from between those that stay, whose revisions don't change: a syncer that never read them comes to the repo's digest without them, and one that read the first of them and not the last finds its own differs and reads the repo whole, as from a log cut short. The writer set keeps the revision it was at, without whose it was.
+   */
+  drop(did: string, rev: string): void {
+    this.#sql.exec(
+      "DELETE FROM space_op WHERE rkey IN (?, ?) AND rev <= ?",
+      did,
+      didRkey(did),
+      rev
+    );
+    this.#sql.exec(
+      "INSERT OR REPLACE INTO space_dropped (space, space_rev) SELECT w.space, MAX(w.space_rev, COALESCE(d.space_rev, '')) FROM space_writer w LEFT JOIN space_dropped d ON d.space = w.space WHERE w.did = ? AND w.state = 'removed' AND w.space_rev <= ?",
+      did,
+      rev
+    );
+    this.#sql.exec(
+      "DELETE FROM space_writer WHERE did = ? AND state = 'removed' AND space_rev <= ?",
+      did,
+      rev
+    );
+
+    for (const space of this.#emptied(did)) {
+      if ((this.head(space)?.rev ?? "") <= rev) {
+        this.#sql.exec("DELETE FROM space_op WHERE space = ?", space);
+        this.#sql.exec("DELETE FROM space_repo WHERE space = ?", space);
+      }
+    }
+  }
+
   /** Forgets every space here, what the group wrote in each, their writer sets, and the requests waiting: the group is gone. */
   forget(): void {
     for (const table of [
@@ -1018,6 +1080,7 @@ export class Spaces {
       "space_record",
       "space_op",
       "space_writer",
+      "space_dropped",
       "join_request"
     ]) {
       this.#sql.exec(`DELETE FROM ${table}`);

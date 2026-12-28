@@ -131,6 +131,14 @@ export class Invites {
     return typeof at === "number" ? at : undefined;
   }
 
+  /** Forgets that `member` sent the invites they did, which wait on as the group's. */
+  forgetPerson(member: string): void {
+    this.#sql.exec(
+      "UPDATE invite SET by_member = '' WHERE by_member = ?",
+      member
+    );
+  }
+
   /** Forgets every invite: the group is gone. */
   forgetAll(): void {
     this.#sql.exec("DELETE FROM invite");

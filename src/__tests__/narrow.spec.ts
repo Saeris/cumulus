@@ -132,6 +132,16 @@ describe("narrowing what an app asks for to what the approving member holds", ()
     expect(narrow(admin, asked, none)).toEqual(asked.slice(0, 3));
     expect(narrow(moderator, asked, none)).toEqual(["atproto", asked[2]]);
 
+    // Forgetting someone, a method of this host's own, asks what deciding a report asks: nobody else gives an app it, and nobody for another host.
+    const forgetting = [
+      "rpc:test.cumulus.forgetMember?aud=did:web:cumulus.test%23atgrp",
+      "rpc:test.cumulus.forgetMember?aud=did:web:elsewhere.test%23atgrp"
+    ];
+
+    expect(narrow(admin, forgetting, none)).toEqual(forgetting.slice(0, 1));
+    expect(narrow(moderator, forgetting, none)).toEqual(forgetting.slice(0, 1));
+    expect(narrow(member, forgetting, none)).toEqual([]);
+
     // A role whose record grants rpc:org.atgrp.listJoinRequests gives that method, and no other, without admit; of the members set, that method alone.
     const lister = holding([], [], [], ["org.atgrp.listJoinRequests"]);
 

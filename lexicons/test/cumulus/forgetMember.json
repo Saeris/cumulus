@@ -1,0 +1,47 @@
+{
+  "lexicon": 1,
+  "id": "test.cumulus.forgetMember",
+  "defs": {
+    "main": {
+      "type": "procedure",
+      "description": "Forget someone, as the group: put them out if they are a member, turn down their request, take back the invite to them, and drop what the group's host keeps of them, its moderation history and its log of what apps did among it. What other hosts read the group's changes from (that their membership was deleted, that their repo was taken out of a space) goes three days later. What the group itself wrote about them, a label or a place in a space's member list, is the group's to take back first. Someone the host keeps nothing of is no error. A group account session whose scope holds the method's rpc: permission, or a member by service auth, whose roles hold mod.resolve and, for a member, may put them out.",
+      "input": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["member"],
+          "properties": {
+            "group": {
+              "type": "string",
+              "format": "did",
+              "description": "The group: needed with service auth, and the session's own with a session."
+            },
+            "member": {
+              "type": "string",
+              "format": "did",
+              "description": "Who to forget."
+            }
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": { "type": "object", "properties": {} }
+      },
+      "errors": [
+        {
+          "name": "GroupNotFound",
+          "description": "No such group here."
+        },
+        {
+          "name": "StillNamed",
+          "description": "The group's own records name them still: a label on them or a record of theirs, or their place in a space's member list. Delete those first."
+        },
+        {
+          "name": "LastConfigurer",
+          "description": "They are the last member able to configure the group."
+        }
+      ]
+    }
+  }
+}

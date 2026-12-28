@@ -394,6 +394,20 @@ export class Moderation {
     return integer(row?.["found"]) === 1;
   }
 
+  /** Forgets `did`: they and their records in `group`'s spaces out of the queue, with all that happened to them; and who did it out of what they did to others, their reports among it, which stay as what happened to those. */
+  forgetPerson(group: string, did: string): void {
+    const subjects = JSON.stringify(this.subjectsOf(group, did));
+
+    for (const table of ["mod_subject", "mod_tag", "mod_event"]) {
+      this.#sql.exec(
+        `DELETE FROM ${table} WHERE subject IN (SELECT value FROM json_each(?))`,
+        subjects
+      );
+    }
+
+    this.#sql.exec("UPDATE mod_event SET actor = NULL WHERE actor = ?", did);
+  }
+
   /** Forgets the queue whole: the group is gone. */
   forget(): void {
     for (const table of ["mod_subject", "mod_tag", "mod_event"]) {

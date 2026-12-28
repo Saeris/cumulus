@@ -51,6 +51,7 @@ import {
   type Grant,
   type Writes
 } from "./core/rbac";
+import type { Erasures } from "./erasures";
 import type { PublicWrites } from "./public-writes";
 import type { Found, Indexed, IndexHead } from "./space-index";
 import type { Committed, Repo } from "./repo/engine";
@@ -681,8 +682,9 @@ export class Group {
   readonly #moderation: Moderation;
   readonly #activity: Activity;
   readonly #publicWrites: PublicWrites;
+  readonly #erasures: Erasures;
 
-  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. `publicWrites` counts the writes its spaces take by `publicWrite` alone, which this host limits. */
+  /** `putOut` ends what someone put out holds of the group beyond its records (their tokens, their credentials), in the transaction that takes their membership. `invites` is the host's own list of the invites the group sent; `owe` owes the authority of a space elsewhere (an invitee's inbox) word of a commit to the group's repo there, in the transaction that keeps it. `moderation` is the group's moderation queue, and `activity` its log of what grants did as it, each row kept in the transaction of what it records. `publicWrites` counts the writes its spaces take by `publicWrite` alone, which this host limits, and `erasures` whom it is still to forget the last of. */
   constructor(
     repo: Repo,
     spaces: Spaces,
@@ -692,7 +694,8 @@ export class Group {
     owe: (commit: SpaceCommit) => void,
     moderation: Moderation,
     activity: Activity,
-    publicWrites: PublicWrites
+    publicWrites: PublicWrites,
+    erasures: Erasures
   ) {
     this.#repo = repo;
     this.#spaces = spaces;
@@ -703,6 +706,7 @@ export class Group {
     this.#moderation = moderation;
     this.#activity = activity;
     this.#publicWrites = publicWrites;
+    this.#erasures = erasures;
   }
 
   /** Logs each of `made`, written with a grant `member` let in (`token`; nothing without one), in `space` (none for the public repo), in the reference's words. */
@@ -1436,6 +1440,7 @@ export class Group {
       this.#invites.forgetAll();
       this.#moderation.forget();
       this.#publicWrites.forget();
+      this.#erasures.forgetAll();
       this.#spaces.forget();
       this.#repo.forget();
     });
@@ -1447,6 +1452,7 @@ export class Group {
       this.#invites.forgetAll();
       this.#moderation.forget();
       this.#publicWrites.forget();
+      this.#erasures.forgetAll();
       this.#spaces.forget();
       this.#repo.discard();
     });
@@ -3142,6 +3148,112 @@ export class Group {
     }
   }
 
+  /** Refuses to forget `did` while the group's own records name them: a label of its on them or on a record of theirs, their place in a memberspace's member list, or a record of its in a space of theirs other than its invite to them. Those are what the group says of them, there for its members or for them to read: the group takes each back as it was written, and is never made to take a ban back unasked. */
+  #saysNothingOf(group: string, did: string): void {
+    const named = this.#spaces.uris().some(
+      (space) =>
+        this.#spaces.member(space, did) !== undefined ||
+        this.records(space, LABEL).some(([, label]) => {
+          const uri = field(label, "uri");
+
+          return typeof uri === "string" && owns(group, did, uri);
+        })
+    );
+    const written = this.#spaces
+      .elsewhere()
+      .some(
+        (space) =>
+          spaceAt(space)?.authority === did &&
+          this.#spaces
+            .allRecords(space)
+            .some(
+              (record) =>
+                record.collection !== INVITE ||
+                record.rkey !== this.#invites.to(did)?.rkey
+            )
+      );
+
+    if (named || written) {
+      throw bad(
+        "StillNamed",
+        "the group's own records name them: delete its labels on them, their place in its spaces' member lists and what it wrote in their spaces first"
+      );
+    }
+  }
+
+  /**
+   * Forgets `did`, for `by` holding `mod.resolve` or their roles' `rpc:` permission for the method, for this host (`ours`): a member put out as `by` may put them out, a request turned down and an invite taken back, then all the host keeps of them to itself dropped, the moderation history among it, which the spec has a host keep and a person may ask to be out of. The log keeps that someone was forgotten and by whom, not who. Someone nothing is kept of is forgotten already.
+   *
+   * What other hosts read of it stays three days more (`src/erasures.ts`), then goes by the alarm (`dropForgotten`).
+   */
+  async forgetMember(
+    by: string,
+    did: string,
+    ours: (aud: string) => boolean
+  ): Promise<void> {
+    const group = this.#active();
+    const lxm = "test.cumulus.forgetMember";
+
+    if (!this.#mayCall(group, by, lxm, ours)) {
+      throw forbidden(`missing ${ASKS.get(lxm) ?? lxm}`);
+    }
+
+    if (did === group) {
+      throw invalid("a group does not forget itself");
+    }
+
+    this.#saysNothingOf(group, did);
+
+    if (this.#membershipRef(group, did) !== undefined) {
+      await this.writeAs(by, membersSpace(group), [
+        {
+          action: "delete",
+          collection: collection("membership"),
+          rkey: didRkey(did)
+        }
+      ]);
+    }
+
+    const invite = this.#invites.to(did);
+
+    if (invite !== undefined) {
+      await this.#takeBack(group, invite);
+    }
+
+    this.#transaction(() => {
+      const now = Date.now();
+
+      this.#putOut(did);
+      this.#spaces.decide(did);
+      this.#pruneWriter(group, did, true);
+      this.#moderation.forgetPerson(group, did);
+      this.#activity.forgetPerson(did);
+      this.#invites.forgetPerson(did);
+
+      if (by !== did) {
+        this.#activity.log(by, undefined, "forgot someone", now);
+      }
+
+      const rev = this.#spaces.leftOf(did);
+
+      if (rev !== undefined) {
+        this.#erasures.owe(did, rev, now);
+      }
+    });
+  }
+
+  /** Drops the last of whoever was forgotten three days before `now`, `also` with each: what other hosts could read of them till then, and the writes counted of them. A group switched off, or taken down, forgets them all the same. */
+  dropForgotten(now: number, also: (did: string) => void): void {
+    for (const { did, rev } of this.#erasures.due(now)) {
+      this.#transaction(() => {
+        this.#spaces.drop(did, rev);
+        this.#publicWrites.forgetPerson(did);
+        this.#erasures.done(did);
+        also(did);
+      });
+    }
+  }
+
   /** `me` leaves the group: not the last member able to configure it, as nobody could run it again. Their membership goes, and their place among its spaces' writers. Ending what else they hold of it (credentials, apps signed in as it, app passwords) comes with each of those. */
   async leave(me: string): Promise<void> {
     const { did: group } = this.#group();
@@ -3413,7 +3525,7 @@ export class Group {
     return swept;
   }
 
-  /** When the next invite lapses, or the next label that holds someone out of a writer set, if one does: the alarm takes the one back, and lets in who the other held (`holdTakenDown`), then. */
+  /** When the next invite lapses, the next label that holds someone out of a writer set, or the wait for someone forgotten (`forgetMember`), if one does: the alarm takes the first back, lets in who the second held (`holdTakenDown`), and drops the last of the third (`dropForgotten`), then. */
   nextLapse(): number | undefined {
     const account = this.#repo.account();
     const labels =
@@ -3426,7 +3538,11 @@ export class Group {
             .map((exp) => Date.parse(exp))
             .filter((exp) => !Number.isNaN(exp))
         : [];
-    const lapses = [this.#invites.nextLapse() ?? Infinity, ...labels];
+    const lapses = [
+      this.#invites.nextLapse() ?? Infinity,
+      this.#erasures.nextDue() ?? Infinity,
+      ...labels
+    ];
     const next = Math.min(...lapses);
 
     return next === Infinity ? undefined : next;

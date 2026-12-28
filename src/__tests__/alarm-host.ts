@@ -8,6 +8,7 @@ import { Grants } from "../grants";
 import { GroupDO as Base } from "../group-do";
 import { Moderation, type Queued } from "../moderation";
 import { hostObject } from "../objects";
+import { text } from "../sql";
 
 export { HostDO } from "../host-do";
 
@@ -129,6 +130,35 @@ export class GroupDO extends Base {
       DROP TABLE space_writer;
       ALTER TABLE before RENAME TO space_writer;
     `);
+  }
+
+  /** The tables of this object with a row that has `said` in it, by name: in a text, or in the bytes of a record. */
+  saying(said: string): string[] {
+    const { sql } = this.ctx.storage;
+    const has = (value: SqlStorageValue): boolean =>
+      value instanceof ArrayBuffer
+        ? new TextDecoder("latin1").decode(value).includes(said)
+        : String(value).includes(said);
+
+    return sql
+      .exec(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf%' ESCAPE '\\' AND name NOT LIKE 'sqlite%' ORDER BY name"
+      )
+      .toArray()
+      .map((table) => text(table["name"]))
+      .filter((table) =>
+        sql
+          .exec(`SELECT * FROM "${table}"`)
+          .toArray()
+          .some((row) => Object.values(row).some(has))
+      );
+  }
+
+  /** Three days pass for whoever was forgotten and for the word owed, and the group's alarm fires, as the runtime fires it then. */
+  async threeDaysOn(): Promise<void> {
+    this.ctx.storage.sql.exec("UPDATE erasure SET due_at = 0");
+    this.ctx.storage.sql.exec("UPDATE notice SET deliver_by = 0");
+    await this.alarm();
   }
 
   /** When the group's alarm is set for, if it is. */
