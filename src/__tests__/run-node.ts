@@ -9,7 +9,7 @@ export interface Ran {
   readonly stderr: string;
 }
 
-/** Node, run with `args` in `cwd`, as a process of its own, with nothing in its environment of an operator's, of this suite's or of a sandbox's but what `env` has. */
+/** Node, run with `args` in `cwd`, as a process of its own, with nothing in its environment of an operator's, of this suite's, of the package manager's that runs it or of a sandbox's but what `env` has. In any case, as on Windows Vitest has the names in capitals, and of two that differ in that alone the first would be taken. */
 export const runNode = async (
   args: readonly string[],
   cwd: string,
@@ -24,7 +24,10 @@ export const runNode = async (
         env: {
           ...Object.fromEntries(
             Object.entries(process.env).filter(
-              ([name]) => !/^(?:CUMULUS|OPERATOR|TERRARIUM|VITEST)/u.test(name)
+              ([name]) =>
+                !/^(?:CUMULUS|OPERATOR|TERRARIUM|VITEST|npm_config_user_agent$)/iu.test(
+                  name
+                )
             )
           ),
           ...env

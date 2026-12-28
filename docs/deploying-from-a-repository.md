@@ -12,13 +12,7 @@ How to have Cloudflare deploy your host whenever you push to its repository, and
 
 **2. Say which account it is**, as `accountId` in `cumulus.deployment.ts` (`yarn cf accounts list`). A build has nobody to ask, and `cf` gives up where its token reaches more than one account and nothing names one.
 
-**3. Say which Yarn it is.** Add `packageManager` to `package.json`, with the version `yarn --version` prints:
-
-```json
-"packageManager": "yarn@4.19.0"
-```
-
-Without it, a build uses whichever Yarn its image has that month, and `yarn install --immutable` stops where another version would write `yarn.lock` differently.
+**3. See that `package.json` says which Yarn it is**, as `packageManager`. `cumulus init` writes it, with the version of the Yarn that ran it. In a project made by npm, or by hand, it isn't there: add it, with the version `yarn --version` prints, as `"packageManager": "yarn@<version>"`. Without it, a build uses whichever Yarn its image has that month, and `yarn install --immutable` stops where another version would write `yarn.lock` differently.
 
 **4. Commit all of it**: the six files `cumulus init` wrote and `yarn.lock`, and `cumulus.deployment.ts` above all, as a build without it would be of another Worker, at no address. `cumulus deploy` refuses to start without it. Nothing in it is secret, and `cumulus deploy` refuses it where one of the host's keys is among its variables. In a public repository anyone can read what it does hold: the host's name, the Worker's and the bucket's, the account's id, and the DIDs of the founders and operators.
 

@@ -357,7 +357,13 @@ if (!result.ok) {
     case "/init": {
       const { model } = result;
 
-      await print(init({ ...model, handleDomain: model["handle-domain"] }));
+      await print(
+        init({
+          ...model,
+          handleDomain: model["handle-domain"],
+          userAgent: process.env["npm_config_user_agent"]
+        })
+      );
       break;
     }
     case "/deploy": {

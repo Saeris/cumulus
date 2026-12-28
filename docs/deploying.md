@@ -44,7 +44,7 @@ yarn install
 
 | File                    | What it is                                                                                                                                                                    |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `package.json`          | names `@saeris/cumulus`, and `cf` and `wrangler`, which build and deploy it                                                                                                   |
+| `package.json`          | names `@saeris/cumulus`, `cf` and `wrangler`, which build and deploy it, and the Yarn that made it (`packageManager`)                                                         |
 | `cloudflare.config.ts`  | the Worker as the package describes it: leave it as it is                                                                                                                     |
 | `cumulus.deployment.ts` | your settings: the Worker (`name`), the bucket (`bucket`), its address (`PUBLIC_URL`, the one name it answers at), the first admin (`GROUP_FOUNDERS`), and any others you add |
 | `src/index.ts`          | the host, from the package, for you to wrap if you want it to answer something else ([below](#changing-what-it-answers))                                                      |
