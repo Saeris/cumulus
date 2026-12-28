@@ -1,6 +1,6 @@
 {
   "name": "@saeris/cumulus",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A group host for Atmosphere Groups (org.atgrp) on Cloudflare Workers and Durable Objects",
   "homepage": "https://github.com/Saeris/cumulus#readme",
   "license": "MIT",
