@@ -17,6 +17,11 @@ import {
 } from "./absent";
 import { listGroupTokens, revokeGroupToken } from "./group-apps";
 import {
+  addRecoveryKey,
+  listRecoveryKeys,
+  removeRecoveryKey
+} from "./recovery";
+import {
   getSubjectStatus,
   restoreGroup,
   takeDownGroup,
@@ -768,6 +773,15 @@ const queries: Readonly<Record<string, Method>> = {
       )
     ),
 
+  // The rotation keys of a group's DID, its stewards' and this host's (`src/recovery.ts`).
+  "org.atgrp.internal.listRecoveryKeys": async (c, config) =>
+    c.json(
+      await listRecoveryKeys(
+        asking(c, config),
+        queryOf(c, "org.atgrp.internal.listRecoveryKeys")
+      )
+    ),
+
   "org.atgrp.internal.getAuthorization": async (c, config) =>
     c.json(
       await getAuthorization(
@@ -1131,6 +1145,12 @@ const procedures: Readonly<Record<string, Method>> = {
 
   "org.atgrp.internal.revokeGroupToken": async (c, config) =>
     c.json(await revokeGroupToken(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.addRecoveryKey": async (c, config) =>
+    c.json(await addRecoveryKey(asking(c, config), await input(c))),
+
+  "org.atgrp.internal.removeRecoveryKey": async (c, config) =>
+    c.json(await removeRecoveryKey(asking(c, config), await input(c))),
 
   "org.atgrp.internal.declineInvite": async (c, config) =>
     c.json(await declineInvite(asking(c, config), await input(c))),

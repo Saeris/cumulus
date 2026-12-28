@@ -1,6 +1,6 @@
 # Keys
 
-How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; how to give groups new keys, where the ones they have got out or were lost; and how to change the host's own keys, the one it changes groups' identities with and the one its DID document names. For whoever runs a host.
+How a host stores its groups' private keys: how to seal them, change the key they are sealed under, and stop sealing them, without losing one; how to give groups new keys, where the ones they have got out or were lost; how to change the host's own keys, the one it changes groups' identities with and the one its DID document names; and the recovery keys a group's stewards may hold against the day this host fails them. For whoever runs a host.
 
 Each group has two private keys, made by the host: the K256 key it signs its repo, its space credentials and its service auth with, and the P-256 key others agree secrets with. They are stored in the group's Durable Object: as they are, unless the host has a **key-encryption key**, and then sealed under it.
 
@@ -171,7 +171,7 @@ By itself it reads nothing that is stored: not the groups' private keys, nor wha
 
 > [!CAUTION]
 >
-> **It doesn't win against someone already using it.** The directory lets a key undo what another did only if it ranks above it, and never what a key of the same rank did: where they were first, the group is theirs, and shows as `uncontrolled`, or as `elsewhere` if they named another host. Where the host is first, the key they have can do nothing more to that group; but one of their own that they had put there before can ([Others' rotation keys](#others-rotation-keys)). So change it as soon as you suspect, and no later. What protects against it is a key that ranks above the host's, held somewhere else: recovery keys, which this host doesn't offer yet ([Known gaps](./conformance.md#known-gaps)).
+> **It doesn't win against someone already using it.** The directory lets a key undo what another did only if it ranks above it, and never what a key of the same rank did: where they were first, the group is theirs, and shows as `uncontrolled`, or as `elsewhere` if they named another host. Where the host is first, the key they have can do nothing more to that group; but one of their own that they had put there before can ([Others' rotation keys](#others-rotation-keys)). So change it as soon as you suspect, and no later. What protects against it is a key that ranks above the host's, held somewhere else: a steward's [recovery key](#recovery-keys), with which they can undo what was done with the host's for 72 hours. A group without one has nothing.
 
 > [!CAUTION]
 >
@@ -273,17 +273,69 @@ If nobody moved it, someone took it, and this host can't take it back: a key of 
 
 `scripts/change-keys.ts rotation` lists as `others` the groups whose DID documents list one of the host's rotation keys and at least one that is neither, each with all the rotation keys it lists, the highest rank first. The host's is the one that `current` or `previous` names: those before it rank above it, those after it below.
 
-A steward may have a key of their own there, and a group that moved to another host and kept this one's key lists that host's. **The host can't tell theirs from a stranger's**: someone with the host's key could have added one. So after a key got out, ask the group's stewards about every key listed, at their own accounts and not through the group's. `https://plc.directory/<did>/log/audit` says when each came to be there: compare that with when the key got out. A key nobody owns up to is a stranger's.
+A steward may have a key of their own there ([Recovery keys](#recovery-keys)), and a group that moved to another host and kept this one's key lists that host's. **The host can't tell theirs from a stranger's**: someone with the host's key could have added one. So after a key got out, ask the group's stewards about every key listed, at their own accounts and not through the group's. `https://plc.directory/<did>/log/audit` says when each came to be there: compare that with when the key got out. A key nobody owns up to is a stranger's.
 
 Whoever holds one, whatever its rank, can take the group at any time, by an operation of their own. Its rank decides what can be undone: for 72 hours after an operation, the holder of a key that ranks above the one that signed it can undo it.
 
-**What the host can do about one.** By itself, nothing: it has no method to take another's rotation key out of a group's document. A steward can, if their roles grant `identity:*`, while the group is switched on here:
+**What the host can do about one.** By itself, nothing: no operator's method takes another's rotation key out of a group's document. A steward whose roles hold `group.configure` can, once the group shows as `current`: with the group's own settings in the console, under Recovery keys, or `org.atgrp.internal.removeRecoveryKey`. That moves every other key above the host's, a stranger's not yet taken out among them. To take out several at once, or keep another order, a steward whose roles grant `identity:*` can have the whole list signed, while the group is switched on here:
 
 1. Wait until the group shows as `current`. The change ends any operation signed before it.
 2. With an app signed in as the group, they ask `com.atproto.identity.signPlcOperation` ([What the host answers](./api.md#moving-a-group-between-hosts)) with `rotationKeys` naming every key to keep, in order, the host's `current` one among them. That list takes the whole place of the one there: leave the host's key out, and the host can't change the group's document again.
 3. The host signs the operation and doesn't send it. They post it to `https://plc.directory/<did>` within a day, after which the host withdraws it.
 
 If the stranger's key ranks below the host's, that is the end of it. **If it ranks above, the host can't take it out against its holder's will**: they can undo the removal for 72 hours after it, and only once those have passed is the key gone. Someone with a key that ranks above the stranger's can take it out by an operation of their own, which the stranger can't undo.
+
+## Recovery keys
+
+A recovery key is a rotation key of a group's `did:plc` that a steward holds and this host never sees the private half of. It ranks above the host's, and the PLC directory lets a key undo, for 72 hours, what one ranked below it did. So whoever holds one can undo anything done to the group's identity with the host's key, by the host or by someone who got that key out, and can point the group at another host without this one. While a group has none, the host's key is the only one: lost, stolen or withheld, the group's identity goes with it.
+
+Whoever may configure the group (`group.configure`) adds and takes off keys, four at most, in the console, under Recovery keys in the group's settings, or by `org.atgrp.internal.addRecoveryKey` ([What the host answers](./api.md)). There is nothing for an operator to turn on, and no way for one to add or take off a key.
+
+**What to tell stewards.** Before they add one:
+
+- **Make it yourself, and give the host the public half alone**: a `did:key`, secp256k1 or P-256. The console's dialog names a tool that makes one. Keep the private half where neither this host nor the group's other accounts are, and keep a copy: this host has none, and nobody can make it again.
+- **It is the whole of the group's identity.** Whoever has it can write anything in the group's DID document at any time, asking nobody: other keys, another host, the end of the DID. The host can't undo what it did, as the host's key ranks below it; only the holder of a key that ranks above it can, within 72 hours. Give one to nobody you wouldn't give the group to.
+- **The first ranks highest, and each one added ranks below those there.** So the first should be the one trusted and guarded most.
+- **It isn't a role.** Someone who leaves the group, or loses their role, still has theirs. Take it off when they go.
+- **Taking one off isn't final for 72 hours.** The host signs that, and the host ranks below it, so its holder can put it back until then. If a key was stolen, have the holder of one that ranks above it take it out with their own, by an operation it can't undo. If none does, watch the group's log (below) for 72 hours.
+- **It takes back the identity, not what the group holds.** The records, files and spaces are on the host. A host gone for good takes them along, but for what someone has a copy of.
+- **Look now and then.** The directory tells nobody of a change, and after 72 hours none can be undone. `https://plc.directory/<did>/log/audit` lists every operation, with when it came.
+
+**Undoing what the host's key did.** No host takes part, and it is one operation of the steward's own:
+
+1. In `https://plc.directory/<did>/log/audit`, find the last operation from before what is to be undone, the last whose contents are right. Everything after it goes, good or bad.
+2. Make an operation that says what that one says (its `rotationKeys`, `alsoKnownAs`, `verificationMethods` and `services`), or that and what should be otherwise, with that one's `cid` as its `prev`. The rotation key must be one that operation lists, above the one that signed the first operation to be undone, and less than 72 hours may have passed since that.
+3. Sign it with the recovery key, and post it to `https://plc.directory/<did>`. The log then shows what it undid as `nullified`.
+
+This host's tests do exactly this against a directory that checks as plc.directory does (`src/__tests__/recovery-keys.spec.ts`), signing with `@atcute/did-plc`. No command-line tool has been tried through it, so none is given here: rehearse with the tool you mean to use, on a group that doesn't matter, before you need it.
+
+If it was the host's key that was stolen, putting the host's key back in the document leaves it to whoever has it. Leave it out of the list in step 2, and have the operator [change it](#changing-the-hosts-rotation-key) before putting the new one in.
+
+**What an undo does to this host.** Whatever the host had changed since that operation is undone with the rest:
+
+- recovery keys added since are gone from the document, and those taken off since are back. The list this host shows is the directory's, so it is right; who added a key that came back may be missing from it.
+- a [new rotation key](#changing-the-hosts-rotation-key) of the host's is undone, and the one before in force again: the group shows as `previous`, and only a host that still has the previous secret can change it. That is why it is kept for 72 hours.
+- [new keys of the group's](#giving-groups-new-keys) are undone: the group is `astray`, and needs giving new ones.
+- if the steward's operation leaves the host's key out, the group is `uncontrolled`: this host goes on serving it, and can change nothing in its document, the recovery keys among it, until a steward puts the host's key back.
+
+**What operators should know.**
+
+- **A takedown doesn't hold the identity.** While a group is taken down, nobody changes its recovery keys here; but someone who holds one already can point the group at another host, as they can at any time.
+- **Changes are limited** to 5 an hour, 10 a day and 30 a week for a group, as the directory takes only 10, 30 and 100 operations of a DID, the host's own among them. A steward locked out by it waits, or signs with a key of their own.
+- **After the host's previous rotation key is deleted, the host no longer knows it.** Someone could then add it to a group as if it were a steward's, above the new one. If it got out, look for it in what `scripts/change-keys.ts rotation <host> --check` lists as `others`.
+- **A group that moves takes them along**: they stay above the new host's key, though the tool that moves it names that key alone.
+
+**When a change is refused.**
+
+| The error           | What it means, and what to do                                                                                                                                         |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UpstreamFailure`   | The directory failed or couldn't be reached. List the keys before asking again: if its answer was lost, the change may have been made.                                |
+| `InvalidOperation`  | The directory refused the operation, and nothing changed. Its own words say why: most often the DID had as many operations as it takes in an hour, a day or a week.   |
+| `NotController`     | The group's document no longer lists this host's key, or its DID is ended. A steward put it so, or someone took the group: see [Groups elsewhere](#groups-elsewhere). |
+| `RepoTakendown`     | An operator took the group down here. They can be listed, and are changed once it is put back.                                                                        |
+| `RateLimitExceeded` | As many changes as this host makes. It says when to ask again.                                                                                                        |
+
+**What is final.** Every operation stays in the DID's public log, so which keys a group had, and when, is there for anyone to read. An operation nobody undid within 72 hours can't be undone. A DID whose every rotation key is lost, the host's and the stewards', can never be changed again; nor can one that was ended, once 72 hours have passed.
 
 ## Changing the host's signing key
 
