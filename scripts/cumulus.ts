@@ -147,7 +147,7 @@ const app = command(
   command(
     name("status"),
     description(
-      "Say what a deployment's host runs, and whether this checkout would deploy something else"
+      "Say what a deployment's host runs, and whether this project has another version or commit of it"
     ),
     deployment
   ),
@@ -301,7 +301,7 @@ if (!result.ok) {
       break;
     }
     case "/status": {
-      await print(statusOf(ROOT, result.model.deployment));
+      await print(statusOf(ROOT, result.model.deployment, fetch));
       break;
     }
     case "/keys/new": {

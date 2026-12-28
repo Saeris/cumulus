@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { worker } from "../../cloudflare.config";
+import { worker } from "../../scripts/worker-config";
 import example from "../../cumulus.deployment.example";
 import { configFrom, type Env } from "../config";
 
@@ -201,13 +201,19 @@ describe("the settings an operator copies to deploy a host for one group", () =>
     expect(deployed.domains).toEqual([new URL(config.publicUrl).host]);
   });
 
-  it("can't say which commit the Worker was built from: only the build does", () => {
+  it("can't say which build the Worker is, nor of which commit: only the build does, as a deploy takes its word for it", () => {
     expect(
       worker(
-        { ...example, vars: { ...example.vars, COMMIT: "theirs" } },
-        "its own"
+        {
+          ...example,
+          vars: { ...example.vars, COMMIT: "theirs", BUILD: "theirs" }
+        },
+        { commit: "its own", build: "its own" }
       ).env
-    ).toMatchObject({ COMMIT: { value: "its own" } });
+    ).toMatchObject({
+      COMMIT: { value: "its own" },
+      BUILD: { value: "its own" }
+    });
   });
 
   it("name the Worker its own objects are in and its bucket, so that it is not left with another's", () => {

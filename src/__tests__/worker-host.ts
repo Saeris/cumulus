@@ -7,7 +7,7 @@ import { MAIN } from "./build";
 
 const { compatibilityDate, env = {} } = inject("worker");
 
-/** The host, with the bindings its build has, as `cloudflare.config.ts` declares them. */
+/** The host, with the bindings its build has, as `scripts/worker-config.ts` declares them. */
 export const WORKER: GroupHostWorker = {
   script: inject("bundles")[MAIN]!,
   compatibilityDate,

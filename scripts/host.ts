@@ -4,7 +4,10 @@ import * as v from "valibot";
 /** What a build of the host is known by, as `_health` answers it. */
 export interface Release {
   readonly version: string;
+  /** The commit the project it was built in was at, where that has git. */
   readonly commit: string | null;
+  /** The build's own stamp, which no other build has. */
+  readonly build: string | null;
 }
 
 /** What a host says of itself, to anyone. */
@@ -15,12 +18,13 @@ export interface HostSays extends Release {
 }
 
 /** How long one request may take. */
-const REQUEST_MS = 10_000;
+export const REQUEST_MS = 10_000;
 
 const did = v.pipe(v.string(), valicon.did());
 const health = v.object({
   version: v.string(),
-  commit: v.nullable(v.string())
+  commit: v.nullable(v.string()),
+  build: v.nullable(v.string())
 });
 const server = v.object({ did });
 const document = v.object({

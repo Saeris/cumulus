@@ -107,12 +107,12 @@ describe("as a sandbox's group host", () => {
 
     expect((await atAddress.text()).trim()).toBe(club.did);
 
-    // Terrarium runs the bundle by itself, without the commit `cf build` gives the Worker beside it.
+    // Terrarium runs the bundle by itself, without the commit and the stamp `cf build` gives the Worker beside it.
     await expect(
       (
         await terrarium.fetch(new Request(`${GROUP_HOST_URL}/xrpc/_health`))
       ).json()
-    ).resolves.toMatchObject({ commit: null });
+    ).resolves.toMatchObject({ commit: null, build: null });
 
     // And as the host says it, at its own address.
     const resolved = await terrarium.fetch(

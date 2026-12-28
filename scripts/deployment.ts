@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as v from "valibot";
-import type { Deployment } from "../cloudflare.config.ts";
+import type { Deployment } from "./worker-config.ts";
 import { configFrom, didWeb, type Env } from "../src/config.ts";
 import { SECRET_NAMES, type HostSecrets } from "./host-keys.ts";
 

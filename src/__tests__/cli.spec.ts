@@ -367,7 +367,11 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
         })};`
       );
       // From long ago.
-      await sandbox.restart(false, { ...secrets, COMMIT: "0".repeat(40) });
+      await sandbox.restart(false, {
+        ...secrets,
+        COMMIT: "0".repeat(40),
+        BUILD: "1".repeat(16)
+      });
 
       // Nothing of an operator's: neither who they are nor Cloudflare's token.
       const { code, stdout, stderr } = await cumulus(
@@ -376,16 +380,20 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
         ["--import", "@saeris/terrarium/register"]
       );
 
-      expect(stderr).toBe("");
+      // The sandbox's own words, as it reaches no registry: the command says nothing of it.
+      expect(stderr).toBe(
+        "Terrarium refused a request to https://registry.npmjs.org, which it doesn't own.\n"
+      );
       expect(JSON.parse(stdout)).toMatchObject({
         url: sandbox.url,
         host: {
           version: manifest.version,
           commit: "0".repeat(40),
+          build: "1".repeat(16),
           did: SERVICE_DID,
           signingKey: sandbox.signingKey
         },
-        checkout: { version: manifest.version },
+        project: { version: manifest.version },
         differs: true,
         newerRelease: null,
         done: false

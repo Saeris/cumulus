@@ -16,7 +16,7 @@ import type { TestProject } from "vite-plus/test/node";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
-/** The Worker's entry as it deploys, as `cloudflare.config.ts` names it. */
+/** The Worker's entry as it deploys, as `scripts/worker-config.ts` names it. */
 export const MAIN = "src/index.ts";
 
 /** The Worker entries the tests alone run, relative to the project. */

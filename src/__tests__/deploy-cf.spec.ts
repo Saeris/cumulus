@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { once } from "node:events";
 import {
   appendFile,
   copyFile,
@@ -7,18 +6,17 @@ import {
   symlink,
   writeFile
 } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cfIn } from "../../scripts/cf";
 import { commitOf } from "../../scripts/commit";
 import { deploy, type DeployReport } from "../../scripts/deploy";
 import { statusOf } from "../../scripts/status";
+import manifest from "../../package.json" with { type: "json" };
 import { newKeys } from "../../scripts/host-keys";
+import { startCloudflare, type Metadata } from "./cloudflare";
 
 /**
  * `cumulus deploy` leaves to `cf` what `cf` does by itself, and rests on how it does it: that it makes a bucket the settings name, that it asks Cloudflare to keep the secrets a Worker has when it is given none, that it answers "no such Worker" in a way nothing else is answered, and that it builds the deployment `CUMULUS_DEPLOYMENT` names. `deploy.spec.ts` plays `cf` as doing these. This runs `cf` itself against a Cloudflare played on a port of this machine, so that a new version of it which does otherwise fails here, and not over somebody's host.
@@ -29,194 +27,6 @@ import { newKeys } from "../../scripts/host-keys";
 const ROOT = join(import.meta.dirname, "../..");
 const HOST = "maple.example.com";
 const TOKEN = "a-token";
-const ZONE = "0".repeat(32);
-
-interface Metadata {
-  readonly bindings: readonly {
-    readonly name: string;
-    readonly type: string;
-    readonly text?: string;
-  }[];
-  readonly keep_bindings?: readonly string[];
-  readonly annotations?: Readonly<Record<string, string>>;
-}
-
-const missing = (code: number): { status: number; code: number } => ({
-  status: 404,
-  code
-});
-
-/** Cloudflare's API, as far as a deploy asks it. */
-const startCloudflare = async () => {
-  const uploads: Metadata[] = [];
-  const buckets: string[] = [];
-  const domains: unknown[] = [];
-  const unknown: string[] = [];
-  let serving: unknown[] = [];
-
-  const answer = (
-    method: string,
-    path: string,
-    query: URLSearchParams,
-    body: string
-  ): { status?: number; result?: unknown; code?: number } => {
-    const worker = "/accounts/account/workers/scripts/maple";
-
-    if (path === `${worker}/deployments` && method === "GET") {
-      return serving.length === 0
-        ? missing(10_007)
-        : { result: { deployments: serving } };
-    }
-
-    if (path === `${worker}/deployments`) {
-      serving = [JSON.parse(body), ...serving];
-
-      return { result: serving[0] };
-    }
-
-    if (path === worker && method === "PUT") {
-      const id = `00000000-0000-4000-8000-00000000000${String(uploads.length)}`;
-      const metadata = /name="metadata"[^]*?\r\n\r\n(?<json>[^\r]*)/u.exec(
-        body
-      );
-
-      uploads.push(JSON.parse(metadata?.groups?.["json"] ?? "") as Metadata);
-      serving = [
-        { versions: [{ version_id: id, percentage: 100 }] },
-        ...serving
-      ];
-
-      return { result: { id: "maple", tag: "tag", deployment_id: id } };
-    }
-
-    if (path === `${worker}/domains/changeset`) {
-      return {
-        result: { added: [], removed: [], updated: [], conflicting: [] }
-      };
-    }
-
-    if (path === `${worker}/domains/records`) {
-      domains.push(JSON.parse(body));
-
-      return { result: {} };
-    }
-
-    if (
-      path === `${worker}/subdomain` ||
-      path === "/accounts/account/workers/workers/maple"
-    ) {
-      return {
-        result: { subdomain: { enabled: false, previews_enabled: false } }
-      };
-    }
-
-    if (path === "/accounts/account/workers/services/maple") {
-      return serving.length === 0
-        ? missing(10_090)
-        : {
-            result: {
-              default_environment: {
-                environment: "production",
-                script: { tag: "tag", tags: [], last_deployed_from: "wrangler" }
-              }
-            }
-          };
-    }
-
-    if (path === `${worker}/settings`) {
-      return serving.length === 0
-        ? missing(10_007)
-        : { result: { bindings: [] } };
-    }
-
-    if (path === `${worker}/secrets`) {
-      return { result: [] };
-    }
-
-    if (path === "/accounts/account/r2/buckets" && method === "POST") {
-      buckets.push((JSON.parse(body) as { name: string }).name);
-
-      return { result: {} };
-    }
-
-    if (path === "/accounts/account/r2/buckets") {
-      return { result: { buckets: buckets.map((name) => ({ name })) } };
-    }
-
-    if (path.startsWith("/accounts/account/r2/buckets/")) {
-      const name = path.split("/").at(-1) ?? "";
-
-      return buckets.includes(name) ? { result: { name } } : missing(10_006);
-    }
-
-    if (path === "/zones") {
-      return {
-        result:
-          query.get("name") === "example.com"
-            ? [{ id: ZONE, name: "example.com" }]
-            : []
-      };
-    }
-
-    if (path === `/zones/${ZONE}/dns_records`) {
-      return { result: [] };
-    }
-
-    unknown.push(`${method} ${path}`);
-
-    return missing(7003);
-  };
-
-  const server = createServer((request, response) => {
-    void (async (): Promise<void> => {
-      const { pathname, searchParams } = new URL(
-        request.url ?? "/",
-        "http://cloudflare"
-      );
-      const {
-        status = 200,
-        result = null,
-        code
-      } = answer(
-        request.method ?? "GET",
-        pathname,
-        searchParams,
-        (await buffer(request)).toString("latin1")
-      );
-
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          success: code === undefined,
-          result,
-          errors: code === undefined ? [] : [{ code, message: "not there" }],
-          messages: []
-        })
-      );
-    })();
-  }).listen(0, "127.0.0.1");
-
-  await once(server, "listening");
-
-  const { port } = server.address() as AddressInfo;
-
-  return {
-    url: `http://127.0.0.1:${String(port)}`,
-    uploads,
-    buckets,
-    domains,
-    unknown,
-    get serving() {
-      return serving[0];
-    },
-    async [Symbol.asyncDispose](): Promise<void> {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    }
-  };
-};
-
 /** A checkout of its own, at a commit of its own, so that what it builds is not built over what the other tests run: the code and the packages are this one's, by links. */
 const startCheckout = async () => {
   const dir = await mkdtempDisposable(join(tmpdir(), "cumulus-checkout-"));
@@ -245,6 +55,16 @@ const startCheckout = async () => {
 
   return dir;
 };
+
+/** The variable `name` as `upload` has it. */
+const textOf = (
+  upload: Metadata | undefined,
+  name: string
+): string | undefined =>
+  upload?.bindings.find((binding) => binding.name === name)?.text;
+
+const kinds = ({ bindings }: Metadata): Record<string, string> =>
+  Object.fromEntries(bindings.map(({ name, type }) => [name, type]));
 
 describe("cf, as cumulus deploy runs it", () => {
   it("makes the bucket and sends the keys once, and later asks for those the Worker has to be kept", async () => {
@@ -275,13 +95,15 @@ describe("cf, as cumulus deploy runs it", () => {
       const host: typeof fetch = async (input) => {
         const { pathname } = new URL(new Request(input).url);
         const did = `did:web:${HOST}`;
-        const built = cloudflare.uploads
-          .at(-1)
-          ?.bindings.find(({ name }) => name === "COMMIT")?.text;
+        const uploaded = cloudflare.uploads.at(-1);
 
         return Response.json(
           pathname.endsWith("_health")
-            ? { version: "0.0.0", commit: built }
+            ? {
+                version: manifest.version,
+                commit: textOf(uploaded, "COMMIT"),
+                build: textOf(uploaded, "BUILD")
+              }
             : {
                 did,
                 id: did,
@@ -335,26 +157,33 @@ describe("cf, as cumulus deploy runs it", () => {
         { origins: [{ hostname: HOST }] }
       ]);
 
-      const kinds = ({ bindings }: Metadata): Record<string, string> =>
-        Object.fromEntries(bindings.map(({ name, type }) => [name, type]));
-
       expect(kinds(cloudflare.uploads[0]!)).toMatchObject({
         PLC_ROTATION_KEY: "secret_text",
         SIGNING_KEY: "secret_text",
         KEY_ENCRYPTION_KEY: "secret_text"
       });
 
+      // The same commit once more: another build all the same, by its stamp, which `cf` uploads as it was built.
       await expect(run()).resolves.toMatchObject({
         outcome: "deployed",
-        first: false
+        first: false,
+        release: { commit }
       });
+
+      const [stamp, again] = cloudflare.uploads.map((upload) =>
+        textOf(upload, "BUILD")
+      );
+
+      expect(stamp).toMatch(/^[\da-f]{16}$/u);
+      expect(again).toMatch(/^[\da-f]{16}$/u);
+      expect(again).not.toBe(stamp);
 
       const later = cloudflare.uploads[1]!;
 
       expect(Object.values(kinds(later))).not.toContain("secret_text");
       expect(later.keep_bindings).toContain("secret_text");
       expect(later.annotations).toMatchObject({
-        "workers/message": `cumulus 0.0.0 at ${String(commit)}`
+        "workers/message": `cumulus ${manifest.version} at ${String(commit)} build ${String(again)}`
       });
       expect(cloudflare.unknown).toEqual([]);
 
@@ -366,7 +195,7 @@ describe("cf, as cumulus deploy runs it", () => {
       });
       await appendFile(join(root, "package.json"), "\n");
       await expect(statusOf(root, deployment, host)).resolves.toMatchObject({
-        checkout: { commit: `${String(commit)}-dirty` },
+        project: { commit: `${String(commit)}-dirty` },
         differs: true,
         done: false
       });
