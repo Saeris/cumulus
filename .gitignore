@@ -40,6 +40,9 @@ coverage/
 # Wrangler
 .wrangler/
 .dev.vars
+# A deployment's own settings, copied from wrangler.single-group.example.jsonc, and its secrets while they are set
+wrangler.deploy.jsonc
+cumulus.secrets.json
 
 # The example apps laid out to run, by the end-to-end tests
 .examples/
