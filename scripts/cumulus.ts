@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { join } from "node:path";
 import {
   argument,
   cli,
@@ -18,11 +19,15 @@ import {
 import * as valicon from "@saeris/valicon";
 import * as v from "valibot";
 import manifest from "../package.json" with { type: "json" };
+import { cfIn } from "./cf.ts";
 import { changeGroups, changeRotation } from "./change-keys.ts";
+import { deploy } from "./deploy.ts";
 import { storeKeys, type Operator } from "./group-keys.ts";
+import { newKeys } from "./host-keys.ts";
+import { statusOf } from "./status.ts";
 
 /**
- * `cumulus`: what a host's operators run against it, from their own machine. docs/keys.md says when each is done, and what it ends.
+ * `cumulus`: what a host's operators run against it, from their own machine. docs/deploying.md says how a host is put up and looked after with it, and docs/keys.md when its keys are changed, and what that ends.
  *
  * Each command prints its report as JSON, and exits 0 only when that says `done`. It exits 1 when there is more to do, and when it was asked wrongly or failed, which it says on stderr, with nothing on stdout.
  */
@@ -36,6 +41,25 @@ const host = argument(
 const check = toggle(
   name("check"),
   description("Change nothing: only say how each group stands")
+);
+
+/** The checkout this is run from, which is what is deployed. */
+const ROOT = join(import.meta.dirname, "..");
+
+const deployment = option(
+  name("deployment"),
+  env("CUMULUS_DEPLOYMENT"),
+  description(
+    "The file the deployment's settings are in (default cumulus.deployment.ts, in the checkout)"
+  ),
+  schema(v.optional(v.string()))
+);
+
+/** A number of seconds, given as text. */
+const seconds = v.pipe(
+  v.string(),
+  v.regex(/^[1-9]\d{0,5}$/u, "a whole number of seconds is needed"),
+  v.transform(Number)
 );
 
 // The operator is named by the environment alone. `cli` is given names no flag can have, so that a password is never taken from the command line, where others on the machine can see it.
@@ -88,6 +112,62 @@ const app = command(
   name("cumulus"),
   description("Look after an Atmosphere Groups host, as one of its operators."),
   version(manifest.version),
+  command(
+    name("deploy"),
+    description(
+      "Deploy the host from this checkout, check that it answers, and go back to the version before if it doesn't. Cloudflare is reached as cf reaches it: by CLOUDFLARE_API_TOKEN, or signed in with cf auth login"
+    ),
+    deployment,
+    option(
+      name("secrets"),
+      description(
+        "The file cumulus keys new wrote: needed the first time, and sent only then. Later the host keeps the secrets it has"
+      ),
+      schema(v.optional(v.string()))
+    ),
+    toggle(
+      name("check"),
+      description("Change nothing: build it, and only say what would happen")
+    ),
+    option(
+      name("wait"),
+      description(
+        "How many seconds a host that answered before may take to answer as the new version (default 120)"
+      ),
+      schema(v.optional(seconds, "120"))
+    ),
+    option(
+      name("first-wait"),
+      description(
+        "How many seconds one that didn't may take, as Cloudflare has its certificate made (default 900)"
+      ),
+      schema(v.optional(seconds, "900"))
+    )
+  ),
+  command(
+    name("status"),
+    description(
+      "Say what a deployment's host runs, and whether this checkout would deploy something else"
+    ),
+    deployment
+  ),
+  command(
+    name("keys"),
+    description("The host's own keys"),
+    command(
+      name("new"),
+      description(
+        "Make a new host's three secrets, in a file for cumulus deploy --secrets, and say the public half of the two that have one"
+      ),
+      option(
+        name("out"),
+        description(
+          "The file to write, which must not be there yet (default cumulus.secrets.json)"
+        ),
+        schema(v.optional(v.string(), "cumulus.secrets.json"))
+      )
+    )
+  ),
   command(
     name("group-keys"),
     description("The private keys of the host's groups"),
@@ -197,9 +277,35 @@ if (!result.ok) {
     // These name no operation, and nothing was done.
     case "/":
     case "/group-keys":
+    case "/keys":
     case "/rotation-key": {
       console.error(printHelp({ ...result, method: "help" }));
       process.exitCode = 1;
+      break;
+    }
+    case "/deploy": {
+      const { model } = result;
+
+      await print(
+        deploy(
+          {
+            deployment: model.deployment,
+            secrets: model.secrets,
+            check: model.check,
+            waitMs: model.wait * 1000,
+            firstWaitMs: model["first-wait"] * 1000
+          },
+          { root: ROOT, cf: cfIn(ROOT), fetcher: fetch, pollMs: 5000 }
+        )
+      );
+      break;
+    }
+    case "/status": {
+      await print(statusOf(ROOT, result.model.deployment));
+      break;
+    }
+    case "/keys/new": {
+      await print(newKeys(result.model.out));
       break;
     }
     case "/group-keys/store": {

@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
+import { mkdtempDisposable, readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Secp256k1PrivateKeyExportable } from "@atcute/crypto";
 import type { Account } from "@saeris/terrarium";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { serveControl } from "../../e2e/harness";
 import manifest from "../../package.json" with { type: "json" };
-import { startSandbox, type Sandbox } from "./sandbox";
+import { SERVICE_DID, startSandbox, type Sandbox } from "./sandbox";
 import { makeGroup, type Group } from "./spec/groups";
 
 /**
@@ -38,7 +40,7 @@ const cumulus = async (
         env: {
           ...Object.fromEntries(
             Object.entries(process.env).filter(
-              ([name]) => !/^(?:OPERATOR|TERRARIUM|VITEST)/u.test(name)
+              ([name]) => !/^(?:CUMULUS|OPERATOR|TERRARIUM|VITEST)/u.test(name)
             )
           ),
           ...env
@@ -74,7 +76,17 @@ const expectRefused = (
 
 describe("the cumulus command", { timeout: RUN_MS }, () => {
   it.each([
-    [[], ["group-keys", "rotation-key", "--version"]],
+    [
+      [],
+      ["deploy", "status", "keys", "group-keys", "rotation-key", "--version"]
+    ],
+    [
+      ["deploy"],
+      ["--deployment", "--secrets", "--check", "--wait", "--first-wait"]
+    ],
+    [["status"], ["--deployment"]],
+    [["keys"], ["new"]],
+    [["keys", "new"], ["--out"]],
     [["group-keys"], ["store", "change"]],
     [["rotation-key"], ["change"]],
     [
@@ -108,7 +120,7 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
     });
   });
 
-  it.each([[[]], [["group-keys"]], [["rotation-key"]]])(
+  it.each([[[]], [["keys"]], [["group-keys"]], [["rotation-key"]]])(
     "is not done where %j names nothing to do, and says what there is",
     async (route) => {
       expectRefused(await cumulus(route, OPERATOR), ["Commands:"]);
@@ -145,6 +157,84 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
     ]
   ])("refuses %s, in words", async (_what, args, says) => {
     expectRefused(await cumulus(args, OPERATOR), says);
+  });
+
+  it("makes a host's secrets, saying the public halves of the keys in the file and nothing of what is secret, and never over a file that is there", async () => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), "cumulus-keys-"));
+    const file = join(dir.path, "secrets.json");
+    const ran = await cumulus(["keys", "new", "--out", file]);
+
+    expect(ran).toMatchObject({ code: 0, stderr: "" });
+
+    const written = await readFile(file, "utf8");
+    const secrets = JSON.parse(written) as Record<string, string>;
+
+    // What `cf deploy --secrets-file` takes, by the names the host reads.
+    expect(Object.keys(secrets)).toEqual([
+      "PLC_ROTATION_KEY",
+      "SIGNING_KEY",
+      "KEY_ENCRYPTION_KEY"
+    ]);
+
+    const publicHalf = async (name: string): Promise<string> =>
+      (
+        await Secp256k1PrivateKeyExportable.importRaw(
+          Buffer.from(secrets[name] ?? "", "hex")
+        )
+      ).exportPublicKey("did");
+
+    expect(JSON.parse(ran.stdout)).toEqual({
+      file,
+      publicKeys: {
+        PLC_ROTATION_KEY: await publicHalf("PLC_ROTATION_KEY"),
+        SIGNING_KEY: await publicHalf("SIGNING_KEY")
+      },
+      // The owner has to copy it before going on.
+      onlyCopy: true,
+      done: true
+    });
+
+    // Windows has no such modes, and says of any file that all may write it.
+    expect((await stat(file)).mode & 0o777).toBe(
+      process.platform === "win32" ? 0o666 : 0o600
+    );
+
+    // Run again, as someone would who lost track: what may be the only copy stays.
+    const again = await cumulus(["keys", "new", "--out", file]);
+
+    expectRefused(again, [file, "is there already"]);
+    await expect(readFile(file, "utf8")).resolves.toBe(written);
+
+    // A key given the wrong way round, which a deploy refuses.
+    await writeFile(file, written.replace("SIGNING_KEY", "SIGNING"));
+
+    const refused = await cumulus(["deploy", "--secrets", file]);
+
+    expectRefused(refused, ["SIGNING_KEY"]);
+
+    for (const secret of Object.values(secrets)) {
+      expect(secret).toMatch(/^[\da-f]{64}$/u);
+
+      for (const { stdout, stderr } of [ran, again, refused]) {
+        expect(stdout + stderr).not.toContain(secret);
+      }
+    }
+  });
+
+  it("deploys nothing, and asks no host, where the deployment it is given isn't there", async () => {
+    for (const command of ["deploy", "status"]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+      expectRefused(await cumulus([command, "--deployment", "none.ts"]), [
+        join(ROOT, "none.ts"),
+        "cumulus.deployment.example.ts"
+      ]);
+      // As `cloudflare.config.ts` is told of it.
+      expectRefused(
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one after the other
+        await cumulus([command], { CUMULUS_DEPLOYMENT: "none.ts" }),
+        [join(ROOT, "none.ts")]
+      );
+    }
   });
 
   it("names every variable of the operator's that is missing, and what else is, at once", async () => {
@@ -260,6 +350,47 @@ describe("the cumulus command", { timeout: RUN_MS }, () => {
     afterAll(async () => {
       await control?.close();
       await sandbox?.dispose();
+    });
+
+    it("says what the host runs and who it is, and that this checkout would deploy something else, to anyone", async () => {
+      await using dir = await mkdtempDisposable(
+        join(tmpdir(), "cumulus-status-")
+      );
+      const deployment = join(dir.path, "deployment.ts");
+
+      await writeFile(
+        deployment,
+        `export default ${JSON.stringify({
+          name: "maple",
+          bucket: "maple-blobs",
+          vars: { PUBLIC_URL: sandbox.url }
+        })};`
+      );
+      // From long ago.
+      await sandbox.restart(false, { ...secrets, COMMIT: "0".repeat(40) });
+
+      // Nothing of an operator's: neither who they are nor Cloudflare's token.
+      const { code, stdout, stderr } = await cumulus(
+        ["status", "--deployment", deployment],
+        { TERRARIUM_URL: control.url, TERRARIUM_UNOWNED: "refuse" },
+        ["--import", "@saeris/terrarium/register"]
+      );
+
+      expect(stderr).toBe("");
+      expect(JSON.parse(stdout)).toMatchObject({
+        url: sandbox.url,
+        host: {
+          version: manifest.version,
+          commit: "0".repeat(40),
+          did: SERVICE_DID,
+          signingKey: sandbox.signingKey
+        },
+        checkout: { version: manifest.version },
+        differs: true,
+        newerRelease: null,
+        done: false
+      });
+      expect(code).toBe(1);
     });
 
     it("stores every group's keys as the settings say, and with --check only says how they are", async () => {

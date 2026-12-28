@@ -1,6 +1,6 @@
 import { isHandle } from "@atcute/lexicons/syntax";
 import type { GroupDO } from "./group-do";
-import { hostHandle } from "./handles";
+import { hostHandle } from "./handles.ts";
 import type { HostDO } from "./host-do";
 
 /**
@@ -13,6 +13,8 @@ export interface Env {
   readonly BLOBS: R2Bucket;
   /** Its origin, with no trailing slash. Required: a Worker has no port to default to. */
   readonly PUBLIC_URL?: string;
+  /** The commit it was built from, which the build itself sets (`cloudflare.config.ts`): not a setting. */
+  readonly COMMIT?: string;
   /** Its own DID: `did:web:` of the public URL's host unless set. */
   readonly SERVICE_DID?: string;
   /** The PLC directory its groups' identities are published to. */
@@ -56,6 +58,8 @@ export interface KeyEncryption {
 export interface Config {
   readonly publicUrl: string;
   readonly serviceDid: string;
+  /** The commit it was built from, where the build knew one. */
+  readonly commit: string | undefined;
   readonly plcUrl: string;
   readonly handleDomain: string;
   /** In lower case. */
@@ -242,6 +246,7 @@ export const configFrom = (env: Env): Config => {
   return {
     publicUrl,
     serviceDid: env.SERVICE_DID ?? didWeb(host),
+    commit: env.COMMIT,
     plcUrl: (env.PLC_URL ?? "https://plc.directory").replace(/\/+$/u, ""),
     handleDomain: handleDomain.toLowerCase(),
     reservedAddresses: reservedAddresses.map((label) => label.toLowerCase()),

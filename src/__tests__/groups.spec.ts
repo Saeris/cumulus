@@ -15,7 +15,14 @@ import { fromUint8Array, verifyRecord } from "@atcute/repo";
 import { compileLexicons } from "@saeris/valicon";
 import { mount } from "@saeris/terrarium/miniflare";
 import * as v from "valibot";
-import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  inject,
+  it
+} from "vite-plus/test";
 import { accountEvent } from "../events";
 import createGroupLexicon from "../../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../../lexicons/org/atgrp/internal/defs.json";
@@ -599,7 +606,8 @@ describe("the host", () => {
       ]);
     });
 
-    it("describes itself as the lexicon describes a server", async () => {
+    it("describes itself as the lexicon describes a server, and says the commit it was built from, by which a deploy knows it from the version before", async () => {
+      const commit = inject("worker").env?.["COMMIT"];
       const body: unknown = await (
         await xrpc(sandbox, "com.atproto.server.describeServer")
       ).json();
@@ -614,7 +622,8 @@ describe("the host", () => {
       ).toBe(true);
       await expect((await xrpc(sandbox, "_health")).json()).resolves.toEqual({
         version: "0.0.0",
-        commit: null
+        // As it was built: null where there was no git to ask.
+        commit: commit?.type === "text" ? commit.value : null
       });
     });
 

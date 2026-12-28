@@ -7,7 +7,7 @@ const deployment: Deployment = {
   name: "cumulus-example",
   // The Cloudflare account, where you have more than one.
   // accountId: "replace-with-the-accounts-id",
-  // Where the group's files are kept: a bucket of this host's own, made before the first deploy.
+  // Where the group's files are kept: a bucket of this host's own, which the first deploy makes.
   bucket: "cumulus-example-blobs",
   vars: {
     // Its address, for good: the Worker answers at this name, the group's handle is this name, and its DID document and every space's readers are sent here.
