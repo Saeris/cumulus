@@ -47,6 +47,8 @@ export interface DeployTools {
   readonly fetcher: typeof fetch;
   /** How long between one time of asking the host and the next, in milliseconds. */
   readonly pollMs: number;
+  /** Told of each step as it ends, in one line, so that whoever watches a deploy that waits for minutes knows what for. */
+  readonly say: (line: string) => void;
 }
 
 /** What was read: the settings, the secrets, and `cf` run with both in mind. */
@@ -867,6 +869,8 @@ export const deploy = async (
     const moved = await advance(state, options, tools);
 
     steps.push({ step: at, says: moved.says });
+    // What `cf` said can be many lines, which the report has as they were.
+    tools.say(`${at}: ${moved.says.replaceAll(/\s*\n\s*/gu, " ")}`);
     state = moved.next;
   }
 

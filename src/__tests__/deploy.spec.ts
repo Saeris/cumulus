@@ -277,8 +277,10 @@ describe("deploying a host", { timeout: 60_000 }, () => {
   let faults: Error[] = [];
   /** Every request sent to the host. */
   let asked: string[] = [];
+  /** What the last deploy said as it went. */
+  let said: string[] = [];
   /** What happens elsewhere as `cf` is run with a command, before it answers. */
-  let meanwhile: ((said: string) => Promise<void>) | undefined;
+  let meanwhile: ((command: string) => Promise<void>) | undefined;
 
   /** A file by itself, as a module is read once however it changes. */
   const write = async (contents: string, kind = "ts"): Promise<string> => {
@@ -303,12 +305,12 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       })};`
     );
 
-  /** That none of either file's secrets are in `said`, nor in what `cf` was run with. */
-  const expectNoSecrets = (said: string): void => {
+  /** That none of either file's secrets are in `text`, nor in what `cf` was run with. */
+  const expectNoSecrets = (text: string): void => {
     for (const secret of [own, others].flatMap(({ secrets }) =>
       Object.values(secrets)
     )) {
-      expect(said).not.toContain(secret);
+      expect(text).not.toContain(secret);
       expect(JSON.stringify(cloudflare.calls)).not.toContain(secret);
     }
   };
@@ -316,6 +318,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
   const run = async (
     options: Partial<Parameters<typeof deploy>[0]> = {}
   ): Promise<DeployReport> => {
+    said = [];
+
     const report = await deploy(
       { deployment, check: false, waitMs: 400, firstWaitMs: 800, ...options },
       {
@@ -342,11 +346,12 @@ describe("deploying a host", { timeout: 60_000 }, () => {
 
           return sandbox.terrarium.fetch(new Request(url, init));
         },
-        pollMs: 20
+        pollMs: 20,
+        say: (line) => said.push(line)
       }
     );
 
-    expectNoSecrets(JSON.stringify(report));
+    expectNoSecrets(JSON.stringify([report, said]));
 
     return report;
   };
@@ -369,7 +374,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       expect(message).toContain(each);
     }
 
-    expectNoSecrets(message);
+    expectNoSecrets(JSON.stringify([message, said]));
     expect(cloudflare.changes).toEqual([]);
   };
 
@@ -644,7 +649,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
           },
           fetcher: async (input, init) =>
             sandbox.terrarium.fetch(new Request(input, init)),
-          pollMs: 20
+          pollMs: 20,
+          say: () => {}
         }
       );
 
@@ -699,12 +705,12 @@ describe("deploying a host", { timeout: 60_000 }, () => {
       const overtakeAfter = (times: number): void => {
         let since = -1;
 
-        meanwhile = async (said) => {
-          if (said.startsWith("deploy --prebuilt")) {
+        meanwhile = async (command) => {
+          if (command.startsWith("deploy --prebuilt")) {
             since = 0;
           } else if (
             since >= 0 &&
-            said.startsWith("workers deployments list")
+            command.startsWith("workers deployments list")
           ) {
             if (since === times) {
               await cloudflare.put({ ...own.secrets, BUILD: theirs });
@@ -783,7 +789,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
           let uploaded = false;
 
           cloudflare.broken = { SIGNING_KEY: "" };
-          meanwhile = async (said) => {
+          meanwhile = async (command) => {
             cloudflare.refuses.clear();
 
             if (uploaded) {
@@ -793,7 +799,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
               );
             }
 
-            uploaded = said.startsWith("deploy --prebuilt");
+            uploaded = command.startsWith("deploy --prebuilt");
           };
 
           await expect(run()).resolves.toMatchObject({
@@ -965,7 +971,8 @@ describe("deploying a host", { timeout: 60_000 }, () => {
             },
             fetcher: async (input, init) =>
               sandbox.terrarium.fetch(new Request(input, init)),
-            pollMs: 20
+            pollMs: 20,
+            say: () => {}
           }
         ),
         "something else was built"
@@ -1059,6 +1066,36 @@ describe("deploying a host", { timeout: 60_000 }, () => {
     const report = await run({ secrets: own.file });
 
     expect(report.why).toContain("can't take (hidden) and (hidden)");
+  });
+
+  it("says each step as it ends, in a line, as a deploy can wait for minutes, and one cut off prints no report", async () => {
+    await already();
+
+    /** How much had been said by the time `cf` was run with each command. */
+    const by = new Map<string, number>();
+
+    // oxlint-disable-next-line typescript/require-await -- as `cf` is
+    meanwhile = async (command) => {
+      by.set(command.split(" ").slice(0, 2).join(" "), said.length);
+    };
+    cloudflare.broken = { SIGNING_KEY: "" };
+    cloudflare.refuses.set(
+      "workers deployments create",
+      failed(`can't go back:\n  ${own.secrets.SIGNING_KEY}\n\nAsk again later`)
+    );
+
+    const report = await run({ secrets: own.file });
+
+    expect(by.get("build")).toBe(1);
+    expect(by.get("deploy --prebuilt")).toBe(4);
+    expect(said.map((line) => line.split(": ")[0])).toEqual(
+      report.steps.map(({ step }) => step)
+    );
+    expect(said[0]).toBe(`reading: ${report.steps[0]!.says}`);
+    // Many lines of cf's, in the report as they were.
+    expect(report.why).toContain("can't go back:\n  (hidden)\n");
+    expect(said.at(-1)).toContain("can't go back: (hidden) Ask again later");
+    expect(said.join("")).not.toContain("\n");
   });
 
   it("asks the account the deployment names, which may not be the one cf would take by itself", async () => {

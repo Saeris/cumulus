@@ -20,6 +20,7 @@ import {
   type ProvidedContext
 } from "vite-plus/test";
 import { serveControl } from "../../e2e/harness";
+import type { DeployReport } from "../../scripts/deploy";
 import { askHost } from "../../scripts/host";
 import { newKeys } from "../../scripts/host-keys";
 import { startCloudflare } from "./cloudflare";
@@ -91,15 +92,19 @@ const blockIn = async (
 
 /** The report, but for the stamp, which no two builds share. */
 const reported = ({ code, stdout, stderr }: Ran): unknown => {
-  expect(stderr).toBe("");
   expect(code).toBe(0);
 
-  const { build } = (JSON.parse(stdout) as { release: { build: string } })
-    .release;
+  const { release, steps } = JSON.parse(stdout) as DeployReport;
+  const { build } = release;
+
+  // A line for each step, apart from the report.
+  expect(stderr.trimEnd().split("\n")).toEqual(
+    steps.map(({ step, says }) => `${step}: ${says}`)
+  );
 
   expect(build).toMatch(/^[\da-f]{16}$/u);
 
-  return JSON.parse(stdout.replaceAll(build, "stamp"));
+  return JSON.parse(stdout.replaceAll(String(build), "stamp"));
 };
 
 describe("the package, in a project of an operator's own", () => {

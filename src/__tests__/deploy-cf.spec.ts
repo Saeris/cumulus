@@ -93,6 +93,12 @@ const answerAs = (
       };
 };
 
+/** What a deploy says on stderr of the steps in its report. */
+const linesOf = ({ steps }: DeployReport): string[] =>
+  steps.map(
+    ({ step, says }) => `${step}: ${says.replaceAll(/\s*\n\s*/gu, " ")}`
+  );
+
 describe("cf, as cumulus deploy runs it", () => {
   it("makes the bucket and sends the keys once, and later asks for those the Worker has to be kept", async () => {
     await using checkout = await startCheckout();
@@ -142,7 +148,8 @@ describe("cf, as cumulus deploy runs it", () => {
             root,
             cf: cfIn(root),
             fetcher: host,
-            pollMs: 20
+            pollMs: 20,
+            say: () => {}
           }
         );
 
@@ -275,7 +282,7 @@ describe("cf, as cumulus deploy runs it", () => {
             firstWaitMs: 500,
             ...given
           },
-          { root, cf: cfIn(root), fetcher: host, pollMs: 20 }
+          { root, cf: cfIn(root), fetcher: host, pollMs: 20, say: () => {} }
         );
 
       await expect(run({ secrets })).resolves.toMatchObject({
@@ -349,7 +356,7 @@ describe("cf, as cumulus deploy runs it", () => {
       const toHost = `const send = fetch; globalThis.fetch = (url, init) => send(String(url).replace("https://${HOST}", "http://127.0.0.1:${String(port)}"), init);`;
       const build = async (
         ...args: readonly string[]
-      ): Promise<{ code: number; report: unknown }> => {
+      ): Promise<{ code: number; report: DeployReport }> => {
         const { code, stdout, stderr } = await runNode(
           [
             "--import",
@@ -373,9 +380,12 @@ describe("cf, as cumulus deploy runs it", () => {
           }
         );
 
-        expect(stderr).toBe("");
+        // Its log has a line for each step, and stdout nothing but the report.
+        const report = JSON.parse(stdout) as DeployReport;
 
-        return { code, report: JSON.parse(stdout) };
+        expect(stderr.trimEnd().split("\n")).toEqual(linesOf(report));
+
+        return { code, report };
       };
 
       try {

@@ -112,7 +112,7 @@ _To check:_ `accounts list` names the account the domain is in; if you have more
 yarn cumulus deploy --secrets cumulus.secrets.json
 ```
 
-It builds the Worker from your project, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it is this very build, by the right DID and with the key in your file. Each build has a stamp of its own (`build`, in `release`), so that the same code deployed again with other settings is told from what ran before. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It is `deployed`, and exits 0, only when the host has answered.
+It builds the Worker from your project, makes the bucket if it isn't there, deploys both with the keys, and then asks the host itself, at its own address, until it says that it is this very build, by the right DID and with the key in your file. Each build has a stamp of its own (`build`, in `release`), so that the same code deployed again with other settings is told from what ran before. Cloudflare has a certificate made first, which can take some minutes: it waits up to 15 (`--first-wait`, in seconds). It says each step as it ends, on stderr, and then its report, on stdout. It is `deployed`, and exits 0, only when the host has answered.
 
 If it says `failed`, `why` says what the host answered last, and everything is left as it is: nothing is final yet, as there is no group. Put it right and run it again. If the Worker was made by then, it says so and has the keys: leave `--secrets` out. Once it is `deployed`, delete the file, having read your copy back:
 
