@@ -3384,6 +3384,7 @@ __metadata:
     "@saeris/terrarium": "npm:^0.15.0"
     "@saeris/valicon": "npm:^0.5.0"
     "@types/node": "npm:^26.6.6"
+    "@varlock/bumpy": "npm:^1.19.0"
     cf: "npm:1.4.0"
     hono: "npm:^5.0.0"
     miniflare: "npm:5.20261104.0-beta"
@@ -3782,6 +3783,15 @@ __metadata:
   dependencies:
     "@types/yargs-parser": "npm:*"
   checksum: 10/03d9a985cb9331b2194a52d57a66aad88bf46aa32b3968a71cc6f39fb05c74f0709f0dd3aa9c0b29099cfe670343e3b1bd2ac6df2abfab596ede4453a616f63f
+  languageName: node
+  linkType: hard
+
+"@varlock/bumpy@npm:^1.19.0":
+  version: 1.19.0
+  resolution: "@varlock/bumpy@npm:1.19.0"
+  bin:
+    bumpy: dist/cli.mjs
+  checksum: 10/0845be8324a823bf4952cf81636fafef2855e8c986fba2389d18f9554a39286e80edcf4fba1b4a2119953638888ff3b064f28b5cada0e4d006cdf17641391bd9
   languageName: node
   linkType: hard
 

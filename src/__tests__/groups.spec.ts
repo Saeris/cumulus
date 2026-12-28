@@ -25,6 +25,7 @@ import {
 } from "vite-plus/test";
 import { accountEvent } from "../events";
 import { STORAGE } from "../storage";
+import manifest from "../../package.json";
 import createGroupLexicon from "../../lexicons/org/atgrp/internal/createGroup.json";
 import internalDefs from "../../lexicons/org/atgrp/internal/defs.json";
 import describeServerLexicon from "../../lexicons/upstream/com/atproto/server/describeServer.json";
@@ -622,7 +623,7 @@ describe("the host", () => {
         v.safeParse(output("com.atproto.server.describeServer"), body).success
       ).toBe(true);
       await expect((await xrpc(sandbox, "_health")).json()).resolves.toEqual({
-        version: "0.0.0",
+        version: manifest.version,
         // As it was built: null where there was no git to ask.
         commit: commit?.type === "text" ? commit.value : null,
         build: build?.type === "text" ? build.value : "none",

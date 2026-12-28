@@ -4,7 +4,7 @@ How to have Cloudflare deploy your host whenever you push to its repository, and
 
 > [!WARNING]
 >
-> Nobody has done this yet, and `@saeris/cumulus` is not published yet, so nobody can today. What is said here of Cloudflare and GitHub is from their documentation, read in December 2026, and where that says nothing, so does this page. What Cumulus's own commands do in a build has been run on one machine, with the real `cf` against a Cloudflare played there, and the changed host below has been built and run in a sandbox. No repository has been connected, no build has run at Cloudflare, and neither the Dependabot file nor the workflow has run at GitHub.
+> Nobody has done this yet. What is said here of Cloudflare and GitHub is from their documentation, read in December 2026, and where that says nothing, so does this page. What Cumulus's own commands do in a build has been run on one machine, with the real `cf` against a Cloudflare played there, and the changed host below has been built and run in a sandbox. No repository has been connected, no build has run at Cloudflare, and neither the Dependabot file nor the workflow has run at GitHub.
 
 ## Before you connect it
 

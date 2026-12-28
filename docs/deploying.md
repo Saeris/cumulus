@@ -30,9 +30,9 @@ Your settings and Cumulus's code come together in a project, which is a director
 
 ### From npm, in a project of your own
 
-> [!IMPORTANT]
+> [!NOTE]
 >
-> `@saeris/cumulus` is not published yet, so none of this works today: go on to [From a checkout](#from-a-checkout), which does. This will be the way to do it once it is. It has been tried with the package as it would be published, on one machine.
+> `@saeris/cumulus` is on npm from 0.1.0, its first release. This has been tried with the package as it is published, built and installed from its file on one machine, and not yet from the registry.
 
 **1. Make the project.** This fills in your settings and writes six files in a directory that is new or empty, over nothing that is there. It installs nothing and runs nothing: `next`, in what it prints, says what to run.
 
@@ -188,7 +188,7 @@ In a checkout, `git pull && yarn install` takes the place of `yarn up`.
 
 `status` says what the host runs (`host`) and what your project has (`project`): the version of Cumulus, and the commit where there is git. It exits 0 when they are the same, and 1 when they aren't, or when files git tracks were changed since the commit. That is as far as it can tell. A stamp is made with each build, so your project has none to hold against the host's; settings git doesn't have aren't seen; and in a project without git, only the version is compared. When in doubt, deploy. It needs no sign-in. Note the version and the commit the host runs before you update.
 
-`status` also asks the npm registry (`registry.npmjs.org`) for the latest version of `@saeris/cumulus`, and says it as `newerRelease` where it is newer than the one you have. The request says nothing of you or your host. Where the registry can't be asked, or has no such package, as today, `newerRelease` is `null` and nothing else changes. Nothing is ever updated by itself.
+`status` also asks the npm registry (`registry.npmjs.org`) for the latest version of `@saeris/cumulus`, and says it as `newerRelease` where it is newer than the one you have. The request says nothing of you or your host. Where the registry can't be asked, or has no such package, `newerRelease` is `null` and nothing else changes. Nothing is ever updated by itself.
 
 `deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that the new version is of a later storage generation than the one before, and another that Cloudflare won't go back (both below): then the new version is still the one that serves. Another is that a second deploy went up while this one was asking after its own: that one is left as it is.
 
