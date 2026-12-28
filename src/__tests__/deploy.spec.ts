@@ -15,6 +15,7 @@ import {
   inject,
   it
 } from "vite-plus/test";
+import manifest from "../../package.json" with { type: "json" };
 import type { Cf, Ran } from "../../scripts/cf";
 import { deploy, type DeployReport } from "../../scripts/deploy";
 import { newKeys, readSecrets } from "../../scripts/host-keys";
@@ -40,7 +41,7 @@ const BUCKET = "maple-blobs";
 const COMMIT = { before: "a".repeat(40), now: "b".repeat(40) };
 const BUILD = { before: "a".repeat(16), now: "b".repeat(16) };
 /** What a version is deployed as, for a person going back later to find it by. */
-const MESSAGE = `cumulus 0.0.0 at ${COMMIT.now} build ${BUILD.now}`;
+const MESSAGE = `cumulus ${manifest.version} at ${COMMIT.now} build ${BUILD.now}`;
 
 const answered = (result: unknown): Ran => ({
   code: 0,
@@ -485,7 +486,11 @@ describe("deploying a host", { timeout: 60_000 }, () => {
         first: true,
         url: HOST_URL,
         did: SERVICE_DID,
-        release: { version: "0.0.0", commit: COMMIT.now, build: BUILD.now },
+        release: {
+          version: manifest.version,
+          commit: COMMIT.now,
+          build: BUILD.now
+        },
         done: true
       });
       expect(report.steps.map(({ step }) => step)).toEqual([
@@ -505,7 +510,7 @@ describe("deploying a host", { timeout: 60_000 }, () => {
         env: { CUMULUS_DEPLOYMENT: deployment }
       });
       await expect(health()).resolves.toEqual({
-        version: "0.0.0",
+        version: manifest.version,
         commit: COMMIT.now,
         build: BUILD.now,
         storage: STORAGE

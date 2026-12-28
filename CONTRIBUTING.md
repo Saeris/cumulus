@@ -109,4 +109,4 @@ Each push to `main` and each pull request runs everything on GitHub's Ubuntu run
 
 ## Releases
 
-There are none yet. `@saeris/cumulus` is private, at version 0.0.0, and nothing publishes it: its name on npm isn't claimed, and no host has been deployed (see the [README](./README.md#-status)).
+[Bumpy](https://bumpy.varlock.dev) versions and publishes `@saeris/cumulus`. A pull request that changes what an operator or an app gets carries a bump file in `.bumpy/` (`yarn bumpy add`, or by hand: `.bumpy/README.md` says how), and the `Release Plan` check says on the pull request what it would release. On `main`, `.github/workflows/release.yml` keeps one pull request open that takes every bump file there into the version and `CHANGELOG.md`, and merging that one publishes the version to npm: from the `publish` environment, by npm's trusted publishing, so no token is kept anywhere. Bump files gather on `main` until then, so a release is usually several changes. The tests read the version from `package.json`, as the host and the command do, so that pull request's own run passes.

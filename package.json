@@ -1,7 +1,6 @@
 {
   "name": "@saeris/cumulus",
   "version": "0.0.0",
-  "private": true,
   "description": "A group host for Atmosphere Groups (org.atgrp) on Cloudflare Workers and Durable Objects",
   "homepage": "https://github.com/Saeris/cumulus#readme",
   "license": "MIT",
@@ -30,6 +29,12 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org"
+  },
+  "fledgling": {
+    "provider": "github",
+    "workflow": "release.yml",
+    "environment": "publish",
+    "publish": true
   },
   "engines": {
     "node": ">=24.0.0"
@@ -74,6 +79,7 @@
     "@saeris/configs": "^1.7.0",
     "@saeris/terrarium": "^0.15.0",
     "@types/node": "^26.6.6",
+    "@varlock/bumpy": "^1.19.0",
     "cf": "1.4.0",
     "miniflare": "5.20261104.0-beta",
     "msw": "3.0.5",

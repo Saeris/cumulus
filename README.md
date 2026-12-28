@@ -76,7 +76,7 @@ This is what Cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terra
 
 > [!WARNING]
 >
-> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `cf dev`. `yarn cumulus keys new` makes a host's keys, `yarn cumulus deploy` puts it up and checks that it answers, going back to the version before where a later one doesn't, and `yarn cumulus status` says what it runs: tested against a stand-in for Cloudflare alone. All of it is done from a checkout for now: `@saeris/cumulus` is to be a package that a small project of your own installs and updates, which `cumulus init` makes, and it is built and tested as one, but it isn't published yet.
+> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `cf dev`. `yarn cumulus keys new` makes a host's keys, `yarn cumulus deploy` puts it up and checks that it answers, going back to the version before where a later one doesn't, and `yarn cumulus status` says what it runs: tested against a stand-in for Cloudflare alone. `@saeris/cumulus` is a package that a small project of your own installs and updates, which `cumulus init` makes: it is on npm from 0.1.0, its first release, and it is built and tested as one, though nobody has made a project from the registry's copy yet. A checkout does the same.
 
 ## 🎛 Configuration
 
