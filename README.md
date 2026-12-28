@@ -20,7 +20,7 @@ It is early.
 
 **What is tested, and how.** What Cumulus does is tested in a sandbox, never on the network: the built Worker runs under Miniflare on the real `workerd`, with [Terrarium][terrarium] as its network, a PLC directory in the same process and real PDSes on two engines (Cirrus and the reference `@atproto/pds`), and nothing reaching the internet. The suite makes groups, joins and writes in them as members' apps do, reads them as any reader does, runs the reference host's two example apps end to end as they are, and draws the reference's console against it; it holds the host to the spec's lexicons and to a register of every sentence in the spec that binds a host (see [Compatibility](#-compatibility)). CI runs all of it on each push to `main` and each pull request.
 
-**What has never been done.** Cumulus has not been deployed, nor has a group been made on it under `wrangler dev`, where it has only been seen to start and answer for itself, nor has it run on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has been tested is as a sandbox's group host, which [Getting started](#-getting-started) shows.
+**What has never been done.** Cumulus has not been deployed, nor has a group been made on it under `cf dev`, where it has only been seen to start and answer for itself, nor has it run on [celld][celld], nor against the real PLC directory, relays or anyone's real PDS. The only way it has been tested is as a sandbox's group host, which [Getting started](#-getting-started) shows.
 
 > [!NOTE]
 >
@@ -28,13 +28,13 @@ It is early.
 
 ## 🚀 Getting started
 
-You need Node 24 or newer and Yarn 4. Build the Worker as `wrangler deploy` would, without deploying it:
+You need Node 24 or newer and Yarn 4. Build the Worker as `cf deploy` would, without deploying it:
 
 ```bash
 git clone https://github.com/Saeris/cumulus.git
 cd cumulus
 yarn install
-yarn build   # wrangler deploy --dry-run, into dist/
+yarn build   # cf build, into .cloudflare/output/
 ```
 
 To try it, run that bundle as the group host of a [Terrarium][terrarium] sandbox (`@saeris/terrarium` 0.15.0 is what the tests use; Worker group hosts are taken from 0.8.0). Terrarium runs it under Miniflare at `https://groups.terrarium.test`, its groups' handles under `.groups.test`, gives it the reference host's settings by their names, and makes its two keys once, keeping them with the sandbox's state:
@@ -45,7 +45,8 @@ import { createTerrarium } from "@saeris/terrarium";
 const terrarium = await createTerrarium({
   groupHost: {
     worker: {
-      script: "path/to/cumulus/dist/index.js",
+      script:
+        "path/to/cumulus/.cloudflare/output/v1/workers/default/bundle/index.js",
       compatibilityDate: "2026-09-01",
       durableObjects: { GROUP: "GroupDO", HOST: "HostDO" },
       r2Buckets: ["BLOBS"],
@@ -75,7 +76,7 @@ This is what Cumulus's own tests do (`src/__tests__/worker-host.spec.ts`). Terra
 
 > [!WARNING]
 >
-> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `wrangler dev`.
+> A deploy has not been tried yet. [Deploying a host for one group](./docs/deploying.md) goes through one step by step, with what can't be undone and how to check each, from settings that have only been through a dry run and started under `cf dev`.
 
 ## 🎛 Configuration
 

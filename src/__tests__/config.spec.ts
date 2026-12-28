@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { unstable_readConfig as readConfig } from "wrangler";
+import { worker } from "../../cloudflare.config";
+import example from "../../cumulus.deployment.example";
 import { configFrom, type Env } from "../config";
 
 /**
@@ -184,32 +185,45 @@ describe("the host's config", () => {
 });
 
 describe("the settings an operator copies to deploy a host for one group", () => {
-  const example = readConfig({ config: "wrangler.single-group.example.jsonc" });
+  const deployed = worker(example);
 
   it("are ones the host starts with, at the address it is routed at, its founder theirs to fill in", () => {
-    const config = configFrom(env(example.vars));
+    // As the Worker is given them, not as they are written down.
+    const vars = Object.fromEntries(
+      Object.entries(deployed.env ?? {}).flatMap(([name, binding]) =>
+        binding && binding.type === "text" ? [[name, binding.value]] : []
+      )
+    );
+    const config = configFrom(env(vars));
 
+    expect(vars).toEqual(example.vars);
     expect(config).toMatchObject({ singleGroup: true, inviteRequired: true });
-    expect(example.routes).toEqual([
-      { pattern: new URL(config.publicUrl).host, custom_domain: true }
-    ]);
+    expect(deployed.domains).toEqual([new URL(config.publicUrl).host]);
   });
 
-  it("give the host the objects and the bucket its own settings do, so a class added to one is not missing from a deploy", () => {
-    const own = readConfig({ config: "wrangler.jsonc" });
-
-    expect(example.durable_objects).toEqual(own.durable_objects);
-    expect(example.migrations).toEqual(own.migrations);
-    expect(example.compatibility_date).toBe(own.compatibility_date);
-    expect(own.r2_buckets).toMatchObject([{ binding: "BLOBS" }]);
-    expect(example.r2_buckets).toMatchObject([{ binding: "BLOBS" }]);
-  });
-
-  it("log no request, whose log would hold the caller's address, and answer at no second address", () => {
-    expect(example.observability).toMatchObject({
-      redact_query_string: true,
-      logs: { invocation_logs: false }
+  it("name the Worker its own objects are in and its bucket, so that it is not left with another's", () => {
+    expect(deployed.name).toBe(example.name);
+    expect(deployed.env).toMatchObject({
+      GROUP: { worker: example.name, exportName: "GroupDO" },
+      HOST: { worker: example.name, exportName: "HostDO" },
+      BLOBS: { name: example.bucket }
     });
-    expect(example).toMatchObject({ workers_dev: false, preview_urls: false });
   });
+});
+
+describe("the Worker, with an operator's settings or none", () => {
+  it.each([
+    ["none", worker()],
+    ["the example's", worker(example)]
+  ])(
+    "logs no request, whose log would hold the caller's address, and answers at no second address, with %s",
+    (_whose, deployed) => {
+      expect(deployed.observability).toEqual({
+        enabled: true,
+        redactQueryString: true,
+        logs: { invocationLogs: false }
+      });
+      expect(deployed).toMatchObject({ workersDev: false, previewUrls: false });
+    }
+  );
 });

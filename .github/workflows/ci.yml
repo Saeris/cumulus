@@ -30,8 +30,9 @@ jobs:
 
       - run: vp check
 
-      # The bundle `wrangler deploy` would upload. The tests build it again for themselves (src/__tests__/build.ts); this fails first, and plainly, if it doesn't build.
+      # What `cf deploy` would upload, and its own checks of it, which reach no Cloudflare account and need no credentials. The tests build it again for themselves (src/__tests__/build.ts); this fails first, and plainly, if it doesn't build.
       - run: yarn build
+      - run: yarn cf deploy --prebuilt --dry-run
 
       # playwright-core brings no browser of its own: the one its version drives, headless.
       - run: yarn playwright-core install --with-deps --only-shell chromium
