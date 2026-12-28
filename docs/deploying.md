@@ -131,7 +131,7 @@ curl https://group.example.com/xrpc/com.atproto.server.describeServer
 yarn cf workers secrets list --worker <name>
 ```
 
-`_health` gives the version of Cumulus, the commit your project was at (`null` without git) and the build's stamp, as `deploy` said them under `release`. `did.json` has `did:web:` and your name as its `id`, and your address as each `serviceEndpoint`; its `publicKeyMultibase` is what follows `did:key:` in the `SIGNING_KEY` that `keys new` printed. `describeServer` gives the same `did`, with `inviteCodeRequired` true and no `availableUserDomains`. The secrets are listed by name. `https://group.example.com/.well-known/atproto-did` is `404` until there is a group. If anything here is wrong, put it right and deploy again: nothing is final yet.
+`_health` gives the version of Cumulus, the commit your project was at (`null` without git) the build's stamp and its [storage generation](#storage-generations), as `deploy` said them under `release`. `did.json` has `did:web:` and your name as its `id`, and your address as each `serviceEndpoint`; its `publicKeyMultibase` is what follows `did:key:` in the `SIGNING_KEY` that `keys new` printed. `describeServer` gives the same `did`, with `inviteCodeRequired` true and no `availableUserDomains`. The secrets are listed by name. `https://group.example.com/.well-known/atproto-did` is `404` until there is a group. If anything here is wrong, put it right and deploy again: nothing is final yet.
 
 **6. Start the group.** _This is the step that can't be undone._ The app or console you run the group with does it, signed in as the account `GROUP_FOUNDERS` names, by `org.atgrp.internal.createGroup` with the host's own name as `handle`. A second group is refused (`GroupLimitReached`).
 
@@ -190,11 +190,23 @@ In a checkout, `git pull && yarn install` takes the place of `yarn up`.
 
 `status` also asks the npm registry (`registry.npmjs.org`) for the latest version of `@saeris/cumulus`, and says it as `newerRelease` where it is newer than the one you have. The request says nothing of you or your host. Where the registry can't be asked, or has no such package, as today, `newerRelease` is `null` and nothing else changes. Nothing is ever updated by itself.
 
-`deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that Cloudflare won't go back (below), and then the new version is still the one that serves. Another is that a second deploy went up while this one was asking after its own: that one is left as it is.
+`deploy` waits for the host to say that it is the new build, two minutes unless `--wait` says otherwise. If it doesn't, it gives every request back to the version that served before, waits for that to answer as it did, and says `rolled-back`, with `why`. If it says `failed` instead, read `why`: it says which version serves now. One reason is that the new version is of a later storage generation than the one before, and another that Cloudflare won't go back (both below): then the new version is still the one that serves. Another is that a second deploy went up while this one was asking after its own: that one is left as it is.
 
 `cf` may refuse the upload because the Worker was last changed by Cloudflare's API and not by a deploy, which setting a secret or going back may count as; nobody has seen whether they do. `why` then has `cf`'s own words, which end in `cf deploy --force`, and nothing was changed. If the change was yours, `yarn cf deploy --force` deploys over it, and `yarn cumulus status` says whether the host runs it.
 
 Take a copy first, and look for new settings: in the [README's table](../README.md#-configuration), or in a checkout by comparing `cumulus.deployment.example.ts` with yours. Secrets stay as they are, as `cf` asks Cloudflare to keep them, so leave `--secrets` out: only a first deploy sends them. Given the file anyway, `deploy` holds its `SIGNING_KEY` to the host's and refuses another host's, and sends nothing from it; a key is changed as [Keys](./keys.md) says, never by deploying. It doesn't make a bucket either: one your settings name that isn't there is taken for a mistake. Each object brings its own tables up to date when it next starts, in place; there is nothing to run.
+
+### Storage generations
+
+Going back changes the code a host runs and not what it has stored, which stays as the newer version left it. So each version is of a storage generation, a whole number from 1: any version runs correctly on what any other of its generation has stored or changed. A release that changes what is stored in a way the versions before it couldn't run on is of the next generation. `/xrpc/_health` says the host's, as `storage`, and one that says none is from before there were any, and of the first. `deploy --check` says the new build's under `release`, the host's under `host`, and in `goesBack` whether `deploy` would put the version before back if the new one didn't answer.
+
+Where `goesBack` is `true`, there is nothing to do. Where it is `false`, the release can be deployed, `--check` is `done` all the same, and its steps say why, but there is no automatic way back from it:
+
+- **Take a copy first**, of each group and of the host ([Copies](#copies-and-going-back)), and deploy when you have time to watch.
+- **If the new version doesn't answer**, `deploy` says `failed`, leaves it serving, and says so in `why`. The way out is forward: a version of that generation or a later one that answers. The copy is there to read, and so is each moment of the 30 days before, but neither can be put back in a host.
+- **It is `false` too where the host didn't answer before the deploy**, unless the build is of generation 1. Nothing then says which generation the host's storage is of, so it is taken for the lowest: an older version put back wrongly could spoil what is stored, and one left out only waits for you.
+
+`deploy` refuses, before it uploads anything, a build of an earlier generation than the host's. Nothing is changed, and there is no option to do it anyway. A host that doesn't answer can't be asked, so nothing is refused of one.
 
 **Durable Object classes** are declared in `scripts/worker-config.ts`, under `exports`, and come with the code, in the package as in a checkout: there is nothing to copy to your project. Each deploy, Cloudflare compares the classes listed there with those it keeps objects for, and does what the difference says. A new entry makes a class. One renamed or deleted stays listed, marked `renamed` or `deleted`, until that is done, and `deleted` deletes every object of it with what it holds. So before you deploy, look at what an upgrade changes there: in a checkout, `git diff <the commit you noted> -- scripts/worker-config.ts`; from npm, that file in the repository, at the one version and the other. Only a deploy makes such a change, not a version uploaded without deploying it. [Cloudflare's page on it](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) has the rest.
 
@@ -205,7 +217,7 @@ yarn cf workers deployments list --worker <name>
 yarn cf workers deployments create --worker <name> --strategy percentage --versions '[{"version_id":"<the version's id>","percentage":100}]'
 ```
 
-Tables stay as the newer version left them, so go back only over versions you know read the same ones, and never past a change to the Durable Object classes, to a version from before it, which Cloudflare refuses. [Keys](./keys.md#going-back-to-an-earlier-version) says what else to finish first.
+Go back only to a version of the same [storage generation](#storage-generations) as the one that serves: what is stored stays as the newer version left it. `cumulus deploy` refuses any other, but `cf workers deployments create` asks nothing, so look at `storage` in `_health` before, and at what the older version's `deploy` said under `release`. One that said none is from before there were generations: it is taken for the first, but nothing holds it to that, so go back only to one you know reads the same tables. Never go back past a change to the Durable Object classes, to a version from before it, which Cloudflare refuses. [Keys](./keys.md#going-back-to-an-earlier-version) says what else to finish first.
 
 ## Changing what it answers
 

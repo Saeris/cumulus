@@ -38,6 +38,27 @@ Cirrus's black-box conformance suite for atproto spaces (`@getcirrus/space-confo
 
 The conformance tests, one file per section of the spec, are in `src/__tests__/spec`; [Conformance](./docs/conformance.md#what-the-guards-catch) says what they and the registers beside them check. A change to what the host does should leave `spec/claims.ts`, `spec/coverage.ts` and `spec/flows.ts` saying what is true: the suite fails until they do, and until the numbers in `docs/conformance.md` match them.
 
+## Changing a table
+
+`cumulus deploy` gives every request back to the version before when a new one doesn't answer, and that version then runs on what the new one stored. So there is a rule for whoever changes what is stored, which `src/storage.ts` numbers as the storage generation (`STORAGE`): **any code of a generation runs correctly on storage that any other code of the same generation wrote or changed.**
+
+- **Most changes keep the number.** A table, an index or a column that older code doesn't look at, and that takes a row older code writes without it (`NULL`, or a default that is right), is one it runs on.
+- **Raise it in the same change** where older code couldn't run on what this leaves: a column renamed or taken out, one that is `NOT NULL` without a default, a new value in a column older code reads, a constraint older code's rows would break, or the same bytes meaning something else. Nobody can go back over that release by `deploy`, so ask first whether the change can be made in two: a release that reads both, and a later one that writes the new.
+- Never lower it, and don't raise it for anything else.
+
+`src/__tests__/storage-floor.spec.ts` holds a change to it. It starts this checkout's Worker on storage kept on disk and writes to every table through the host's own methods; stops it, starts the generation's **floor** on the same storage, and has that read it all and write it all again; and then starts this checkout's once more on what the floor left. The floor is the oldest code of the generation: the newest commit, along git's first parents, whose number is another than the commit's before it, so on `main` the merge that raised it (`scripts/storage-floor.ts`). A commit that only moves the line isn't one. Where the checkout's own commit gave the number, or a change not yet committed did, there is no older code to be held to, and the test says so and passes on that alone.
+
+The floor has to be built, so without one named by `CUMULUS_STORAGE_FLOOR` the test is skipped, by name. To run it, in about a minute, build the floor outside the checkout, as CI does:
+
+```bash
+git worktree add --detach ../storage-floor "$(node scripts/storage-floor.ts)"
+(cd ../storage-floor && yarn install --immutable && yarn build)
+CUMULUS_STORAGE_FLOOR="$PWD/../storage-floor" yarn vp test run src/__tests__/storage-floor.spec.ts
+git worktree remove --force ../storage-floor
+```
+
+Any build the variable names is compared with, whatever git says. The test fails where a table is left empty that it doesn't name with a reason, so a new table needs what writes to it there, beside the others. What it can't see is what no method shows: a value both versions take, and take to mean different things. That is the author's to say.
+
 ## The official examples, end to end
 
 The reference host's two example apps, `read-a-group` and `join-a-group`, are kept in `examples/upstream` byte for byte as its repository has them at v0.16.0, under its licence (MIT OR Apache-2.0), locked by `examples/examples.lock.json` (the tag, its commit and each file's SHA-256) as `spec/upstream` is: `yarn examples:check [ref]` says what changed upstream, `yarn examples:sync <tag>` rewrites the copy and the lock, and the suite fails on any other change.
@@ -76,7 +97,7 @@ Cumulus follows the reference host's latest release. To move to a new one:
 
 ## CI
 
-Each push to `main` and each pull request runs everything on GitHub's Ubuntu runners (`.github/workflows/ci.yml`): `vp check`, `yarn build` and a dry run of deploying it, the package built and listed, then `yarn test:all` with the reference's console, so no test is skipped, in about four minutes. What a Terrarium sandbox needed there, for anyone running one in CI: Playwright's Chromium installed with its system libraries (`yarn playwright-core install --with-deps --only-shell chromium`); a distribution with glibc 2.33 or newer, which the reference PDS's `better-sqlite3` prebuild and the type-aware linter in `vp check` need (Ubuntu 24.04 has it, 20.04 hasn't); `npm` on the path, for the examples' own `npm run lex`; and no secrets. The console is built as the reference's Dockerfile builds it (`npm ci` and `npm run build` in `web/` at v0.16.0, a few seconds), outside the checkout, and kept by its tag: `CUMULUS_GROUP_CONSOLE` names its `web/build`. The sandboxes keep nothing on disk, so a failed run keeps Vitest's JUnit report (`test-report`), each failure with its output and its sandbox's evidence.
+Each push to `main` and each pull request runs everything on GitHub's Ubuntu runners (`.github/workflows/ci.yml`): `vp check`, `yarn build` and a dry run of deploying it, the package built and listed, then `yarn test:all` with the reference's console and the oldest code of the storage generation, so no test is skipped, in about five minutes. The latter is found in git's history, which is why all of it is fetched, checked out beside the checkout, and installed and built by its own lockfile ([Changing a table](#changing-a-table)). What a Terrarium sandbox needed there, for anyone running one in CI: Playwright's Chromium installed with its system libraries (`yarn playwright-core install --with-deps --only-shell chromium`); a distribution with glibc 2.33 or newer, which the reference PDS's `better-sqlite3` prebuild and the type-aware linter in `vp check` need (Ubuntu 24.04 has it, 20.04 hasn't); `npm` on the path, for the examples' own `npm run lex`; and no secrets. The console is built as the reference's Dockerfile builds it (`npm ci` and `npm run build` in `web/` at v0.16.0, a few seconds), outside the checkout, and kept by its tag: `CUMULUS_GROUP_CONSOLE` names its `web/build`. The sandboxes keep nothing on disk, so a failed run keeps Vitest's JUnit report (`test-report`), each failure with its output and its sandbox's evidence.
 
 ## Keeping the spec in step
 
