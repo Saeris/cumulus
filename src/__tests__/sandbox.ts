@@ -107,6 +107,12 @@ export const terrariumHost = (
   };
 };
 
+/** The Worker as a build has it: its bundled script and its config, as `cf build` wrote them. */
+export interface Built {
+  readonly script: string;
+  readonly worker: ProvidedContext["worker"];
+}
+
 export interface Sandbox extends HostReach {
   readonly miniflare: Miniflare;
   /** Where Miniflare listens, for a socket from this process. */
@@ -129,10 +135,11 @@ export interface Sandbox extends HostReach {
     method: string,
     ...args: unknown[]
   ): Promise<T>;
-  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys or in place of them (its key-encryption keys, another rotation key), none unless given; its keys otherwise, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` is then where Miniflare listens now. */
+  /** The host started again holding one group or not (`singleGroup`), and with `secrets` beside its two keys or in place of them (its key-encryption keys, another rotation key), none unless given; its keys otherwise, its other settings and what its objects keep left as they were: an operator changing a setting over a deployment that holds groups already. Reached through the sandbox as before; `local` is then where Miniflare listens now. With `built`, it is that build's Worker from then on, on what the one before stored, as a deploy has it: the one before is stopped first. */
   restart(
     singleGroup: boolean,
-    secrets?: Readonly<Record<string, string>>
+    secrets?: Readonly<Record<string, string>>,
+    built?: Built
   ): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -148,16 +155,21 @@ export interface SandboxOptions {
   readonly admins?: readonly string[];
   /** The Worker's entry, relative to the project: `src/index.ts`, as it deploys, unless a test needs another, which the global setup bundles (`build.ts`). */
   readonly entry?: string;
-  /** The Worker as another build has it, in place of this suite's: its bundled script and its config, as `cf build` wrote them. */
-  readonly built?: {
-    readonly script: string;
-    readonly worker: ProvidedContext["worker"];
-  };
+  /** The Worker as another build has it, in place of this suite's. */
+  readonly built?: Built;
+  /** The directory the host's objects and files are stored in, for a test that reads them there itself: one of Miniflare's own, gone with the sandbox, when left out. */
+  readonly storage?: string;
   /** Group hosts of Terrarium's own beside this one, as its `createTerrarium` takes them: none when left out. */
   readonly groupHost?: TerrariumOptions["groupHost"];
   /** Whether the host holds one group, named by the host's own name (`SINGLE_GROUP`), with no `HANDLE_DOMAIN`, which would contradict it: as many as come, under `HANDLE_DOMAIN`, when left out. */
   readonly singleGroup?: boolean;
 }
+
+/** `build`, with its script read. */
+const read = async (build: Built): Promise<Built & { contents: string }> => ({
+  ...build,
+  contents: await readFile(build.script, "utf8")
+});
 
 export const startSandbox = async ({
   accounts: names,
@@ -166,6 +178,7 @@ export const startSandbox = async ({
   admins,
   entry = MAIN,
   built,
+  storage,
   groupHost,
   singleGroup = false
 }: SandboxOptions): Promise<Sandbox> => {
@@ -196,8 +209,10 @@ export const startSandbox = async ({
   const signing = await Secp256k1PrivateKeyExportable.createKeypair();
   const crawls: unknown[] = [];
   const toSandbox = outbound(terrarium, { unowned: "refuse" });
-  const worker = built?.worker ?? inject("worker");
-  const contents = await readFile(script, "utf8");
+  let running = await read({
+    script,
+    worker: built?.worker ?? inject("worker")
+  });
   const hooks: { intercept: Sandbox["intercept"] } = { intercept: undefined };
   const rotationHex = await rotation.exportPrivateKey("rawHex");
   const signingHex = await signing.exportPrivateKey("rawHex");
@@ -205,17 +220,23 @@ export const startSandbox = async ({
     single: boolean,
     secrets: Readonly<Record<string, string>> = {}
   ): MiniflareOptions => ({
+    ...(storage !== undefined && { resourcePersistencePath: storage }),
     workers: [
       {
         config: {
-          ...worker,
+          ...running.worker,
           manifest: {
-            mainModule: basename(script),
-            modulesRoot: dirname(script),
-            modules: { [basename(script)]: { type: "esm", contents } }
+            mainModule: basename(running.script),
+            modulesRoot: dirname(running.script),
+            modules: {
+              [basename(running.script)]: {
+                type: "esm",
+                contents: running.contents
+              }
+            }
           },
           env: {
-            ...worker.env,
+            ...running.worker.env,
             ...texts({
               PUBLIC_URL: HOST_URL,
               ...(single ? { SINGLE_GROUP: "true" } : { HANDLE_DOMAIN }),
@@ -273,14 +294,14 @@ export const startSandbox = async ({
         // Calls the host's objects over RPC for the tests, as the Worker does: Miniflare's own proxy can't.
         config: {
           name: "rpc",
-          compatibilityDate: worker.compatibilityDate,
+          compatibilityDate: running.worker.compatibilityDate,
           manifest: {
             mainModule: "rpc.js",
             modules: { "rpc.js": { type: "esm", contents: RPC_WORKER } }
           },
           // The host's own bindings to them.
           env: Object.fromEntries(
-            Object.entries(worker.env ?? {}).filter(
+            Object.entries(running.worker.env ?? {}).filter(
               ([, binding]) => binding.type === "durable-object"
             )
           )
@@ -334,7 +355,8 @@ export const startSandbox = async ({
 
       return JSON.parse(text, fromJson) as T;
     },
-    async restart(single, secrets) {
+    async restart(single, secrets, next) {
+      running = next === undefined ? running : await read(next);
       // Miniflare keeps its objects' storage across new options, as a deploy keeps a Durable Object's.
       await miniflare.setOptions(options(single, secrets));
       rpc = await miniflare.getWorker("rpc");
