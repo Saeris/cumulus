@@ -175,7 +175,7 @@ yarn cumulus status
 yarn up @saeris/cumulus && yarn cumulus deploy
 ```
 
-Yarn, too, passes over a version less than a day old, by default. [Upgrading](./deploying.md#upgrading) has what to do before.
+Yarn, too, passes over a version less than a day old, by default, which [Upgrading](./deploying.md#upgrading) says more of, with what to do before.
 
 ## Changing the host
 
